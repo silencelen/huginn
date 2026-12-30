@@ -623,6 +623,20 @@ test('202 blockedBy attached: a terminal on the session holds it; force skips th
   assert.equal(fb.body.blockedBy, 'running');
 });
 
+test('a session that works in a subfolder is relaunched in the folder it was started in', async () => {
+  const { name, sid } = await readySession('subdir');
+  const deep = path.join(tmp, 'subdir', 'deep');
+  fs.mkdirSync(deep, { recursive: true });
+  const st = JSON.parse(readOr(path.join(stateDir, name)));
+  fs.writeFileSync(path.join(stateDir, name), JSON.stringify({ ...st, cwd: deep, ts: Date.now() }));
+  const r = await api(`/v1/sessions/${name}/restart`, { method: 'POST', body: '{}' });
+  assert.equal(r.status, 202, JSON.stringify(r.body));
+  const starts = await cycled(name);
+  assert.ok(starts, 'cycled');
+  assert.deepEqual(starts[1], ['--resume', sid, '--name', name]);
+  assert.equal(fs.realpathSync(tmux(['display-message', '-p', '-t', `=${name}:`, '#{pane_current_path}'])), fs.realpathSync(tmp));
+});
+
 test('202 blockedBy load: the host outside the cuts\' cpu.pressure lull holds an unforced restart', async () => {
   const { name, sid } = await readySession('loaded');
   writePressure('37.10');

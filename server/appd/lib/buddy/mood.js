@@ -50,7 +50,6 @@ function happening(snap, clock, weather) {
     'new-sessions': snap.sessions.startedRecently,
     'red-streaks': snap.work.redStreak >= 2,
     'long-waits': snap.waiting.oldestMinutes >= POP_OUT_MINUTES,
-    'compactions': snap.context.compactedRecently,
     'being-poked': recent(snap.own.lastPokeMinutes),
   };
 }
@@ -85,8 +84,6 @@ function baseState(snap, clock, { away, joy, risen }) {
   if (clock.night && pokedAwake) return { pose: 'idle', mood: 'sleepy', reason: 'poked-awake' };
   if (snap.server.outage) return { pose: 'huddled', mood: 'huddled', reason: 'outage' };
   if (snap.waiting.count > 0) return { pose: 'waiting', mood: 'waiting', reason: 'prompt-waiting' };
-  if (snap.context.percent !== null && snap.context.percent >= 90) return { pose: 'worried', mood: 'worried', reason: 'context-full' };
-  if (snap.context.compactedRecently) return { pose: 'worried', mood: 'worried', reason: 'compactions' };
   if (snap.work.failing) return { pose: 'worried', mood: 'anxious', reason: 'red-tests' };
   if (snap.work.mended) return { pose: 'glad', mood: 'glad', reason: 'green-tests' };
   if (risen) return { pose: 'stretching', mood: 'refreshed', reason: 'just-up' };

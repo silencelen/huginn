@@ -8,7 +8,8 @@
 # timer, the Claude Code hooks
 # status line and huginn-server skill link setup.sh added (the status line that
 # was configured before Huginn's is put back), the host tools in /usr/local/bin
-# and the tmux server service when no session is running. It leaves alone:
+# and the tmux server service when no session is running, and the rule for /tmp in
+# /etc/tmpfiles.d. It leaves alone:
 # Claude Code, Node.js, tmux and the other packages, root's tmux config (the one
 # before Huginn is in ~/.tmux.conf.pre-huginn), the fast-mode and feedback
 # settings the installer added to ~/.claude/settings.json, and your sessions'
@@ -21,7 +22,7 @@ PURGE=""
 case "${1:-}" in
   --purge) PURGE=1 ;;
   "") ;;
-  -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) echo "usage: $0 [--purge]" >&2; exit 2 ;;
 esac
 [ "$(id -u)" -eq 0 ] || { echo "[huginn] run as root: sudo bash $0" >&2; exit 1; }
@@ -157,6 +158,9 @@ rm -rf /opt/huginn-appd /etc/systemd/system/huginn-appd.service /etc/systemd/sys
 systemctl daemon-reload
 say "removed huginn-appd (/opt/huginn-appd, the unit and its drop-ins)"
 
+# The rule that keeps /tmp from being emptied at boot, unless it was changed since.
+[ ! -f "$HERE/lib/tmp-at-boot.sh" ] || bash "$HERE/lib/tmp-at-boot.sh" remove
+
 # The tmux server the daemon started, only when nothing is running in it.
 if systemctl is-active --quiet huginn-tmux.service; then
   if tmux ls >/dev/null 2>&1; then
@@ -167,7 +171,7 @@ if systemctl is-active --quiet huginn-tmux.service; then
 fi
 
 for t in cc huginn-status huginn-rounds huginn-devices huginn-headroom huginn-archive \
-         huginn-projects huginn-claude-title huginn-statusline huginn-llm huginn-ask huginn-cleanup; do
+         huginn-projects huginn-sessions huginn-claude-title huginn-statusline huginn-llm huginn-ask huginn-cleanup; do
   rm -f "/usr/local/bin/$t"
 done
 rm -rf /usr/local/lib/huginn /usr/local/share/huginn/skills

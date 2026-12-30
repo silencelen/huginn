@@ -13,8 +13,13 @@ After=huginn-appd.service
 
 [Service]
 Type=oneshot
-# 20 minutes: a slow RAID needs minutes just to stat a large Gradle cache.
-ExecStart=/usr/local/bin/huginn-cleanup run --budget 1200
+# 20 minutes for all of it: a slow RAID needs minutes just to stat a large Gradle
+# cache. A run missed while the machine was off comes right after its start: it
+# waits up to 2 hours until the sessions are back and the disks are calm, and
+# otherwise leaves the work for the next night.
+ExecStart=/usr/local/bin/huginn-cleanup run --budget 1200 --when-calm 7200
 Nice=19
 IOSchedulingClass=idle
-TimeoutStartSec=1h
+TimeoutStartSec=3h
+# Stopped in the middle, it finishes the removal it is in: 45 s at most.
+TimeoutStopSec=90

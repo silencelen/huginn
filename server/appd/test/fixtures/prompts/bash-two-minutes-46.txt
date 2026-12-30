@@ -1,0 +1,30 @@
+  ⎿  $ echo start
+     rm -f "$NONE"/home/*
+     echo end
+
+──────────────────────────────────────────────
+ Bash command
+ Tidy the scratch folder
+
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ │ echo start
+ │ rm -f "$NONE"/home/*
+ │ echo end
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ │ Dangerous rm operation on possibly-empty
+ │ variable path: "$NONE"/home/* in `rm
+ │ -f "$NONE"/home/*` (rewrite it as
+ │ "${NONE:?}"/home/* or use a literal
+ │ path: when $NONE is empty this removes
+ │ /home)
+ ⚠ Claude Code will automatically block this
+ request in 1:56, to avoid holding up an
+ unattended session
+
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. No
+
+ tab to amend · esc to cancel

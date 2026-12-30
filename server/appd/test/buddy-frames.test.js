@@ -21,7 +21,7 @@ const buddy = G.genomeFromSeed('frames');
 const seeds = (n) => Array.from({ length: n }, (_, i) => G.genomeFromSeed(`sheet ${i}`));
 
 /** The mood engine's own answer to some events. */
-function moodFrom(events, now = NOON, genome = { likes: ['mornings', 'feasts'], dislike: 'compactions' }, ways = {}) {
+function moodFrom(events, now = NOON, genome = { likes: ['mornings', 'feasts'], dislike: 'being-poked' }, ways = {}) {
   const at = (minAgo) => now - minAgo * 60_000;
   const dated = events.map(({ ago = 1, ...e }) => ({ ...e, at: at(ago) }));
   return moodOf(F.summarize([{ kind: 'usage.room', at: at(1), window: 'five_hour', percent: 60 }, ...dated], now), genome, clockFacts(now, { utcOffsetMinutes: 0, abed: now === NIGHT && !ways.late }), ways);
@@ -31,9 +31,9 @@ const turns = [{ kind: 'turn.finished', ago: 60, count: 20 }];
 const clear = { kind: 'server.alerts', count: 0, severity: 'none' };
 /** One way into every state the mood engine has. */
 const STATES = [
-  moodFrom([]), moodFrom([clear], NOON, { likes: ['clear-skies', 'feasts'], dislike: 'compactions' }), moodFrom([{ kind: 'work.running', count: 0 }], NOON, { likes: ['mornings', 'feasts'], dislike: 'quiet-days' }),
+  moodFrom([]), moodFrom([clear], NOON, { likes: ['clear-skies', 'feasts'], dislike: 'being-poked' }), moodFrom([{ kind: 'work.running', count: 0 }], NOON, { likes: ['mornings', 'feasts'], dislike: 'quiet-days' }),
   moodFrom([], NIGHT), moodFrom([{ kind: 'buddy.poked', count: 1 }], NIGHT), moodFrom([{ kind: 'usage.room', window: 'five_hour', percent: 0, ago: 0 }]),
-  moodFrom([{ kind: 'server.outage' }]), moodFrom([{ kind: 'prompt.waiting', count: 2, oldestMinutes: 1 }]), moodFrom([{ kind: 'context.used', percent: 95 }]),
+  moodFrom([{ kind: 'server.outage' }]), moodFrom([{ kind: 'prompt.waiting', count: 2, oldestMinutes: 1 }]),
   moodFrom([{ kind: 'tests.now', failing: 1, passing: 0, streak: 1 }]), moodFrom([{ kind: 'usage.reset' }]), moodFrom([{ kind: 'person.back', awayMinutes: 300 }]),
   moodFrom([{ kind: 'usage.room', window: 'five_hour', percent: 12, ago: 0 }]), moodFrom(turns),
   ...['read', 'edit', 'command', 'web', 'agent'].map((t) => moodFrom(tool(t))),

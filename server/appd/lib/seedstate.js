@@ -29,6 +29,8 @@
  * kept. The argv id was a dead pointer; the registry's had the transcript.
  */
 
+const path = require('node:path');
+
 // The shape findTranscriptFile and lib/session-registry gate on. It is also
 // what makes an id safe in a shell string: nothing but [0-9a-f-] gets through.
 const UUID_RE = /^[0-9a-f-]{36}$/;
@@ -144,4 +146,50 @@ function seedRecord({ state, sessionId, transcript, cwd, source, nowMs = Date.no
   };
 }
 
-module.exports = { UUID_RE, idFromArgs, projectSlugs, pickId, uniqueNewest, livenessWord, seedRecord };
+/** [dir] and every folder above it, nearest first; none for a path that is not absolute. */
+function upFrom(dir) {
+  const out = [];
+  if (typeof dir !== 'string' || !dir.startsWith('/')) return out;
+  for (let d = path.posix.normalize(dir).replace(/(.)\/+$/, '$1'); ; d = path.posix.dirname(d)) {
+    out.push(d);
+    if (d === '/') return out;
+  }
+}
+
+/** The folders a transcript's lines name (`cwd`), each once, in order. A line cut at the end is no line. */
+function cwdsIn(text) {
+  const out = new Set();
+  for (const line of String(text || '').split('\n')) {
+    if (!line.includes('"cwd"')) continue;
+    try { const o = JSON.parse(line); if (o && typeof o.cwd === 'string' && o.cwd.startsWith('/')) out.add(o.cwd); } catch { /* cut */ }
+  }
+  return [...out];
+}
+
+/**
+ * The folder a session's Claude was STARTED in, or null when nothing shows it (#93).
+ *
+ * Not where it works now: the hook's `cwd` follows every `cd`, and a session
+ * relaunched from there is one with another launch folder, whose hook then
+ * names a transcript that does not exist. Claude Code keeps a conversation
+ * under the launch folder's key, so the file's own directory is the witness.
+ * The key cannot be read backwards (every sign but letters and digits is a
+ * dash), so folders are tried against it: the one [recorded] at the launch, the
+ * working folder and all above it, then the ones the transcript names ([seen])
+ * and all above those. One that no longer exists ([isDir]) is no answer, and
+ * neither is a key Claude Code cut short (a path of more than 200 signs): it
+ * fits a folder and the ones in it alike.
+ */
+function launchFolder({ transcript, recorded = null, cwd = null, seen = [], isDir = () => true }) {
+  if (typeof transcript !== 'string' || !transcript.startsWith('/')) return null;
+  const under = path.posix.basename(path.posix.dirname(transcript));
+  if (!under) return null;
+  for (const d of [...upFrom(recorded).slice(0, 1), ...upFrom(cwd), ...seen, ...seen.flatMap(upFrom)]) {
+    if (projectSlugs(d).includes(under) && isDir(d)) return d;
+  }
+  return null;
+}
+
+module.exports = {
+  launchFolder, cwdsIn, UUID_RE, idFromArgs, projectSlugs, pickId, uniqueNewest, livenessWord, seedRecord,
+};

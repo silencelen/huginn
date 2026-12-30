@@ -18,7 +18,7 @@ const NIGHT = clockFacts(Date.UTC(2026, 11, 21, 2, 0), { utcOffsetMinutes: 0, ab
 /** As late, and it is up with somebody. */
 const LATE = clockFacts(Date.UTC(2026, 11, 21, 2, 0), { utcOffsetMinutes: 0 });
 const GENOME = { likes: ['clear-skies', 'green-tests'], dislike: 'red-streaks' };
-const NEUTRAL = { likes: ['mornings', 'feasts'], dislike: 'compactions' };
+const NEUTRAL = { likes: ['mornings', 'feasts'], dislike: 'being-poked' };
 
 const snap = (events, now = NOW) => F.summarize(events, now);
 const room = (percent) => ({ kind: 'usage.room', at: at(1), window: 'five_hour', percent });
@@ -166,9 +166,12 @@ test('work poses follow the kind of work most done in the last minutes', () => {
   assert.strictEqual(pose('agent'), 'sparks');
 });
 
-test('stress: a nearly full context, a compaction or tests that fail worry it', () => {
-  assert.strictEqual(moodOf(snap([room(60), { kind: 'context.used', at: at(1), percent: 93 }]), NEUTRAL, DAYTIME).mood, 'worried');
-  assert.strictEqual(moodOf(snap([room(60), { kind: 'context.compacted', at: at(5) }]), NEUTRAL, DAYTIME).pose, 'worried');
+test('a session whose context is full, or was just compacted, is nothing to it: that goes by itself', () => {
+  const full = [{ kind: 'context.used', at: at(1), percent: 99 }, { kind: 'context.compacted', at: at(1) }];
+  // Also not to one that was hatched when it could still dislike that.
+  for (const genome of [NEUTRAL, { ...NEUTRAL, dislike: 'compactions' }]) {
+    assert.deepStrictEqual(moodOf(snap([room(60), ...full]), genome, DAYTIME), moodOf(snap([room(60)]), genome, DAYTIME));
+  }
 });
 
 test('it worries with its person from the first run that fails, and hops when they pass', () => {
@@ -254,7 +257,7 @@ test('lonely: the person is around but has not touched it for hours, so it wande
   const since = (minutes) => moodOf(snap([room(60), around, { kind: 'buddy.hatched', at: at(minutes) }]), NEUTRAL, DAYTIME).wander;
   assert.deepStrictEqual([since(1), since(239), since(240)], [false, false, true], 'a new one has not been left alone yet');
   // Its work comes and goes with every turn; that alone changes nothing here.
-  for (const e of [{ kind: 'work.running', at: at(1), count: 1 }, { kind: 'prompt.waiting', at: at(1), count: 1, oldestMinutes: 1 }, { kind: 'context.used', at: at(1), percent: 95 }]) {
+  for (const e of [{ kind: 'work.running', at: at(1), count: 1 }, { kind: 'prompt.waiting', at: at(1), count: 1, oldestMinutes: 1 }]) {
     assert.strictEqual(moodOf(snap([room(60), around, e]), NEUTRAL, DAYTIME).wander, true, e.kind);
   }
 });
@@ -271,7 +274,7 @@ test('a switch to an account that is nearly spent too is not fresh room', () => 
 });
 
 test('a day is only quiet once it has been watched for some hours', () => {
-  const quiet = { likes: ['quiet-days', 'feasts'], dislike: 'compactions' };
+  const quiet = { likes: ['quiet-days', 'feasts'], dislike: 'being-poked' };
   const looked = { kind: 'work.running', at: at(0), count: 0 };
   const after = (minutes, events = [room(60), looked]) => moodOf(F.summarize(events, NOW, { since: at(minutes) }), quiet, DAYTIME).mood;
   assert.deepStrictEqual([after(10), after(400)], ['content', 'delighted']);
@@ -291,15 +294,14 @@ test('moodOf refuses anything that is not a feed snapshot', () => {
 test('it is said why it feels as it does: by what its mood comes from, and never that it is lonely', () => {
   const why = (events, genome = NEUTRAL, clock = DAYTIME, o = {}) => moodOf(snap([room(60), ...events]), genome, clock, o).why;
   assert.strictEqual(why([]), 'calm');
-  assert.strictEqual(why([{ kind: 'context.used', at: at(1), percent: 93 }]), 'context-full');
-  assert.strictEqual(why([{ kind: 'context.compacted', at: at(5) }]), 'compactions', 'one that has been made smaller is not full any more');
+  assert.strictEqual(why([{ kind: 'tests.now', at: at(1), failing: 1, passing: 0, streak: 1 }]), 'red-tests');
   assert.strictEqual(why([{ kind: 'prompt.waiting', at: at(1), count: 1, oldestMinutes: 3 }]), 'prompt-waiting');
   assert.strictEqual(why([{ kind: 'work.running', at: at(0), count: 1 }]), 'working-turns');
   const clear = { kind: 'server.alerts', at: at(1), count: 0, severity: 'none' };
   assert.strictEqual(why([clear], GENOME), 'liked-clear-skies');
   assert.strictEqual(why([clear, { kind: 'tests.now', at: at(1), failing: 1, passing: 2, streak: 2 }], GENOME), 'disliked-red-streaks');
   // Something it likes does not make it any less worried, and is not why it is.
-  assert.strictEqual(why([clear, { kind: 'context.used', at: at(1), percent: 93 }], GENOME), 'context-full');
+  assert.strictEqual(why([clear, { kind: 'tests.now', at: at(1), failing: 1, passing: 0, streak: 1 }], GENOME), 'red-tests');
   const lonely = moodOf(snap([room(60), { kind: 'client.opened', client: 'android', at: at(1) }]), NEUTRAL, DAYTIME);
   assert.deepStrictEqual([lonely.reasons, lonely.why], [['calm', 'lonely'], 'calm']);
 });

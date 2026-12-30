@@ -42,7 +42,7 @@ const from = (what, all) => (all.length ? [`${what}: ${all.join(' ')}`] : []);
 const WORK = Object.freeze({
   place: 'Huginn is an old raven who flies on both sides of the window. It brought the egg my family began with, and has never said from where. As it flies over the garden it calls down to me how things are on the other side. '
     + 'There is a workshop there, it says, with voices and hammering in it, and with a bell that rings each time something is done. I have never seen any of that myself.',
-  now({ work: w, waiting, context, money }) {
+  now({ work: w, waiting, money }) {
     const L = [];
     const falls = w.failing || w.redStreak >= 2;
     if (w.running) L.push(`${capital(many(w.running, 'voice'))} ${w.running === 1 ? 'is' : 'are'} at work in the workshop.${w.recentTool ? ` ${NOISE[w.recentTool]}` : ''}`);
@@ -50,8 +50,6 @@ const WORK = Object.freeze({
     if (falls) L.push('Something they are putting up there falls down again and again.');
     else if (w.mended) L.push('What kept falling down in the workshop stands now.');
     if (waiting.count) L.push(`${capital(num(waiting.count))} of the voices ${waiting.count === 1 ? 'is' : 'are'} calling for my person${waiting.oldestMinutes ? `, ${waiting.count === 1 ? '' : 'the first '}for ${long(waiting.oldestMinutes)} now` : ''}.`);
-    if (context.compactedRecently) L.push('One of the voices has drawn a deep breath, and has forgotten half of what it was saying.');
-    else if (context.percent !== null && context.percent >= 90) L.push('One of the voices is nearly out of breath.');
     if (money.overBudget) L.push(`${capital(num(money.overBudget))} in the workshop ${money.overBudget === 1 ? 'has used up all the wood it' : 'have used up all the wood they'} had for this week.`);
     return from('Huginn tells me of the other side', L);
   },
@@ -64,7 +62,7 @@ const WORK = Object.freeze({
   },
   loves: Object.freeze({
     'green-tests': 'hearing of something that holds', 'busy-days': 'days on which Huginn has much to tell', 'new-sessions': 'news of new voices',
-    'red-streaks': 'hearing of things that fall down again and again', compactions: 'hearing of voices that forget half of what they were saying',
+    'red-streaks': 'hearing of things that fall down again and again',
   }),
   why: Object.freeze({ 'long-wait': 'Huginn has just called down to me that a voice on the other side has been calling for my person for a while, and nobody comes.' }),
   lit: Object.freeze({ project: 'Huginn said that something large was finished on the other side', day: 'Huginn said that the bell on the other side would not stop today' }),

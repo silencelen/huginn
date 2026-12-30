@@ -138,6 +138,28 @@ test('H1: paging back until windowStart <= at brings each message in, once, with
   assert.ok(pages > 5, `the walk crossed many seams (${pages} pages)`);
 });
 
+test('a message pulled back out of the queue has no mark: it was never sent, and the reader draws none', async () => {
+  const f = write(human('first') + queueOp('enqueue', 'never sent') + queueOp('enqueue', 'sent') + reply('working'));
+  assert.deepStrictEqual((await personIndex(f)).messages.map((m) => m.text), ['first', 'never sent', 'sent'], 'it waits');
+  fs.appendFileSync(f, queueOp('popAll', 'never sent') + queueOp('remove', 'sent') + queueOp('enqueue', 'edited') + queueOp('popOne', 'edited') + queueOp('popAll', 'of nobody'));
+  const drawn = readTranscript(f, { until: fs.statSync(f).size, limit: 1000 }).events.filter((e) => e.kind === 'user').map((e) => e.text);
+  assert.deepStrictEqual(drawn, ['first', 'sent']);
+  assert.deepStrictEqual((await personIndex(f)).messages.map((m) => m.text), drawn);
+  assert.strictEqual((await personIndex(f)).dropped, 0);
+});
+
+test('a page says when each message was delivered that an earlier page had waiting, and the index has that time', async () => {
+  const f = write(human('first') + queueOp('enqueue', 'one') + queueOp('enqueue', 'two'));
+  let at = readTranscript(f, { limit: 1000 }).nextOffset;
+  const more = (text) => { fs.appendFileSync(f, text); const p = readTranscript(f, { offset: at, limit: 1000 }); at = p.nextOffset; return p; };
+  assert.ok(!('deliveredAt' in more(reply('working'))), 'nothing is said when nothing was delivered');
+  const into = more(queueOp('remove', 'one'));
+  const drained = more(queueOp('dequeue') + human('two'));
+  const marks = (await personIndex(f)).messages;
+  assert.deepStrictEqual([into.deliveredQueued, drained.deliveredQueued], [['one'], ['two']]);
+  assert.deepStrictEqual([...into.deliveredAt, ...drained.deliveredAt], [marks[1].ts, marks[2].ts]);
+});
+
 test('H3: cheap — tool results are never parsed, growth reads only the new bytes', async () => {
   let s = '';
   for (let i = 0; i < 400; i++) { s += toolUse(`c${i}`); s += toolResult(`c${i}`, 'w'.repeat(20000)); }

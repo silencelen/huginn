@@ -456,11 +456,14 @@ const CLAUDE_CODE_OWN_RE = /^\s*<(?:local-command-stdout|local-command-stderr|lo
 const PASTED_CONTENT_TAG_RE = /<\/?pasted_content id="[0-9a-f]+">/g;
 function promptSpelling(text) {
   let s = String(text == null ? '' : text);
-  const name = /<command-name>([\s\S]*?)<\/command-name>/.exec(s);
-  if (name) {
-    const args = /<command-args>([\s\S]*?)<\/command-args>/.exec(s);
-    s = `${name[1]} ${args ? args[1] : ''}`;
-  }
+  // By the places and not by a pattern: one with a gap in it goes through the rest again from every opening there is.
+  const inside = (tag) => {
+    const from = s.indexOf(`<${tag}>`);
+    const to = from < 0 ? -1 : s.indexOf(`</${tag}>`, from + tag.length + 2);
+    return to < 0 ? null : s.slice(from + tag.length + 2, to);
+  };
+  const name = inside('command-name');
+  if (name !== null) s = `${name} ${inside('command-args') || ''}`;
   return squashPane(s.replace(PASTED_CONTENT_TAG_RE, ''));
 }
 
@@ -1825,6 +1828,28 @@ function boxIsOurs(composerHolds, text) {
 }
 
 /**
+ * Whether [text], typed there by a daemon that ended in the middle, stands in the box, alone or among other words. A short
+ * one only at an end of it: `y` is in many a word.
+ */
+function boxHasText(composerHolds, text) {
+  const box = squashPane(composerHolds || '');
+  const mine = squashPane(text);
+  if (!box || !mine) return false;
+  if (PASTED_MARKER_RE.test(box) && wouldCollapse(text)) return true;
+  if (mine.length < 8) return box.startsWith(mine) || box.endsWith(mine);
+  return box.includes(mine.slice(0, 32)) || (box.length >= 32 && mine.includes(box));
+}
+
+/** Whether there is surely more in the box than [text]: an Enter would send the two as one. */
+function boxHasMore(composerHolds, text) {
+  const box = squashPane(composerHolds || '');
+  const mine = squashPane(text);
+  if (!box || !mine || box === mine) return false;
+  const marks = (box.match(PASTED_MARKER_ALL_RE) || []).length;
+  return box.includes(mine) || marks > 1 || (marks === 1 && !mine.includes(box) && !!box.replace(PASTED_MARKER_ALL_RE, ''));
+}
+
+/**
  * ─── LOOK BEFORE THE ENTER ─────────────────────────────────────────────────
  *
  * ⚠ THE ENTER THAT SUBMITS A MESSAGE IS ALSO THE KEY THAT ANSWERS A DIALOG.
@@ -1872,7 +1897,7 @@ function enterRefusal(lines, text, { hadComposer = false, shell = false } = {}) 
   let last = -1;
   for (let i = plain.length - 1; i >= 0; i--) { if (plain[i].trim()) { last = i; break; } }
   if (last >= 0 && shellPromptRow(plain[last])) {
-    return { blockedBy: 'shell', why: 'claude is no longer running in the pane (a shell prompt is on its last row)' };
+    return { blockedBy: 'shell', why: 'Claude Code has ended in this session. The Screen tab shows a plain shell' };
   }
   // Before "the box holds our message", which shell mode does too: there the
   // Enter is a command, whoever's text it is.
@@ -1887,7 +1912,7 @@ function enterRefusal(lines, text, { hadComposer = false, shell = false } = {}) 
   // And a `!` box no reading finds (unreadShellBox) is shell mode for a message all the same; a shell
   // command's Enter there stays refused below, as a box that left shell mode.
   if ((inShellMode || unreadShellBox(plain, last)) && !shell) {
-    return { blockedBy: 'shell', shellMode: true, why: 'the prompt is in shell mode (!), where Enter runs it as a command' };
+    return { blockedBy: 'shell', shellMode: true, why: 'the message box on the Screen tab is in shell mode (!), where Enter would run it as a command. Clear it first' };
   }
   const leftShellMode = shell && !inShellMode
     ? { blockedBy: 'shell', shellMode: false, shellExpected: true, why: 'the prompt left shell mode before the Enter, so the command was not run' }
@@ -2840,7 +2865,7 @@ module.exports = {
   QUEUE_MAX_WAIT_MS, STARTUP_GRACE_MS,
   PASTE_SETTLE_MS, PASTE_SETTLE_POLL_MS, SUBMIT_CONFIRM_MS, SUBMIT_CONFIRM_POLL_MS, SUBMIT_CONFIRM_HELD_MS, SUBMIT_CONFIRM_LOOKS,
   composerText, pasteProbe, pasteProbes, pasteLanded, pasteIndistinguishable, composerCleared,
-  composerEmpty, recoveryDecision, stripGhost, pasteSafe, sendable, boxHoldsExactly, boxIsOurs,
+  squashPane, composerEmpty, recoveryDecision, stripGhost, pasteSafe, sendable, boxHoldsExactly, boxIsOurs, boxHasText, boxHasMore,
   enterRefusal, enterHeldLogLine, slashMenuUnderBox, withoutSlashMenu, exitLinesShown,
   composerHoldsDraft, draftHold, jobHold, DRAFT_HOLD_MAX_MS, LIVE_KEYS_WINDOW_MS,
   duplicatePending, DUPLICATE_WINDOW_MS, DUPLICATE_MIN_CHARS, LIVE_KEYS_QUIET_MS,

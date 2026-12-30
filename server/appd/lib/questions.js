@@ -12,7 +12,7 @@
 // list the apps show and answer:
 //
 //   Q = { id, kind: "ask"|"permission"|"plan"|"session", toolName, agentId?, agentType?,
-//         mcpServer?, input, suggestions?, fingerprint, since, bound, fallback }
+//         mcpServer?, input, suggestions?, always?, fingerprint, since, bound, fallback }
 //
 // A fourth kind, `session`, is not a hook request at all: Claude asked for a NEW
 // session through huginn's own `start_session` tool (mcp/huginn-mcp.js), which
@@ -28,8 +28,8 @@
 //     deep-equals its own; the sidecar is cleared the moment the question is
 //     answered anywhere (PostToolUse), while the hook lingers until its deadline,
 //     so a request without its sidecar is a question already answered;
-//   * a plan approval comes from the `.plan` sidecar (kind "plan", the plan text
-//     and file path); a live ExitPlanMode request beside it lets feedback ride
+//   * a plan approval comes from the `.plan` sidecar (kind "plan", the plan text,
+//     or its start with `planCut` and `planLength`, and file path); a live ExitPlanMode request beside it lets feedback ride
 //     the hook (`deny` + `message` is honoured there; `allow` is not — measured
 //     2.1.306), approval stays on the keys;
 //   * a permission request answered at the keyboard is dropped by the title hook
@@ -50,6 +50,10 @@
 
 const { createHash } = require('crypto');
 const sessionreq = require('./sessionreq');
+const askwords = require('./askwords');
+const permhook = require('./permhook');
+const { alwaysAllow } = require('./alwaysallow');
+const { detectPrompt } = require('./pane');
 
 const STALE_AFTER_MS = 2000;          // a pane-backed request this old with an idle composer was answered by hand
 const PLAN_TTL_MS = 24 * 60 * 60 * 1000;
@@ -89,6 +93,21 @@ function fingerprintFor(kind, tool, input) {
 }
 
 /**
+ * The fingerprint of a permission as it leaves here: of what is asked ([asked], from fingerprintFor) and of who asks, the agent and its
+ * folder. Two helpers may want the same command in two folders, one after the other, and the answer to a notice has nothing but this
+ * to say for which it is.
+ */
+const askedBy = (asked, r) => createHash('sha1')
+  .update(JSON.stringify([asked, (r && typeof r.agentId === 'string' && r.agentId) || null, (r && typeof r.cwd === 'string' && r.cwd) || null])).digest('hex').slice(0, 12);
+
+/** The fingerprint of a request as its hook wrote it down. */
+function printOf(r) {
+  const kind = kindOf(r.tool);
+  const print = fingerprintFor(kind, r.tool, isObj(r.input) ? r.input : {});
+  return kind === 'permission' ? askedBy(print, r) : print;
+}
+
+/**
  * The MCP server behind a tool: the hook's `mcp_server` (`{name, source}` since
  * Claude Code 2.1.274, recorded as is), else the name inside `mcp__<server>__<tool>`.
  */
@@ -104,7 +123,7 @@ function mcpServerOf(tool, recorded) {
  * @param requests  live hook requests for this session (permhook.liveRequests, already
  *                  filtered to the session id)
  * @param askInput  the `.ask` sidecar's exact tool_input, or null
- * @param plan      parsePlanSidecar's result ({ts, plan?, planFilePath?}), or null
+ * @param plan      parsePlanSidecar's result ({ts, plan?, planCut?, planLength?, whole?, planFilePath?}), or null
  * @param paneIdle  true when the pane shows Claude Code's composer and no dialog;
  *                  false when a dialog (or anything else) is up; null when unknown
  */
@@ -132,7 +151,9 @@ function buildQuestions({ requests = [], askInput = null, plan = null, now = Dat
     const input = {};
     if (plan.plan) input.plan = plan.plan;
     if (plan.planFilePath) input.planFilePath = plan.planFilePath;
-    const hook = planHook && (!plan.plan || !planHook.input || planHook.input.plan === plan.plan) ? planHook : null;
+    // What is sent may be the start of it only: which plan it is, all of it says.
+    const whole = plan.whole || plan.plan;
+    const hook = planHook && (!whole || !planHook.input || planHook.input.plan === whole) ? planHook : null;
     out.push({
       id: hook ? hook.id : `plan-${Math.floor(planTs)}`,
       kind: 'plan',
@@ -140,14 +161,16 @@ function buildQuestions({ requests = [], askInput = null, plan = null, now = Dat
       agentId: null, agentType: null, mcpServer: null,
       input,
       suggestions: null,
-      fingerprint: fingerprintFor('plan', 'ExitPlanMode', input),
+      fingerprint: fingerprintFor('plan', 'ExitPlanMode', whole ? { ...input, plan: whole } : input),
       since: hook ? hook.ts : planTs,
+      ...(plan.planCut ? { planCut: true, planLength: plan.planLength } : {}),
       // Approval is keystrokes and feedback is the hook when it is there, the
       // keys when it is not: either way the card can act, so a fresh plan is
       // always answerable from it.
       bound: true,
       fallback: null,
       hookId: hook ? hook.id : null,
+      whole: whole || null,
     });
   }
   out.sort((a, b) => a.since - b.since);
@@ -155,6 +178,7 @@ function buildQuestions({ requests = [], askInput = null, plan = null, now = Dat
 }
 
 function toQuestion(r, kind) {
+  const always = kind === 'permission' ? alwaysAllow(r.suggestions) : null;
   return {
     id: r.id,
     kind,
@@ -164,6 +188,7 @@ function toQuestion(r, kind) {
     mcpServer: kind === 'permission' ? mcpServerOf(r.tool, r.mcpServer) : null,
     input: isObj(r.input) ? r.input : {},
     suggestions: Array.isArray(r.suggestions) && r.suggestions.length ? r.suggestions : null,
+    ...(always ? { always } : {}),       // the same in words (lib/alwaysallow.js)
     fingerprint: fingerprintFor(kind, r.tool, isObj(r.input) ? r.input : {}),
     since: Number(r.ts) || 0,
     bound: true,
@@ -206,10 +231,23 @@ function sessionQuestion(r) {
   };
 }
 
-/** What the apps are sent: the hook's file id stays server-side. */
+/** What the apps are sent: the hook's file id stays server-side, and so does the rest of a long plan, until it is asked for. */
 function publicQuestion(q) {
-  const { hookId, ...pub } = q;   // eslint-disable-line no-unused-vars
+  const { hookId, whole, asked, ...pub } = q;   // eslint-disable-line no-unused-vars
   return pub;
+}
+
+/** More than this of a plan is sent to nobody. */
+const PLAN_MAX = 200_000;
+
+/** The plan of a question, all of it: {plan, planLength, planCut}, or null where there is none. */
+function wholePlan(q) {
+  const text = q && q.kind === 'plan' ? q.whole : null;
+  if (typeof text !== 'string') return null;
+  const cut = text.length > PLAN_MAX;
+  // Not in the middle of a letter that takes two places.
+  const end = cut && /[\uD800-\uDBFF]/.test(text[PLAN_MAX - 1]) ? PLAN_MAX - 1 : PLAN_MAX;
+  return { plan: cut ? text.slice(0, end) : text, planLength: text.length, planCut: cut };
 }
 
 /** A short identity of the whole list, folded into the screen hash so a long poll wakes when it changes. */
@@ -462,8 +500,66 @@ function describe(q) {
   return detail ? `${head}: ${String(detail).replace(/\s+/g, ' ').slice(0, 200)}` : head;
 }
 
+/** What a notice says of one request, and whether it can be answered there (lib/askwords.js); any other question is its own words. */
+function noticeOf(q) {
+  return q && q.kind === 'permission' ? askwords.notice(q) : { text: describe(q), whole: true };
+}
+
+/** The same in one line, for the row of the session in a list. */
+const lineOf = (q) => (q && q.kind === 'permission' ? askwords.line(q) : askwords.row(describe(q)));
+
+/**
+ * One line of what happened, then the question, for a helper's request that went back to Claude Code unanswered (#65).
+ * `requests`: those that the session's screen shows, whose question is `prompt`; of more than one, or none, only that is said.
+ */
+const HELPER_ASKS = 'Nobody answered a helper in time. It asks in the session now.';
+const HELPER_STOPPED = "A helper's question was refused, and the whole session stopped. Send it a message to go on.";
+function handedBackNotice(requests, prompt) {
+  if (requests.length !== 1) return { text: [HELPER_ASKS, prompt.question].filter(Boolean).join('\n'), whole: true };
+  const n = askwords.notice({ ...requests[0], toolName: requests[0].tool }, { removes: prompt.removes === true, waitsUntil: prompt.waitsUntil });
+  return { text: `${HELPER_ASKS}\n${n.text}`, whole: n.whole };
+}
+
+// ---- is it still the question that somebody was told of? ----------------------
+//
+// Two questions may wait in one session, or the next one comes before the word of the session has changed. It "needs you" all the
+// while, so there is nothing to see in that word: the notice of the first stood over the second, which nobody was told of.
+
+/**
+ * What a session asks now, so that it can be compared with what was said of it (anotherAsked): `id`, the request the pane shows or
+ * the only one there is, and `shown`, the dialog (lib/pane.js shownOf). `had`: what was known a look ago, which goes on where
+ * this one does not say.
+ *
+ * @param questions the registry's list (buildQuestions)
+ * @param lines     the pane, or null
+ * @param back      the helpers' requests that were handed back
+ */
+function askedNow(questions, lines, back = [], had = null) {
+  let prompt = null;
+  try { prompt = lines ? detectPrompt(lines, { shown: true }) : null; } catch { /* unreadable */ }
+  const region = prompt ? permhook.dialogRegion(lines) : '';
+  // A plan has no request at first, and a request holds one question: so what is asked is a part of which it is.
+  const which = (id, tool, input) => `${kindOf(tool) === 'plan' ? 'plan' : id}:${fingerprintFor(kindOf(tool), tool, input || {})}`;
+  const all = [...questions.map((q) => ({ id: q.planCut ? `plan:${q.fingerprint}` : which(q.id, q.toolName, q.input), tool: q.toolName, input: q.input })),
+    ...back.map((r) => ({ id: which(r.id, r.tool, r.input), tool: r.tool, input: r.input }))];
+  const on = prompt ? all.filter((r) => permhook.matchesPrompt(r, prompt, region)) : [];
+  // One helper asks in the background while another's question is on the screen: that one is what is asked here.
+  const only = questions.length === 1 && !(questions[0].agentId && back.length) ? all[0] : null;
+  const now = { id: on.length === 1 ? on[0].id : !on.length && only ? only.id : null, shown: (prompt && prompt.shown) || null };
+  return !had || anotherAsked(had, now) ? now : { id: now.id || had.id || null, shown: now.shown || had.shown || null };
+}
+
+/** Is `now` another question than `was`? Only where that is known: whatever is not, is the same. */
+function anotherAsked(was, now) {
+  if (!was || !now) return false;
+  if (was.id && now.id) return was.id !== now.id;
+  return !!(was.shown && now.shown) && was.shown !== now.shown;
+}
+
 module.exports = {
-  buildQuestions, sessionQuestion, publicQuestion, digest, decisionFor, fingerprintFor, canon, deepEqual, kindOf,
+  askedNow, anotherAsked,
+  noticeOf, lineOf, handedBackNotice, HELPER_STOPPED, HELPER_ASKS,
+  buildQuestions, sessionQuestion, publicQuestion, wholePlan, digest, decisionFor, fingerprintFor, askedBy, printOf, canon, deepEqual, kindOf,
   isPlanPrompt, planApproveRow, planFeedbackRow, notificationButtons, buttonAnswer, describe,
   STALE_AFTER_MS, DEFAULT_DENY, SESSION_CARD_REQUIRED,
 };

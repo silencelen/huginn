@@ -746,6 +746,21 @@ test('every record is priced against the model IT names', () => {
   assert.equal(g.totals.estCost.unpricedTokens, 0);
 });
 
+test('Haiku 5.5 is priced request by request, by all that went into each', () => {
+  resetCache();
+  const dir = tmpdir();
+  const model = 'claude-haiku-5-5';
+  const file = write(dir, 'sce9.jsonl', [
+    userSays('go', 0),
+    assistant('r1', 1, [{ type: 'text', text: 'a' }], { i: 40_000, o: 1_000_000, cc: 30_000, cr: 30_000 }, { model }),
+    assistant('r2', 2, [{ type: 'text', text: 'b' }], { i: 40_001, o: 1_000_000, cc: 30_000, cr: 30_000 }, { model }),
+  ]);
+  const { estCost } = sessionGraph(file, 'sce9').totals;
+  const cache = (rate) => (40_000 * rate + 30_000 * rate * 1.25 + 30_000 * rate * 0.1) / 1e6;
+  assert.ok(Math.abs(estCost.usd - (0.5 + cache(0.1) + 2.5 + cache(0.5))) < 2e-6, `${estCost.usd}`);
+  assert.deepEqual(estCost.byModel.map((r) => r.model), [model]);
+});
+
 test('the 5m/1h cache-creation split is read, and each half billed at its own rate', () => {
   // The nested `cache_creation` object is on every real record measured on this
   // host, and the two TTLs are not the same price: 1.25x input against 2x. A

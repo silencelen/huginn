@@ -156,9 +156,10 @@ function boundedPush(map, key, value) {
  * One parsed record through the reader's rules for the person's bubbles: the
  * `queue-operation` case and the `user` case of readTranscript, cold, in the
  * same order, keeping only what decides whether a bubble of theirs is drawn.
- * `add` draws one and returns it; a delivered queued message keeps its place.
+ * `add` draws one and returns it; a delivered queued message keeps its place. `take`
+ * takes one out again.
  */
-function apply(st, d, at, add) {
+function apply(st, d, at, add, take) {
   const ts = d.timestamp ? Math.floor(Date.parse(d.timestamp) / 1000) || null : null;
   const sidechain = d.isSidechain === true;
   if (d.type === 'queue-operation') {
@@ -173,10 +174,12 @@ function apply(st, d, at, add) {
         return;
       }
       boundedPush(st.queued, content, add(at, ts, content, sidechain));
-    } else if (d.operation === 'remove') {
+    } else if (d.operation === 'remove' || T.leftUndelivered(d)) {
       const pending = st.queued.get(content);
       const e = pending && pending.length ? pending.shift() : null;
       if (pending && pending.length === 0) st.queued.delete(content);
+      // Pulled back out of the queue: it was never sent, and the reader takes its bubble away.
+      if (T.leftUndelivered(d)) { if (e) take(e); return; }
       if (e) { if (ts) e.ts = ts; return; }
       if (content.trim() && !T.machineText(content) && !T.peerNoteFromQueue(content, null)) add(at, ts, content, sidechain);
     } else if (d.operation === 'dequeue') {
@@ -235,6 +238,10 @@ async function scan(e, path, size) {
     if (e.list.length > MAX_ENTRIES + 1024) e.list.splice(0, e.list.length - MAX_ENTRIES);
     return entry;
   };
+  const take = (entry) => {
+    const i = e.list.lastIndexOf(entry);
+    if (i >= 0) { e.list.splice(i, 1); e.total -= 1; }
+  };
   // On libuv's pool (Train L): a first scan reads a whole transcript, and on the loop it
   // held the daemon's main thread in pread for seconds. O_NONBLOCK: a FIFO never holds the open.
   const fh = await fs.promises.open(path, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | (fs.constants.O_NOCTTY || 0));
@@ -272,7 +279,7 @@ async function scan(e, path, size) {
             e.stats.parsed += 1;
             let d = null;
             try { d = JSON.parse(line.toString('utf8', a, b)); } catch { d = null; }
-            if (d && typeof d === 'object') apply(e.st, d, lineStart, add);
+            if (d && typeof d === 'object') apply(e.st, d, lineStart, add, take);
           }
         }
         skipping = false;

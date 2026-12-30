@@ -55,6 +55,7 @@ od -An -tx1 -N24 /dev/urandom | tr -d ' \n' > "$T/token"; echo >> "$T/token"; ch
 
 cat > "$T/routes" <<'ROUTES'
 GET /v1/rounds 200 {"rounds":[]}
+GET /v1/sessions?preview=1 200 {"sessions":[{"name":"pinned-box","state":"idle"}]}
 GET /v1/devices 200 {"devices":[{"id":"d1","name":"box","online":true,"scope":"own","platform":"linux"}]}
 PATCH /v1/devices/d1 200 {"id":"d1","name":"box","watch":true}
 GET /v1/archive 200 {"max":64,"archives":[{"id":"a1","tmuxName":"sess","title":"Old work","transcriptPresent":true,"archivedAt":1}]}
@@ -159,7 +160,7 @@ cp "$TREE"/server/lib/state-table.* "$T/lib/"
 # Nothing here may read this host's own unit or its journal: a systemctl and a
 # journalctl that know nothing.
 for c in systemctl journalctl; do printf '#!/bin/sh\nexit 0\n' > "$T/sbin/$c"; chmod 755 "$T/sbin/$c"; done
-TOOLS=(huginn-rounds huginn-devices huginn-archive huginn-llm huginn-headroom huginn-projects)
+TOOLS=(huginn-rounds huginn-devices huginn-archive huginn-llm huginn-headroom huginn-projects huginn-sessions)
 for k in daemon impostor; do
   mkdir -p "$T/bin-$k"
   for t in "${TOOLS[@]}"; do
@@ -238,6 +239,7 @@ CASES=(
   "huginn-llm|what is six times seven|GET /v1/models?local=1;POST /v1/chats;POST /v1/chats/c1/messages;GET /v1/chats/c1;DELETE /v1/chats/c1|forty-two"
   "huginn-headroom|--json|GET /v1/headroom|headroom-answered"
   "huginn-projects||GET /v1/projects|No projects"
+  "huginn-sessions|--json|GET /v1/sessions?preview=1|pinned-box"
   "release-desktop.sh step 1||GET /v1/desktop-kt/manifest|downgrade gate passed: 1.2.3 -> 1.2.4"
   "release-desktop.sh step 7||GET /v1/desktop-kt/manifest;GET /v1/desktop-kt/a.deb;GET /v1/desktop-kt/a.tar.gz;GET /v1/desktop-kt/a.pkg.tar.zst;GET /v1/desktop-kt/a.exe|a.exe OK (3 bytes)"
   "install.sh health check||GET /v1/ping;GET /v1/ping plain none|https ok"
@@ -264,7 +266,7 @@ run_case() {   # $1 = name, $2 = args, $3 = daemon|impostor, $4 = the cert the c
 }
 have() {   # $1 = case name -> 0 when this host can run it, else says why not
   case "$1" in
-    huginn-projects|release-desktop.sh*) command -v node >/dev/null 2>&1 || { skip "$1 (no node here)"; return 1; } ;;
+    huginn-projects|huginn-sessions|release-desktop.sh*) command -v node >/dev/null 2>&1 || { skip "$1 (no node here)"; return 1; } ;;
     huginn.ps1*) command -v pwsh >/dev/null 2>&1 || { skip "$1 (no pwsh here)"; return 1; } ;;
   esac
   return 0

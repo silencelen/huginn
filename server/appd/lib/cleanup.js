@@ -40,8 +40,10 @@ const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const { pipeline } = require('node:stream/promises');
 const { spawnSync } = require('node:child_process');
+const { Worker, isMainThread, parentPort, workerData } = require('node:worker_threads');
 const { DENY_DIRS, DENY_SEGMENTS, DENY_HOME_FILES, DENY_NAME_RES } = require('./outbox');
 const { uploadPrunable } = require('./uploads');
+const { holdsAll } = require('./archive-copy');
 
 const P = nodePath.posix;
 const KiB = 1024;
@@ -254,7 +256,8 @@ function defaultLookupUser(uid) {
     return f.length >= 7 && Number(f[2]) === uid && /^\d+$/.test(f[3]) ? { uid, gid: Number(f[3]), home: f[5] || '/nonexistent' } : null;
   };
   const r = spawnSync('getent', ['passwd', String(uid)], { encoding: 'utf8', timeout: 10_000, env: { PATH: '/usr/bin:/bin' } });
-  if (!r.error) return r.status === 0 ? parse(r.stdout.split('\n')[0]) : null;
+  if (r.status === 0) return parse(r.stdout.split('\n')[0]);
+  if (r.status === 2) return null;   // getent's own "no such account"; every other end is no answer
   try {
     for (const line of nodeFs.readFileSync('/etc/passwd', 'utf8').split('\n')) { const a = parse(line); if (a) return a; }
   } catch { /* none */ }
@@ -343,12 +346,16 @@ function prepare(ctx = {}) {
     uploadKeepMs: Number.isFinite(ctx.uploadKeepMs) ? ctx.uploadKeepMs : keepDays * DAY,
     claudeDir,
     projectsDir: P.join(claudeDir, 'projects'),
+    // Where either is a link, what it leads to: reached by that road, what is in it is no large file of nobody's.
+    linkedTo: [claudeDir, P.join(claudeDir, 'projects')].map((d) => [d, safeReal(fs, d)]).filter(([d, real]) => real && !under(real, claudeDir)).map(([, real]) => real),
     archiveDir: P.join(dataDir, 'archive'),
     removeArchive: typeof ctx.removeArchive === 'function' ? ctx.removeArchive : null,
     gitCache: new Map(),
     deadline: Infinity, over: false,
+    endAt: null,   // a run's one end, for its cleaning and its scan together (run)
+    stopped: typeof ctx.stopped === 'function' ? ctx.stopped : () => false,   // somebody asked this command to end
   };
-  c.live = normLive(c, c.getLive ? c.getLive() : c.rawLive);
+  lookAgain(c);
   return c;
 }
 
@@ -366,11 +373,234 @@ function normLive(c, live = {}) {
   }
   const transcripts = new Set();
   for (const p of live.transcripts || []) { const r = res(p); if (r) transcripts.add(r); }
-  return { ids, cwds, broad, transcripts };
+  return { ids, cwds, broad, transcripts, daemon: live.daemon === true, unread: typeof live.unread === 'string' && live.unread ? live.unread : null };
+}
+
+/** Why nothing can be known about this server's chats and sessions, or null: a fact that is missing is no "none". */
+function factsMissing(c) {
+  let why = null;
+  try { if (!c.fs.statSync(c.dataDir).isDirectory()) why = 'it is not a folder'; } catch (e) { why = errno(e); }
+  return why && `huginn-appd's data folder is not there (${c.dataDir}: ${why}). Bring its disk back, or name the right folder in front of the command: HUGINN_APPD_DATA=<folder> huginn-cleanup`;
+}
+
+function lookAgain(c) {
+  c.live = normLive(c, c.getLive ? c.getLive() : c.rawLive);
+  c.live.unread ??= factsMissing(c);
+  c.kept = null;   // read when somebody asks (keptOf)
 }
 
 function refreshLive(c) {
-  if (c.getLive) c.live = normLive(c, c.getLive());
+  if (c.getLive) lookAgain(c); else c.kept = null;
+}
+
+/**
+ * Right before something goes, for a job may take hours: who lives is asked each time, and the lists are read again
+ * when a record came or went, or after two seconds - of a clock that nobody sets back.
+ */
+const LOOK_AGAIN_MS = 2000;
+function look(c) {
+  const { kept } = c;
+  if (c.getLive) lookAgain(c);
+  if (kept && kept.unread === c.live.unread && performance.now() - kept.at < LOOK_AGAIN_MS && kept.mark === listsMark(c)) c.kept = kept;
+  else c.kept = null;
+  return unreadNow(c);
+}
+
+/** Why it cannot be told which conversations are in use, or null. */
+function unreadNow(c) { return c.live.unread || keptOf(c).unread; }
+
+/** When a record last came to one of the lists, or left it. */
+function listsMark(c) {
+  return ['chats', 'rounds', 'projects', 'archive'].map((d) => { try { return c.fs.statSync(P.join(c.dataDir, d)).mtimeMs; } catch { return 0; } }).join();
+}
+
+// ------------------------------------------------- what the lists still open
+//
+// "No live session" is not "nobody needs it". A chat has no session while it rests, and opens on Claude Code's own
+// conversation: so does a round's run, a project that is opened again, and an archived session of which there is no whole
+// copy. They keep theirs for as long as their record stands, and count as nobody's ended session. WHAT CANNOT BE READ
+// COUNTS AS IN USE: then no conversation is deleted or packed at all (`unread`), for it may be the one.
+
+const KEPT_WHY = {
+  chats: 'it is the conversation of a chat in your list',
+  rounds: "it is the conversation of a round's run",
+  projects: 'a project in your list starts again from this conversation',
+  archives: 'an archived session in your list has no whole copy of this conversation',
+};
+const noneKept = () => ({ chats: 0, rounds: 0, projects: 0, archives: 0 });
+/** [unread] as `why, … cannot be told; [nothing was done]. what to do about it.` */
+function cannotTell(unread, nothing = null) {
+  const [why, ...todo] = unread.split('. ');
+  return `${why}, so which conversations are still in use cannot be told${nothing ? `; ${nothing}` : ''}${todo.length ? `. ${todo.join('. ')}` : ''}`;
+}
+/**
+ * What the app calls the chat whose record [f] is too large to be read: by the beginning of it, or by its end. → `{name, run}`;
+ * `run`: of a round, which is in no list of chats. In a message that quotes such a record every quote has a `\\` before it.
+ */
+function tooLargeOne(c, f) {
+  const PART = 1024 * KiB;
+  let fd;
+  try {
+    fd = c.fs.openSync(f, 'r');
+    const { size } = c.fs.fstatSync(fd);
+    const part = (at) => { const b = Buffer.alloc(Math.min(PART, size)); return b.subarray(0, c.fs.readSync(fd, b, 0, b.length, at)).toString('utf8'); };
+    const text = `${part(0)}\n${part(Math.max(0, size - PART))}`;
+    const m = /(?<!\\)"title"\s{0,8}:\s{0,8}("(?:[^"\\\n]|\\.){1,2000}")/.exec(text);
+    let name = null;
+    try { name = m && JSON.parse(m[1]).replace(/\s+/g, ' ').trim().slice(0, 80); } catch { /* cut in the middle */ }
+    return { name: name || null, run: /(?<!\\)"roundId"\s{0,8}:\s{0,8}"/.test(text) };
+  } catch { return { name: null, run: false }; } finally { if (fd !== undefined) try { c.fs.closeSync(fd); } catch { /* it is only read */ } }
+}
+
+/** For the sentence about the record [f] of a list: what a person can do. [chat]: the app has a way for it. [large]: tooLargeOne's. */
+function whatToDo(f, why, chat, large = null) {
+  if (large && !large.run) {
+    return `. In the app's list of chats it is called ${large.name ? `"${large.name.replace(/"/g, "'")}" or ` : ''}"Damaged chat": delete it there, then try again`;
+  }
+  if (large) return `. It is the run ${large.name ? `"${large.name.replace(/"/g, "'")}" ` : ''}of a round. Move the file away on the server, then try again: mv '${f}' '${f}.large'`;
+  if (why !== 'it is damaged') return `. Look on the server what is wrong there: ls -l '${f}'`;
+  return chat ? '. In the app\'s list of chats it is called "Damaged chat": delete it there, then try again'
+    : `. Move the file away on the server, then try again: mv '${f}' '${f}.damaged'`;
+}
+const RECORD_MAX = 32 * 1024 * KiB;
+const TOO_LARGE = 'it is too large';
+/** So many of the conversations that a damaged record names are said. */
+const NAMED_MAX = 3;
+
+const errno = (e) => (e && (e.code || oneLine(e.message))) || 'unknown';
+/** Whether [e] says that there is nothing of that name. A link that leads nowhere is not that: its disk may be missing. */
+function notThere(c, p, e) {
+  if (!e || (e.code !== 'ENOENT' && e.code !== 'ENOTDIR')) return false;
+  const leadsNowhere = (x) => {
+    try { if (!c.fs.lstatSync(x).isSymbolicLink()) return false; } catch { return false; }
+    try { c.fs.statSync(x); return false; } catch { return true; }
+  };
+  return !leadsNowhere(p) && !leadsNowhere(P.dirname(p));
+}
+
+/** The record [f] → `{rec}`, `{}` where there is none, or `{why}` it cannot be read, with the `text` of a damaged one. */
+function readRecord(c, f) {
+  let text;
+  try {
+    const st = c.fs.statSync(f);
+    if (!st.isFile()) return { why: 'it is not a file' };
+    if (st.size > RECORD_MAX) return { why: TOO_LARGE };
+    text = c.fs.readFileSync(f, 'utf8');
+    const rec = JSON.parse(text);
+    return rec && typeof rec === 'object' && !Array.isArray(rec) ? { rec } : { why: 'it is damaged', text };
+  } catch (e) {
+    if (e instanceof SyntaxError) return { why: 'it is damaged', text };
+    return notThere(c, f, e) ? {} : { why: errno(e) };
+  }
+}
+
+/** The names in the folder [d] of a list; none where there is no such list, and said in [kept] where it cannot be read. */
+function listNames(c, kept, d, what, must = false) {
+  try { return c.fs.readdirSync(d); } catch (e) {
+    if (must || !notThere(c, d, e)) kept.unread ??= `${what} cannot be read (${d}: ${errno(e)})${whatToDo(d, errno(e))}`;
+    return [];
+  }
+}
+
+/**
+ * The conversations that the [text] of a damaged chat record names. The one it opens stands behind `claudeSessionId`:
+ * where the text broke off before that it may be any, so other ids in it do not count for it. → ids, none if so
+ */
+function idsInDamaged(text) {
+  if (!/"claudeSessionId"\s*:\s*"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"/i.test(String(text))) return [];
+  return [...new Set(text.toLowerCase().match(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g))];
+}
+
+/**
+ * The conversations the app's lists still open → `{ids: id → chats|rounds|projects, archives: id → size, unread, notes}`.
+ * An archived session needs the original for as long as its copy does not hold all of it: a copy of `size` bytes holds
+ * none that is longer, and 0 is no whole copy. That it does hold it is looked at before one goes (archiveHolds).
+ * `notes`: what a person should know, though the work goes on.
+ */
+function keptOf(c) {
+  if (c.kept) return c.kept;
+  const kept = c.kept = { ids: new Map(), archives: new Map(), unread: c.live.unread, notes: [], at: performance.now(), mark: listsMark(c) };
+  const keep = (id, kind) => { if (typeof id === 'string' && id) kept.ids.set(id.toLowerCase(), kept.ids.get(id.toLowerCase()) || kind); };
+  // The runs of a round that was deleted are in no list any more.
+  let rounds = null;
+  try { rounds = new Set(c.fs.readdirSync(P.join(c.dataDir, 'rounds')).map((n) => n.toLowerCase())); } catch { /* not known: kept */ }
+  const goneRound = (id) => !!rounds && UUID_RE.test(String(id)) && !rounds.has(`${id}.json`.toLowerCase());
+  const chats = P.join(c.dataDir, 'chats');
+  // The daemon makes this folder when it starts: where it is gone although there is a daemon, a disk is missing.
+  for (const n of listNames(c, kept, chats, 'the list of chats', c.live.daemon)) {
+    const f = P.join(chats, n, 'meta.json');
+    const { rec, why, text } = readRecord(c, f);
+    if (rec && !goneRound(rec.roundId)) keep(rec.claudeSessionId, rec.roundId ? 'rounds' : 'chats');
+    if (!why) continue;
+    const ids = idsInDamaged(text).filter((id) => id !== n.toLowerCase());
+    ids.forEach((id) => keep(id, 'chats'));
+    if (ids.length) {
+      const more = ids.length - NAMED_MAX;
+      kept.notes.push(`A chat's record is damaged (${f}). ${ids.length === 1 ? 'The conversation it names was' : `The ${ids.length} conversations it names were`} kept: `
+        + `${ids.slice(0, NAMED_MAX).join(', ')}${more > 0 ? ` and ${more} more` : ''}`);
+    } else kept.unread ??= `a chat's record cannot be read (${f}: ${why})${whatToDo(f, why, true, why === TOO_LARGE ? tooLargeOne(c, f) : null)}`;
+  }
+  const projects = P.join(c.dataDir, 'projects');
+  for (const n of listNames(c, kept, projects, 'the list of projects')) {
+    if (!/^[0-9a-f-]{36}\.json$/i.test(n)) continue;
+    const f = P.join(projects, n);
+    const { rec: project, why } = readRecord(c, f);
+    if (why) kept.unread ??= `a project's record cannot be read (${f}: ${why})${whatToDo(f, why)}`;
+    if (!project) continue;
+    try {
+      keep(project.lead && project.lead.sessionId, 'projects');
+      for (const m of [...require('./projects').reopenPlan(project).members, ...(project.members || [])]) keep(m && m.sessionId, 'projects');
+    } catch { kept.unread ??= `a project's record cannot be read (${f}: it is damaged)${whatToDo(f, 'it is damaged')}`; }
+  }
+  for (const n of listNames(c, kept, c.archiveDir, 'the list of archived sessions')) {
+    if (!UUID_RE.test(n)) continue;
+    const { rec, why } = readRecord(c, P.join(c.archiveDir, n, 'record.json'));
+    if (!rec && !why) continue;
+    const st = lstatOr(c, archivedCopy(c, n));
+    const over = !!rec && !rec.transcriptTruncated && Number.isFinite(rec.endedAt) && rec.endedAt > 0;
+    kept.archives.set(n.toLowerCase(), over && st && st.isFile() ? st.size : 0);
+  }
+  return kept;
+}
+
+const archivedCopy = (c, id) => P.join(c.archiveDir, id, 'transcript.jsonl');
+
+/** Which list still opens conversation [id], whose file has [size] bytes (0: packed): a key of KEPT_WHY, or null. */
+function keptBy(c, id, size) {
+  const kept = keptOf(c); const key = id.toLowerCase();
+  const copy = kept.archives.get(key);
+  return kept.ids.get(key) || (copy !== undefined && (copy === 0 || size > copy) ? 'archives' : null);
+}
+
+/**
+ * For a conversation of an archived session: whether the archive's copy holds all of what is about to go, read now and
+ * byte for byte. Each file's stat in [g] is then the one that was read. True where there is no such session.
+ */
+async function archiveHolds(c, g) {
+  if (!keptOf(c).archives.has(g.id.toLowerCase())) return true;
+  for (const p of g.paths) {
+    if (!p.endsWith('.jsonl') && !p.endsWith('.gz')) continue;   // the helpers' folder: the archive has the conversation itself
+    const st = await holdsAll(archivedCopy(c, g.id), p, { fs: c.fs, packed: p.endsWith('.gz') });
+    if (!st) return false;
+    g.stats.set(p, st);
+  }
+  return true;
+}
+
+/** Why a path in Claude Code's projects folder is still needed by a list, or null. */
+function keptReason(p, c, holds) {
+  if (p === c.projectsDir || !under(p, c.projectsDir)) return null;
+  const [, name] = P.relative(c.projectsDir, p).split('/');
+  if (!name && !holds) return null;
+  const unread = unreadNow(c);
+  if (unread) return cannotTell(unread);
+  for (const n of name ? [name] : readdirOr(c, p)) {
+    const id = /^([0-9a-f-]{36})(\.|$)/i.exec(n);
+    const st = id && lstatOr(c, name ? p : P.join(p, n));
+    const kind = st && keptBy(c, id[1], n.endsWith('.jsonl') && st.isFile() ? st.size : 0);
+    if (kind) return name ? KEPT_WHY[kind] : `in it: ${KEPT_WHY[kind]}`;
+  }
+  return null;
 }
 
 function startBudget(c) {
@@ -380,9 +610,23 @@ function startBudget(c) {
 
 function overBudget(c) {
   if (c.over) return true;
-  if (c.now() >= c.deadline) c.over = true;
+  if (c.now() >= c.deadline || asked(c)) c.over = true;
   return c.over;
 }
+
+/** Whether this command was asked to end, and since when (c.askedAt). */
+function asked(c) {
+  if (!c.stopped()) return false;
+  c.askedAt ??= c.now();
+  return true;
+}
+
+/**
+ * So long a removal that has begun may go on once the command is asked to end:
+ * well inside the service's TimeoutStopSec, after which it would be killed.
+ */
+const FINISH_MS = 45_000;
+function mayFinish(c) { return !asked(c) || c.now() - c.askedAt < FINISH_MS; }
 
 /** An exec's timeout: [capMs], or less when the current phase's slice ends sooner (never under a second). */
 function timeoutFor(c, capMs) {
@@ -399,6 +643,17 @@ function execProblem(r) {
   return r.error ? 'failed' : null;
 }
 
+/**
+ * git's own answer to a yes-or-no question (rev-parse --verify --quiet,
+ * merge-base --is-ancestor, symbolic-ref --quiet): true for its 0, false for its
+ * 1, and null for every other end. Ended by a signal (a stop goes to every
+ * process of the service), out of time, a repository it cannot read: not known.
+ */
+function gitSays(r) {
+  if (execProblem(r) || r.signal) return null;
+  return r.status === 0 ? true : r.status === 1 ? false : null;
+}
+
 // ---------------------------------------------------------------- protection
 
 /**
@@ -412,7 +667,8 @@ function execProblem(r) {
  * transcripts folder that also holds a live transcript).
  * opts.git (default true): also refuse inside a git working tree with
  * uncommitted changes (asks git; cached per scan).
- * opts.live (default true): the live-session checks.
+ * opts.live (default true): the live-session checks, and what the app's lists
+ * still open (keptOf).
  */
 function isProtected(real, ctx, opts = {}) {
   const c = prepare(ctx);
@@ -446,6 +702,8 @@ function protectedReason(p, c, { holds = true, git = true, live = true } = {}) {
     for (const seg of p.split('/')) {
       for (const id of c.live.ids) if (seg === id || seg.startsWith(`${id}.`)) return `it belongs to a live session (${id})`;
     }
+    const why = keptReason(p, c, holds);
+    if (why) return why;
   }
   // 3. the system
   for (const d of ['/etc', '/boot', '/usr', '/bin', '/sbin', '/proc', '/sys', '/dev', '/run']) {
@@ -469,6 +727,7 @@ function protectedReason(p, c, { holds = true, git = true, live = true } = {}) {
   }
   if (!c.allowed.some((a) => under(p, a))) return 'it is outside the folders the cleanup may touch';
   // 6. Claude Code's own state: only transcripts, debug logs and shell snapshots
+  if (c.linkedTo.some((d) => under(p, d))) return "Claude Code's own files, reached past the link that leads to them, are never deleted";
   if (under(p, c.claudeDir)) {
     const ok = ['projects', 'debug', 'shell-snapshots'].map((d) => P.join(c.claudeDir, d));
     if (!ok.some((d) => p !== d && under(p, d))) return "Claude Code's own settings and state are never deleted";
@@ -567,7 +826,8 @@ function du(p, c, { skip = null } = {}) {
     if (overBudget(c)) break;
     const d = stack.pop();
     let names;
-    try { names = c.fs.readdirSync(d); } catch { continue; }
+    // A folder that cannot be read may hold something new: the whole is then never old.
+    try { names = c.fs.readdirSync(d); } catch (e) { if (e.code !== 'ENOENT') out.newestMtimeMs = Infinity; continue; }
     for (const n of names) {
       if (overBudget(c)) break;
       const f = P.join(d, n);
@@ -681,6 +941,14 @@ function sameFile(a, b) {
  * caller's lstat of it, must still be what is there, or nothing goes.
  *
  * opts.keepGitDirs: a git directory below is left whole.
+ * opts.asItWas: a file goes only as [expect] has it, not a byte longer: this is asked right before it goes.
+ *
+ * ⚠ ONCE BEGUN IT IS FINISHED (#95). The run's time limit is asked before a
+ * removal, not in the middle of one: what was left of a git checkout read as one
+ * with uncommitted changes, and stayed for good. Only a stop ends one half way,
+ * FINISH_MS after it was asked for, and a power cut; and for those a checkout's
+ * `.git` goes first, in one step (dropGit): what is left is a plain folder then.
+ *
  * Whatever the opts: an entry owned by another account than [real]'s owner is
  * left whole. Root then never deletes more than the item's own owner could:
  * another account's files placed inside it (a shared 0777 subfolder, say) are
@@ -690,10 +958,34 @@ function removeTree(real, c, expect = null, opts = {}) {
   const acc = { bytes: 0, count: 0, kept: 0 };
   const fd = openDirNoFollow(c, P.dirname(real));
   if (fd === null) { if (lstatOr(c, real)) acc.kept++; return acc; }
+  const { deadline } = c;
+  c.deadline = Infinity;   // git, asked about a checkout further down, has its whole time too
   try {
     removeAt(fd, P.basename(real), real, c, acc, null, expect, { ...opts, ownerUid: null });
-  } finally { try { c.fs.closeSync(fd); } catch { /* closed */ } }
+  } finally { c.deadline = deadline; try { c.fs.closeSync(fd); } catch { /* closed */ } }
   return acc;
+}
+
+/**
+ * Takes the `.git` out of the clean checkout held open at [dfd], before anything
+ * else of it goes: a file (a linked worktree's) or a link is removed, a folder is
+ * renamed first and then removed under that name. False when it could not be:
+ * then nothing of the checkout is removed.
+ */
+function dropGit(dfd, logical, c, acc, dev, opts) {
+  const at = `${FD_DIR}/${dfd}/.git`;
+  const st = lstatOr(c, at);
+  if (!st) return true;
+  if (st.uid !== opts.ownerUid || protectedReason(P.join(logical, '.git'), c, { holds: false, git: false })) return false;
+  let name = '.git';
+  if (st.isDirectory()) {
+    if (opts.keepGitDirs) return true;               // it stays, whole
+    name = `.git-removed-${crypto.randomBytes(4).toString('hex')}`;
+    try { c.fs.renameSync(at, `${FD_DIR}/${dfd}/${name}`); } catch { return false; }
+  }
+  // Judged by the name it had: what is kept in there by that is kept still.
+  removeAt(dfd, name, P.join(logical, '.git'), c, acc, dev, st, opts);
+  return st.isDirectory() || !lstatOr(c, at);
 }
 
 /** A folder that holds a git repository's data, whatever its name (HEAD, objects/, refs/). */
@@ -707,6 +999,7 @@ function removeAt(pfd, name, logical, c, acc, dev, expect = null, opts = {}) {
   const st = lstatOr(c, at);
   if (!st) return;
   if (expect && !sameFile(st, expect)) { acc.kept++; return; }
+  if (expect && opts.asItWas && !st.isDirectory() && !unchanged(st, expect)) { acc.kept++; return; }
   if (opts.ownerUid === null) opts = { ...opts, ownerUid: st.uid };   // the item's owner
   else if (st.uid !== opts.ownerUid) { acc.kept++; return; }           // another account's: not the item
   if (!st.isDirectory()) {
@@ -718,7 +1011,8 @@ function removeAt(pfd, name, logical, c, acc, dev, expect = null, opts = {}) {
   }
   if (dev !== null && st.dev !== dev) { acc.kept++; return; }
   if (opts.keepGitDirs && dev !== null && (name === '.git' || looksLikeGitDir(c, at))) { acc.kept++; return; }
-  if (lstatOr(c, P.join(logical, '.git'))) {
+  const checkout = !!lstatOr(c, P.join(logical, '.git'));
+  if (checkout) {
     // git looks by path; the walk goes by descriptor. git runs as the owner of
     // the folder being walked, and only when the path leads to that folder
     // before and after does its answer describe it.
@@ -728,9 +1022,11 @@ function removeAt(pfd, name, logical, c, acc, dev, expect = null, opts = {}) {
   try { dfd = c.fs.openSync(at, dirFlags(c)); } catch { acc.kept++; return; }
   try {
     if (!sameFile(c.fs.fstatSync(dfd), st)) { acc.kept++; return; }
+    if (checkout && !dropGit(dfd, logical, c, acc, st.dev, opts)) { acc.kept++; return; }
     let names = [];
     try { names = c.fs.readdirSync(`${FD_DIR}/${dfd}`); } catch { /* unreadable: kept */ }
     for (const n of names) {
+      if (!mayFinish(c)) { acc.kept++; break; }   // killed otherwise: the next run goes on here
       const child = P.join(logical, n);
       if (protectedReason(child, c, { holds: false, git: false })) { acc.kept++; continue; }
       removeAt(dfd, n, child, c, acc, st.dev, null, opts);
@@ -756,12 +1052,17 @@ async function applySafeRules(report, ctx) {
   const c = prepare(ctx);
   const enabled = autoEnabled(c);
   const auto = { ranAt: null, enabled, freedBytes: 0, actions: [], errors: [], phasesMs: {} };
-  if (enabled) {
+  if (enabled && c.live.unread) auto.errors.push(`Nothing was cleaned: ${c.live.unread}`);
+  else if (enabled) {
     auto.ranAt = c.now();
     startBudget(c);
+    // Half of what a run has left (#95): what the cleaning does not need is the scan's.
+    if (c.endAt !== null) c.deadline = auto.ranAt + (c.endAt - auto.ranAt) / 2;
+    const limitMs = c.deadline - auto.ranAt;
     const t = auto.ranAt;
     for (const [rule, fn] of [['scratchpads', ruleScratchpads], ['claude_debug', ruleClaudeDebug], ['uploads', ruleUploads],
       ['tool_caches', ruleToolCaches], ['logs', ruleLogs], ['watch_replays', ruleWatch], ['share_replays', ruleShares]]) {
+      if (c.stopped()) break;
       const acc = { bytes: 0, count: 0 };
       const t0 = c.now();
       try { fn(c, t, acc, auto.errors); } catch (e) { auto.errors.push(`The ${rule} rule failed: ${oneLine(e && e.message)}`); }
@@ -769,7 +1070,7 @@ async function applySafeRules(report, ctx) {
       if (acc.count > 0) auto.actions.push({ rule, label: RULE_LABELS[rule], bytes: acc.bytes, count: acc.count });
       auto.freedBytes += acc.bytes;
     }
-    if (c.over) auto.errors.push(`The automatic cleaning stopped after ${Math.round(c.s.budgetMs / 1000)} s; the rest waits for the next run.`);
+    if (c.over && !c.stopped()) auto.errors.push(`The automatic cleaning stopped after ${Math.round(limitMs / 1000)} s; the rest waits for the next run.`);
     c.over = false; c.deadline = Infinity;
   }
   if (report) {
@@ -785,8 +1086,12 @@ function oneLine(s) {
   return String(s || '').split('\n').map((l) => l.trim()).filter(Boolean)[0] || 'no reason given';
 }
 
-/** Deletes [real] when nothing protects it; adds what went to [acc]. */
+/**
+ * Deletes [real] when nothing protects it; adds what went to [acc]. Nothing once
+ * the time is up: a folder whose newest file was still to be seen looks old.
+ */
 function removeIfAllowed(p, c, acc) {
+  if (overBudget(c)) return false;
   const real = safeReal(c.fs, p);
   if (!real || real !== P.normalize(p)) return false;   // reached through a link: not the rule's to judge
   const st = lstatOr(c, real);
@@ -805,6 +1110,10 @@ function ruleScratchpads(c, t, acc, errors = []) {
     errors.push(`${base} is not a private folder of this account, so its scratch folders were left.`);
     return;
   }
+  // A chat and a project go on later, in the folder they had: theirs is no ended session's.
+  const { ids, unread } = keptOf(c);
+  if (unread) { errors.push(`The scratch folders were left: ${cannotTell(unread)}`); return; }
+  const goesOn = (id) => ['chats', 'projects'].includes(ids.get(id.toLowerCase()));
   for (const proj of readdirOr(c, base)) {
     const pd = P.join(base, proj);
     const pst = lstatOr(c, pd);
@@ -812,7 +1121,7 @@ function ruleScratchpads(c, t, acc, errors = []) {
     for (const id of readdirOr(c, pd)) {
       const d = P.join(pd, id);
       const st = lstatOr(c, d);
-      if (!st || !st.isDirectory()) continue;
+      if (!st || !st.isDirectory() || goesOn(id)) continue;
       const { newestMtimeMs } = du(d, c);
       if (c.over) return;
       if (!RULES.scratchpad({ id, newestMtimeMs, now: t, liveIds: c.live.ids }, c.s)) continue;
@@ -848,7 +1157,8 @@ function ruleUploads(c, t, acc) {
 }
 
 function runTool(c, cmd, args, errors, label, as = {}) {
-  const r = c.exec(cmd, args, { timeoutMs: 30 * 60_000, ...as });
+  if (overBudget(c)) return null;
+  const r = c.exec(cmd, args, { timeoutMs: timeoutFor(c, 30 * 60_000), ...as });
   if (r.error || r.status !== 0) {
     errors.push(`${label} could not clean its cache: ${oneLine(r.stderr || (r.error && r.error.message) || `exit ${r.status}`)}`);
     return null;
@@ -860,7 +1170,7 @@ function ruleToolCaches(c, t, acc, errors) {
   const tools = [
     { key: 'go', cmd: 'go', args: ['clean', '-cache'], home: true, dir: () => {
       const as = runAs(c, c.homeSt);
-      const r = as ? c.exec('go', ['env', 'GOCACHE'], { timeoutMs: 60_000, ...as }) : null;
+      const r = as ? c.exec('go', ['env', 'GOCACHE'], { timeoutMs: timeoutFor(c, 60_000), ...as }) : null;
       const d = r && r.status === 0 ? P.normalize(String(r.stdout).trim()) : '';
       // What go says is the home owner's word: only a folder inside the home is sized.
       return d.startsWith('/') && d !== c.home && under(d, c.home) ? d : P.join(c.home, '.cache', 'go-build');
@@ -870,6 +1180,7 @@ function ruleToolCaches(c, t, acc, errors) {
     { key: 'apt', cmd: 'apt-get', args: ['clean'], dir: () => c.roots.aptCache },
   ];
   for (const tool of tools) {
+    if (overBudget(c)) return;
     if (!c.which(tool.cmd)) continue;                  // not installed: skipped, silently
     const dir = tool.dir();
     const before = du(dir, c).bytes;
@@ -896,8 +1207,8 @@ function ruleToolCaches(c, t, acc, errors) {
 }
 
 function ruleLogs(c, t, acc, errors) {
-  if (c.which('journalctl')) {
-    const r = c.exec('journalctl', ['--disk-usage'], { timeoutMs: 120_000 });
+  if (!overBudget(c) && c.which('journalctl')) {
+    const r = c.exec('journalctl', ['--disk-usage'], { timeoutMs: timeoutFor(c, 120_000) });
     const m = /take up\s+([\d.]+\s*[KMGTP]?i?B?)/i.exec(`${r.stdout || ''} ${r.stderr || ''}`);
     const bytes = m ? parseSize(m[1]) : null;
     if (r.status === 0 && RULES.journal({ bytes, cap: c.s.journalCapBytes })) {
@@ -969,9 +1280,9 @@ function ruleShares(c, t, acc) {
  * `<id>/` folder (subagents, tool results), grouped by id. Only names that are
  * session ids: a project's `memory/` and anything else stay out of it.
  */
-function sessionGroups(projDir, c) {
+function sessionGroups(projDir, c, names = readdirOr(c, projDir)) {
   const groups = new Map();
-  for (const n of readdirOr(c, projDir)) {
+  for (const n of names) {
     const m = /^([0-9a-f-]{36})(\.jsonl(\.gz)?)?$/i.exec(n);
     if (!m || !UUID_RE.test(m[1])) continue;
     const f = P.join(projDir, n);
@@ -979,15 +1290,20 @@ function sessionGroups(projDir, c) {
     if (!st || st.isSymbolicLink()) continue;
     if (!m[2] && !st.isDirectory()) continue;
     if (m[2] && !st.isFile()) continue;
-    const g = groups.get(m[1]) || { id: m[1], paths: [], bytes: 0, newestMtimeMs: 0, jsonl: [] };
+    const g = groups.get(m[1]) || { id: m[1], dir: projDir, paths: [], stats: new Map(), size: 0, bytes: 0, newestMtimeMs: 0, jsonl: [] };
     const sz = st.isDirectory() ? du(f, c) : { bytes: (st.blocks || 0) * 512, newestMtimeMs: st.mtimeMs };
-    g.paths.push(f);
+    g.paths.push(f); g.stats.set(f, st);
     g.bytes += sz.bytes;
     g.newestMtimeMs = Math.max(g.newestMtimeMs, sz.newestMtimeMs);
-    if (m[2] === '.jsonl') g.jsonl.push(f);
+    if (m[2] === '.jsonl') { g.jsonl.push(f); g.size = st.size; }
     groups.set(m[1], g);
   }
   return [...groups.values()];
+}
+
+/** The group [g] as its files are now, or null when none is left: it was listed when the job began, maybe an hour ago. */
+function groupNow(g, c) {
+  return sessionGroups(g.dir, c, ['.jsonl', '.jsonl.gz', ''].map((end) => g.id + end).filter((n) => lstatOr(c, P.join(g.dir, n))))[0] || null;
 }
 
 function groupLive(g, c, t) {
@@ -995,6 +1311,14 @@ function groupLive(g, c, t) {
   if (g.paths.some((p) => c.live.transcripts.has(p))) return true;
   return g.newestMtimeMs > t - c.s.liveGraceMinutes * 60_000;
 }
+
+/** Whether only a time in the future makes [g] look live: a wrong clock wrote it. It is left alone, and is nobody's session. */
+function fromTheFuture(g, c, t) {
+  return g.newestMtimeMs > t + HOUR && !groupLive({ ...g, newestMtimeMs: 0 }, c, t);
+}
+
+/** Whether the person's keep list has anything of [g]: then it is not offered, and not touched. */
+const keepListed = (g, c) => c.keep.some((k) => g.paths.some((p) => under(p, k) || under(k, p)));
 
 function projectDirs(c) {
   const out = [];
@@ -1006,40 +1330,83 @@ function projectDirs(c) {
   return out;
 }
 
-/** Removes one session's files, each judged on its own; answers the bytes freed or null when any was refused. */
+/**
+ * Removes one session's files, the conversation first and the folder of its helpers only after it, each judged on its
+ * own and only as it was when it was looked at (g.stats). → the bytes freed, and why any was refused.
+ */
 function removeGroup(g, c) {
-  let bytes = 0; let refused = null;
-  for (const p of g.paths) {
+  let bytes = 0;
+  for (const p of [...g.paths].sort((a, b) => Number(g.stats.get(a).isDirectory()) - Number(g.stats.get(b).isDirectory()))) {
     const real = safeReal(c.fs, p);
     if (!real) continue;
-    if (real !== P.normalize(p)) { refused = 'it was reached through a link'; continue; }
+    if (real !== P.normalize(p)) return { bytes, refused: 'it was reached through a link' };
+    const why = isProtected(real, c, { holds: false });
+    if (why) return { bytes, refused: why };
+    const was = g.stats.get(p);
     const st = lstatOr(c, real);
     if (!st) continue;
-    const why = isProtected(real, c, { holds: false });
-    if (why) { refused = why; continue; }
-    bytes += removeTree(real, c, st).bytes;
+    if (!was.isDirectory() && !unchanged(st, was)) return { bytes, refused: 'it was written again meanwhile' };
+    const gone = removeTree(real, c, st, { asItWas: true });
+    bytes += gone.bytes;
+    if (!st.isDirectory() && gone.kept) return { bytes, refused: 'it was written again meanwhile, or could not be deleted' };
   }
-  return { bytes, refused };
+  return { bytes, refused: null };
+}
+
+const unchanged = (a, b) => sameFile(a, b) && a.size === b.size && a.mtimeMs === b.mtimeMs;
+
+/**
+ * What stands between the listed group [listed] and its removal or packing, looked at now → `{g}`, the group as it is, or
+ * `{stay}`: 'gone', 'live', a key of KEPT_WHY, or 'unread' (then nothing more may go). [t]: when the job began.
+ */
+async function lastLook(listed, c, t, cutoff = Infinity) {
+  const judge = () => {
+    if (look(c)) return { stay: 'unread' };
+    const g = groupNow(listed, c);
+    if (!g || g.newestMtimeMs >= cutoff || fromTheFuture(g, c, t) || keepListed(g, c)) return { stay: 'gone' };
+    if (groupLive(g, c, t)) return { stay: 'live', g };
+    const kind = keptBy(c, g.id, g.size);
+    return kind ? { stay: kind, g } : { g };
+  };
+  const first = judge();
+  if (first.stay || !c.kept.archives.has(first.g.id.toLowerCase())) return first;
+  // Reading both may take a while, and the session may come back in it.
+  if (!await archiveHolds(c, first.g)) return { stay: 'archives', g: first.g };
+  const again = judge();
+  return again.stay ? again : first;   // with the stats of what was read
 }
 
 /**
  * Every transcript of an ENDED session older than [olderThanDays], deleted or
- * gzipped beside itself. A live session is skipped and counted in skippedLive.
- * → `{ok, count, freedBytes, skippedLive, errors}`.
+ * gzipped beside itself. A live session is skipped and counted in skippedLive,
+ * what the app's lists still open in `kept` (keptOf), its size in `keptBytes`.
+ * Where one of those lists cannot be read nothing is done, and `refused` says why.
+ * → `{ok, count, freedBytes, skippedLive, kept, keptBytes, errors, refused?}`.
  */
 async function transcripts(olderThanDays, action, ctx) {
   const days = Number(olderThanDays);
-  if (!Number.isFinite(days) || days < 1) return { ok: false, count: 0, freedBytes: 0, skippedLive: 0, errors: ['Give the age in whole days, 1 or more.'] };
-  if (action !== 'delete' && action !== 'compress') return { ok: false, count: 0, freedBytes: 0, skippedLive: 0, errors: ['The action is delete or compress.'] };
+  const res = { ok: true, count: 0, freedBytes: 0, skippedLive: 0, kept: noneKept(), keptBytes: noneKept(), errors: [] };
+  const no = (why) => ({ ...res, ok: false, errors: [...res.errors, why] });
+  if (!Number.isFinite(days) || days < 1) return no('Give the age in whole days, 1 or more.');
+  if (action !== 'delete' && action !== 'compress') return no('The action is delete or compress.');
   const c = prepare(ctx);
   refreshLive(c);
   const t = c.now();
   const cutoff = t - days * DAY;
-  const res = { ok: true, count: 0, freedBytes: 0, skippedLive: 0, errors: [] };
+  const unread = unreadNow(c);
+  if (unread) {
+    const refused = cannotTell(unread, `nothing was ${action === 'delete' ? 'deleted' : 'changed'}`);
+    return { ...no(refused), refused };
+  }
+  res.errors.push(...keptOf(c).notes);
   for (const pd of projectDirs(c)) {
-    for (const g of sessionGroups(pd, c)) {
-      if (g.newestMtimeMs >= cutoff) continue;
-      if (groupLive(g, c, t)) { res.skippedLive++; continue; }
+    for (const listed of sessionGroups(pd, c)) {
+      if (listed.newestMtimeMs >= cutoff) continue;
+      const { g, stay } = await lastLook(listed, c, t, cutoff);
+      if (stay === 'unread') return no(cannotTell(unreadNow(c), 'the rest was left as it was'));
+      if (stay === 'gone') continue;
+      if (stay === 'live') { res.skippedLive++; continue; }
+      if (stay) { res.kept[stay]++; res.keptBytes[stay] += g.bytes; continue; }
       if (action === 'delete') {
         const r = removeGroup(g, c);
         res.freedBytes += r.bytes;
@@ -1063,7 +1430,7 @@ async function transcripts(olderThanDays, action, ctx) {
   return res;
 }
 
-function jsonlUnder(dir, c) {
+function jsonlUnder(dir, c, end = '.jsonl') {
   const out = []; const stack = [dir];
   while (stack.length) {
     const d = stack.pop();
@@ -1072,7 +1439,7 @@ function jsonlUnder(dir, c) {
       const st = lstatOr(c, f);
       if (!st) continue;
       if (st.isDirectory()) stack.push(f);
-      else if (st.isFile() && n.endsWith('.jsonl')) out.push(f);
+      else if (st.isFile() && n.endsWith(end)) out.push(f);
     }
   }
   return out;
@@ -1159,6 +1526,7 @@ async function compressTranscript(file, ctx) {
     const src = at(name);
     const gz = at(`${name}.gz`);
     if (!sameFile(lstatOr(c, src), st)) return { ok: false, error: 'it changed since it was checked; left as it was' };
+    dropLeftovers(c, at, `${name}.gz`);
     if (lstatOr(c, gz)) return { ok: false, error: `${name}.gz already exists` };
     try {
       await streamTo(c, src, gz, zlib.createGzip({ level: 6 }), st);
@@ -1169,6 +1537,12 @@ async function compressTranscript(file, ctx) {
     if (!sameFile(now, st) || now.size !== st.size || now.mtimeMs !== st.mtimeMs) {
       try { c.fs.unlinkSync(gz); } catch { /* gone */ }
       return { ok: false, error: 'it changed while it was being compressed; left as it was' };
+    }
+    // And somebody may have started on it, though nothing is written yet.
+    const why = look(c) ? cannotTell(unreadNow(c)) : protectedReason(real, c, { holds: false, git: false });
+    if (why) {
+      try { c.fs.unlinkSync(gz); } catch { /* gone */ }
+      return { ok: false, error: `left as it was: ${why}` };
     }
     c.fs.unlinkSync(src);
     return { ok: true, path: `${real}.gz`, freedBytes: Math.max(0, (st.blocks || 0) * 512 - ((gst && gst.blocks) || 0) * 512) };
@@ -1189,19 +1563,106 @@ function restoreCheck(gzPath, ctx) {
   return { c, real, st, target };
 }
 
-/** `<file>.jsonl.gz` → `<file>.jsonl`, byte-identical, its age kept; the .gz removed. */
+/** What a killed command or daemon left of [name] (tmpName) in the folder [at] leads to: half a conversation, as large as one. */
+function dropLeftovers(c, at, name) {
+  let names = [];
+  try { names = c.fs.readdirSync(at('.')); } catch { /* none */ }
+  for (const n of names) {
+    const m = n.startsWith(`${name}.tmp-`) && /^(\d+)-[0-9a-f]{8}$/.exec(n.slice(name.length + 5));
+    if (!m) continue;
+    let runs = true;
+    try { process.kill(Number(m[1]), 0); } catch (e) { runs = e.code !== 'ESRCH'; }
+    // A number is given to another program again: whoever still writes it did so within the hour.
+    if (runs && !((lstatOr(c, at(n)) || {}).ctimeMs < Date.now() - HOUR)) continue;
+    try { c.fs.unlinkSync(at(n)); } catch { /* gone */ }
+  }
+}
+
+/** Packed files found damaged: real path → its stat then, and what was wrong. Read again only when the file is another. */
+const foundDamaged = new Map();
+function knownDamage(real, st) {
+  const was = foundDamaged.get(real);
+  if (was && unchanged(was.st, st)) return was.error;
+  foundDamaged.delete(real);
+  return null;
+}
+
+/** Why [st], the packed file held at [src], does not fit on its disk unpacked, or null. It says itself how long it was. */
+function noRoomFor(c, src, st) {
+  let fd = null;
+  try {
+    fd = openSame(c, src, st);
+    const end = Buffer.alloc(4);
+    c.fs.readSync(fd, end, 0, 4, st.size - 4);
+    const need = end.readUInt32LE(0);   // modulo 4 GB: it needs at least that
+    const f = c.fs.statfsSync(P.dirname(src));
+    const free = f.bavail * f.bsize;
+    // No gzip packs better than 1 to 1032: a larger number is no length.
+    return need <= st.size * 1032 && need + 16 * MiB > free ? `there is not enough room to unpack it: it needs ${human(need)}, and ${human(free)} are free` : null;
+  } catch { return null; } finally { if (fd !== null) { try { c.fs.closeSync(fd); } catch { /* closed */ } } }
+}
+
+/**
+ * `<file>.jsonl.gz` → `<file>.jsonl`, byte-identical, its age kept; the .gz removed. Then the conversations of its
+ * helpers, packed with it. A damaged file is read once and its answer kept (`damaged`, and `known` the next time).
+ */
 async function restore(gzPath, ctx) {
+  const r = await restoreOne(gzPath, ctx);
+  if (!r.ok) return r;
+  const c = prepare(ctx);
+  for (const f of jsonlUnder(r.path.slice(0, -'.jsonl'.length), c, '.jsonl.gz')) await restoreOne(f, c);   // one that fails stays packed
+  return r;
+}
+
+async function restoreOne(gzPath, ctx) {
   const k = restoreCheck(gzPath, ctx);
   if (k.error) return { ok: false, error: k.error };
   const { c, real, st, target } = k;
+  const damage = knownDamage(real, st);
+  if (damage) return { ok: false, error: damage, damaged: true, known: true };
   return inParentAsync(c, real, { ok: false, error: FOLDER_CHANGED }, async (at) => {
     const src = at(P.basename(real));
+    dropLeftovers(c, at, P.basename(target));
+    const full = noRoomFor(c, src, st);
+    if (full) return { ok: false, error: full, full: true };
     try {
       await streamTo(c, src, at(P.basename(target)), zlib.createGunzip(), st, c.s.restoreMaxBytes);
-    } catch (e) { return { ok: false, error: `could not restore it: ${oneLine(e && e.message)}` }; }
+    } catch (e) {
+      const error = `could not restore it: ${oneLine(e && e.message)}`;
+      if (!/^Z_/.test((e && e.code) || '')) return { ok: false, error, full: !!e && e.code === 'ENOSPC' };
+      foundDamaged.set(real, { st, error });
+      return { ok: false, error, damaged: true };
+    }
     c.fs.unlinkSync(src);
     return { ok: true, path: target };
   });
+}
+
+/**
+ * [restore] for a caller that must not wait at any disk: in a thread of its own, once for a file however many ask, so
+ * they all get the one answer. [ctx] is plain data (home, claudeDir, dataDir, env).
+ */
+const unpacking = new Map();
+function restoreAside(gzPath, ctx) {
+  const c = prepare(ctx);
+  const real = safeReal(c.fs, String(gzPath || ''));
+  const st = real && lstatOr(c, real);
+  const damage = st && knownDamage(real, st);
+  if (damage) return Promise.resolve({ ok: false, error: damage, damaged: true, known: true });
+  const key = real || String(gzPath);
+  if (!unpacking.has(key)) {
+    unpacking.set(key, new Promise((resolve) => {
+      const w = new Worker(__filename, { workerData: { huginnUnpack: String(gzPath), ctx } });
+      w.once('message', resolve);
+      w.once('error', (e) => resolve({ ok: false, error: `could not restore it: ${oneLine(e && e.message)}` }));
+      w.once('exit', () => resolve({ ok: false, error: 'could not restore it: it ended without an answer' }));
+    }).catch((e) => ({ ok: false, error: `could not restore it: ${oneLine(e && e.message)}` })).then((r) => {
+      unpacking.delete(key);
+      if (r.damaged && st) foundDamaged.set(real, { st, error: r.error });
+      return r;
+    }));
+  }
+  return unpacking.get(key);
 }
 
 /**
@@ -1261,7 +1722,7 @@ async function scan(ctx, { auto = null } = {}) {
     disk: { path: c.home, totalBytes: 0, usedBytes: 0, freeBytes: 0, percent: 0 },
     auto: auto || (prev && prev.auto ? { ...prev.auto, enabled: autoEnabled(c) } : blankAuto(c)),
     items: [],
-    transcripts: { totalBytes: 0, count: 0, live: 0, byAge: BY_AGE_DAYS.map((d) => ({ olderThanDays: d, bytes: 0, count: 0 })) },
+    transcripts: { totalBytes: 0, count: 0, live: 0, kept: noneKept(), keptBytes: noneKept(), byAge: BY_AGE_DAYS.map((d) => ({ olderThanDays: d, bytes: 0, count: 0 })) },
     reclaimableBytes: 0,
     errors: [],
   };
@@ -1297,7 +1758,7 @@ async function scan(ctx, { auto = null } = {}) {
     }],
     ['docker', 'docker', 1, () => scanDocker(c, items, report)],
     ['archives', 'archived sessions', 1, () => scanArchives(c, start, items)],
-    ['transcripts', 'transcripts', 6, () => scanTranscripts(c, start, report, items)],
+    ['transcripts', 'conversations', 6, () => scanTranscripts(c, start, report, items)],
     ['worktrees', 'git worktrees', 6, () => scanWorktrees(c, start, items, worktreePaths)],
     ['caches', 'caches', 8, () => scanCaches(c, start, items, sized)],
     ['big_files', 'large files', 12, () => scanBigFiles(c, start, items, [...worktreePaths, ...sized], [c.home])],
@@ -1306,24 +1767,26 @@ async function scan(ctx, { auto = null } = {}) {
     // the home its answer. When this one runs out, the report says so by name.
     ['big_files_tmp', 'large files in the temp folders', 6, () => scanBigFiles(c, start, items, [...worktreePaths, ...sized], c.roots.tmp)],
   ];
-  const end = start + c.s.budgetMs;
+  const end = c.endAt ?? start + c.s.budgetMs;
+  const limitMs = Math.max(0, end - start);
   let weightLeft = phases.reduce((n, ph) => n + ph[2], 0);
   const skipped = [];
   for (const [key, name, weight, fn] of phases) {
     const t0 = c.now();
     weightLeft -= weight;
-    if (weight > 0 && t0 >= end) { skipped.push(name); continue; }
+    if (weight > 0 && (t0 >= end || c.stopped())) { skipped.push(name); continue; }
     c.over = false;
     c.deadline = weight > 0 ? t0 + ((end - t0) * weight) / (weightLeft + weight) : Infinity;
     try { fn(); } catch (e) { report.errors.push(`Could not check ${name}: ${oneLine(e && e.message)}`); }
     const t1 = c.now();
     phasesMs[key] = Math.max(0, t1 - t0);
-    if (c.over) {
+    if (c.over && c.stopped()) skipped.push(name);
+    else if (c.over) {
       report.errors.push(`Incomplete: ${name} - that check stopped after its share of the scan's time (${Math.round((c.deadline - t0) / 1000)} s), so what it lists there is partial.`);
     }
   }
   c.over = false; c.deadline = Infinity;   // a delete later on the same ctx is not bound by this scan's clock
-  if (skipped.length) report.errors.push(`The scan stopped after ${Math.round(c.s.budgetMs / 1000)} s; what it lists is incomplete (not checked: ${skipped.join(', ')}).`);
+  if (skipped.length) report.errors.push(`${c.stopped() ? 'The scan was stopped' : `The scan stopped after ${Math.round(limitMs / 1000)} s`}; what it lists is incomplete (not checked: ${skipped.join(', ')}).`);
   // Every item passes the protection check before it is shown; one id once.
   const tv = c.now();
   const seen = new Set();
@@ -1394,11 +1857,17 @@ function projectLabel(dirName) {
 
 function scanTranscripts(c, t, report, items) {
   const tr = report.transcripts;
+  const unread = unreadNow(c);
+  if (unread) throw new Error(cannotTell(unread, 'none is offered for deletion'));
+  report.errors.push(...keptOf(c).notes);
   for (const pd of projectDirs(c)) {
     if (overBudget(c)) return;
     let bytes = 0; let count = 0; let newest = 0;
     for (const g of sessionGroups(pd, c)) {
+      if (fromTheFuture(g, c, t) || keepListed(g, c)) continue;
       if (groupLive(g, c, t)) { tr.live++; continue; }
+      const kind = keptBy(c, g.id, g.size);
+      if (kind) { tr.kept[kind]++; tr.keptBytes[kind] += g.bytes; continue; }
       bytes += g.bytes; count++; newest = Math.max(newest, g.newestMtimeMs);
       for (const b of tr.byAge) if (g.newestMtimeMs < t - b.olderThanDays * DAY) { b.bytes += g.bytes; b.count++; }
     }
@@ -1447,13 +1916,34 @@ function gitAs(c, st, dir, ...args) {
   return c.exec('git', gitArgs(dir, ...args), { timeoutMs: timeoutFor(c, 60_000), ...as });
 }
 
+/** The branch others are merged into, null when there is none, or undefined when git did not say: no other one is taken for it then. */
 function defaultBranch(c, repo) {
   const r = git(c, repo, 'symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD');
-  if (r.status === 0 && String(r.stdout).trim()) return String(r.stdout).trim();
+  const head = gitSays(r);
+  if (head === null) return undefined;
+  if (head && String(r.stdout).trim()) return String(r.stdout).trim();
   for (const b of ['main', 'master']) {
-    if (git(c, repo, 'rev-parse', '--verify', '--quiet', `refs/heads/${b}`).status === 0) return b;
+    const there = gitSays(git(c, repo, 'rev-parse', '--verify', '--quiet', `refs/heads/${b}`));
+    if (there === null) return undefined;
+    if (there) return b;
   }
   return null;
+}
+
+/**
+ * Why the linked worktree [wt] (parseWorktrees' record) of [repo] is over, in
+ * words that end a sentence, or null: it is not, or git did not say. Asked when
+ * it is listed and once more right before it is deleted.
+ */
+function worktreeOver(c, repo, wt, def) {
+  if (def === undefined || wt.bare || wt.locked || wt.prunable) return null;
+  const branch = typeof wt.branch === 'string' ? wt.branch.replace(/^refs\/heads\//, '') : null;
+  const merged = (ref) => !!def && gitSays(git(c, repo, 'merge-base', '--is-ancestor', ref, def)) === true;
+  if (!branch) return typeof wt.HEAD === 'string' && merged(wt.HEAD) ? `its detached commit is already in ${def}` : null;
+  if (branch === def) return null;
+  const there = gitSays(git(c, repo, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}`));
+  if (there === false) return `its branch ${branch} no longer exists`;
+  return there && merged(`refs/heads/${branch}`) ? `its branch ${branch} is merged into ${def}` : null;
 }
 
 function parseWorktrees(text) {
@@ -1509,7 +1999,7 @@ function scanWorktrees(c, t, items, worktreePaths) {
   for (const repo of findRepos(c)) {
     if (overBudget(c)) return;
     const r = git(c, repo, 'worktree', 'list', '--porcelain', '-z');
-    if (r.status !== 0) continue;
+    if (gitSays(r) !== true) continue;
     const wts = parseWorktrees(r.stdout).slice(1);   // the first is the repo itself
     if (!wts.length) continue;
     const def = defaultBranch(c, repo);
@@ -1522,14 +2012,7 @@ function scanWorktrees(c, t, items, worktreePaths) {
       worktreePaths.push(real);
       if (overBudget(c)) return;
       const branch = typeof wt.branch === 'string' ? wt.branch.replace(/^refs\/heads\//, '') : null;
-      let why = null;
-      if (branch) {
-        if (branch === def) continue;
-        if (git(c, repo, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}`).status !== 0) why = `its branch ${branch} no longer exists`;
-        else if (def && git(c, repo, 'merge-base', '--is-ancestor', `refs/heads/${branch}`, def).status === 0) why = `its branch ${branch} is merged into ${def}`;
-      } else if (def && typeof wt.HEAD === 'string' && git(c, repo, 'merge-base', '--is-ancestor', wt.HEAD, def).status === 0) {
-        why = `its detached commit is already in ${def}`;
-      }
+      const why = worktreeOver(c, repo, wt, def);
       if (!why) continue;
       // git status last, only for what the ref checks kept: it reads the whole
       // tree, the slow part on a big checkout. Its answer is cached, so the
@@ -1714,6 +2197,8 @@ function atomicWrite(c, f, text) {
 /** report.json (tmp + rename, 0600) and report-<scannedAt>.json beside it; the last 7 of those kept. */
 function writeReport(report, ctx) {
   const c = prepare(ctx);
+  // Never the data folder itself: made on the empty place of a disk that is away, it looks like a server without chats.
+  if (factsMissing(c)) throw new Error(`the report was not kept, for ${factsMissing(c)}`);
   c.fs.mkdirSync(c.cleanupDir, { recursive: true, mode: 0o700 });
   try { c.fs.chmodSync(c.cleanupDir, 0o700); } catch { /* best effort */ }
   const text = `${JSON.stringify(report)}\n`;
@@ -1732,19 +2217,55 @@ function readReport(ctx) {
   return r && r.v === REPORT_VERSION && Array.isArray(r.items) ? r : null;
 }
 
-/** What the timer runs: the safe rules, then a scan, then the report written. */
+/**
+ * What the timer runs: the safe rules, then a scan, then the report written.
+ *
+ * ⚠ ONE END FOR BOTH (#95). Each used to start a budget of its own, so 20 minutes
+ * were 40, and on a busy disk the service manager's hour ran out first: killed,
+ * with no report. Asked to end sooner (ctx.stopped), it writes what it has.
+ */
 async function run(ctx) {
   const c = prepare(ctx);
   const t0 = c.now();
+  c.endAt = t0 + c.s.budgetMs;
   const auto = await applySafeRules(null, c);
   const { errors, phasesMs, ...rest } = auto;
   const report = await scan(c, { auto: rest });
-  report.errors = [...errors, ...report.errors];
+  c.endAt = null;
+  report.errors = [...(c.stopped() ? ['The run was stopped before it was done. The next one does the rest.'] : []), ...errors, ...report.errors];
   // The run's timings: the safe rules, then the scan; durationMs covers both.
   report.phasesMs = { ...phasesMs, ...report.phasesMs };
   report.durationMs = Math.max(0, c.now() - t0);
-  writeReport(report, c);
+  try { writeReport(report, c); } catch (e) { report.errors.push(`This report could not be written down: ${oneLine(e && e.message)}`); }
   return report;
+}
+
+/** The first minutes after a start belong to it, and how long a start counts as a recent one. */
+const AFTER_BOOT_MS = 10 * 60_000;
+const RECENT_BOOT_MS = 6 * HOUR;
+
+/**
+ * A run missed while the machine was off comes right after its start (#95), when
+ * every session that is brought back reads its whole conversation. Waits until ten
+ * minutes after the start no restore is under way (appd's lost-restore.json) and
+ * the disks have been calm for a minute, [maxMs] at most.
+ * → 'go'; 'busy' when that never came; 'stopped' when asked to end meanwhile.
+ * A machine that has been up for long, or does not say, waits for nothing.
+ */
+async function settledAfterBoot({ dataDir, procDir = '/proc', pressureFile = '/sys/fs/cgroup/io.pressure', maxMs, checkMs = 15_000, sleep, stopped = () => false }) {
+  const read = (f) => { try { return nodeFs.readFileSync(f, 'utf8'); } catch { return ''; } };
+  const up = parseFloat(read(P.join(procDir, 'uptime'))) * 1000;
+  if (!(up >= 0) || up >= RECENT_BOOT_MS) return 'go';
+  const began = performance.now();
+  for (;;) {
+    if (stopped()) return 'stopped';
+    const waited = performance.now() - began;
+    let restoring = false;
+    try { restoring = !!JSON.parse(read(P.join(dataDir, 'lost-restore.json'))).run; } catch { /* no restore known */ }
+    if (up + waited >= AFTER_BOOT_MS && !restoring && require('./runtime').pressureCalm(read(pressureFile), { minute: true })) return 'go';
+    if (waited >= maxMs) return 'busy';
+    await sleep(Math.min(checkMs, Math.max(1, maxMs - waited)));
+  }
 }
 
 // ---------------------------------------------------------------- delete by id
@@ -1764,11 +2285,13 @@ async function deleteItems(ids, ctx) {
   const list = [...new Set((Array.isArray(ids) ? ids : [ids]).map(String))];
   if (!report) return { results: list.map((id) => ({ id, ok: false, freedBytes: 0, error: 'there is no report yet; scan first' })), report: null };
   const results = [];
+  if (c.live.unread) return { results: list.map((id) => ({ id, ok: false, freedBytes: 0, error: `refused: ${cannotTell(c.live.unread, 'nothing was deleted')}` })), report };
   for (const id of list) {
     const item = report.items.find((i) => i && i.id === id);
     if (!item) { results.push({ id, ok: false, freedBytes: 0, error: 'it is not in the current report; scan again' }); continue; }
+    if (asked(c)) { results.push({ id, ok: false, freedBytes: 0, error: 'the command was stopped before it came to this one' }); continue; }
     let r;
-    try { r = deleteOne(item, c); } catch (e) { r = { ok: false, freedBytes: 0, error: `it could not be deleted: ${oneLine(e && e.message)}` }; }
+    try { r = await deleteOne(item, c); } catch (e) { r = { ok: false, freedBytes: 0, error: `it could not be deleted: ${oneLine(e && e.message)}` }; }
     results.push({ id, ...r });
   }
   const gone = new Set(results.filter((r) => r.ok).map((r) => r.id));
@@ -1780,7 +2303,7 @@ async function deleteItems(ids, ctx) {
   return { results, report };
 }
 
-function deleteOne(item, c) {
+async function deleteOne(item, c) {
   const fail = (error) => ({ ok: false, freedBytes: 0, error });
   if (!KINDS.includes(item.kind)) return fail('it is not a kind of thing the cleanup deletes');
   if (item.kind === 'archive') return deleteArchive(item, c, fail);
@@ -1807,11 +2330,17 @@ function deleteOne(item, c) {
   if (item.kind === 'transcripts') {
     if (!st.isDirectory() || P.dirname(real) !== c.projectsDir) return fail('it is not a project folder of transcripts');
     const t = c.now();
-    const ended = sessionGroups(real, c).filter((g) => !groupLive(g, c, t));
+    if (look(c)) return fail(`refused: ${cannotTell(unreadNow(c))}`);
+    const groups = sessionGroups(real, c).filter((g) => !fromTheFuture(g, c, t));
+    const ended = groups.filter((g) => !groupLive(g, c, t) && !keepListed(g, c) && !keptBy(c, g.id, g.size));
+    if (groups.length && !ended.length) return fail('all that is in it is still in use: live, or kept for one of your lists; scan again');
     const g1 = grew(ended.reduce((s, g) => s + g.bytes, 0));
     if (g1) return g1;
     let freed = 0; const kept = [];
-    for (const g of ended) {
+    for (const listed of ended) {
+      const { g, stay } = await lastLook(listed, c, t);
+      if (stay === 'unread') { kept.push(cannotTell(unreadNow(c))); break; }
+      if (stay) { if (stay !== 'gone') kept.push(KEPT_WHY[stay] || 'a session started on it again'); continue; }
       const r = removeGroup(g, c);
       freed += r.bytes;
       if (r.refused) kept.push(r.refused);
@@ -1830,6 +2359,10 @@ function deleteOne(item, c) {
     if (notLinked) return fail(`refused: ${notLinked}`);
     const dirty = treeDirtyReason(real, c);
     if (dirty) return fail(`refused: ${dirty}`);
+    // And over still: a branch may have come back, or have gone on, since the scan.
+    const ls = git(c, repo, 'worktree', 'list', '--porcelain', '-z');
+    const wt = gitSays(ls) === true && parseWorktrees(ls.stdout).slice(1).find((x) => safeReal(c.fs, x.path) === real);
+    if (!wt || !worktreeOver(c, repo, wt, defaultBranch(c, repo))) return fail('refused: its branch is there and not merged, or git could not say; scan again');
     // Removed through the descriptor walk (git's own remove deletes by path, and
     // as root for a root-owned tree), never into a nested .git folder; then git
     // forgets it, as the repo's owner.
@@ -1887,10 +2420,27 @@ function deleteArchive(item, c, fail) {
  * (the CLI; appd hands its own): every state file in [stateDir] (sessionId, cwd,
  * transcript) and every running claude process (its cwd, and the id after
  * --resume / --session-id). → `{sessionIds, cwds, transcripts}`, arrays.
+ *
+ * With [dataDir], also every session on the daemon's own list: after a restart of
+ * the server its state file is gone, and it is about to be started again. `unread`
+ * says why that list could not be read. With [claudeDir], also the conversation a
+ * claude has open by its own word (sessions/<pid>.json), whatever its session is
+ * called now. A [stateDir] or [procDir] of null is not looked at.
  */
-function gatherLive({ stateDir = '/run/huginn-claude-state', procDir = '/proc', fs = nodeFs } = {}) {
+function gatherLive({ stateDir = '/run/huginn-claude-state', procDir = '/proc', dataDir = null, claudeDir = null, fs = nodeFs } = {}) {
   const ids = new Set(); const cwds = new Set(); const trs = new Set();
-  for (const n of readdirOr({ fs }, stateDir)) {
+  let unread;
+  if (dataDir) {
+    const f = P.join(dataDir, 'active-sessions.json');
+    const { rec, why } = readRecord({ fs }, f);
+    const rows = rec && rec.sessions;
+    if (why || (rec && (!rows || typeof rows !== 'object'))) unread = `the list of sessions cannot be read (${f}: ${why || 'it is damaged'})${why && why !== 'it is damaged' ? whatToDo(f, why) : '. Start a session in the app, which writes it anew, then try again'}`;
+    for (const row of Object.values((!unread && rows) || {})) {
+      if (row && typeof row.claudeSessionId === 'string' && row.claudeSessionId) ids.add(row.claudeSessionId);
+      if (row && typeof row.cwd === 'string' && row.cwd.startsWith('/')) cwds.add(row.cwd);
+    }
+  }
+  for (const n of stateDir ? readdirOr({ fs }, stateDir) : []) {
     if (n.includes('.tmp') || n.startsWith('.')) continue;
     const f = P.join(stateDir, n);
     let st; try { st = fs.lstatSync(f); } catch { continue; }
@@ -1901,7 +2451,7 @@ function gatherLive({ stateDir = '/run/huginn-claude-state', procDir = '/proc', 
     if (typeof o.cwd === 'string' && o.cwd.startsWith('/')) cwds.add(o.cwd);
     if (typeof o.transcript === 'string' && o.transcript.startsWith('/')) trs.add(o.transcript);
   }
-  for (const pid of readdirOr({ fs }, procDir)) {
+  for (const pid of procDir ? readdirOr({ fs }, procDir) : []) {
     if (!/^\d+$/.test(pid)) continue;
     let argv;
     try { argv = fs.readFileSync(P.join(procDir, pid, 'cmdline'), 'utf8').split('\0').filter(Boolean); } catch { continue; }
@@ -1911,13 +2461,21 @@ function gatherLive({ stateDir = '/run/huginn-claude-state', procDir = '/proc', 
     for (let i = 0; i < argv.length - 1; i++) {
       if (['--resume', '-r', '--session-id'].includes(argv[i]) && UUID_RE.test(argv[i + 1])) ids.add(argv[i + 1]);
     }
+    const { rec } = claudeDir ? readRecord({ fs }, P.join(claudeDir, 'sessions', `${pid}.json`)) : {};
+    if (rec && typeof rec.sessionId === 'string' && rec.sessionId) ids.add(rec.sessionId);
   }
-  return { sessionIds: [...ids], cwds: [...cwds], transcripts: [...trs] };
+  return { sessionIds: [...ids], cwds: [...cwds], transcripts: [...trs], ...(unread && { unread }) };
 }
 
 module.exports = {
-  scan, run, applySafeRules, deleteItems, transcripts, compressTranscript, restore, restoreSync,
+  scan, run, settledAfterBoot, applySafeRules, deleteItems, transcripts, compressTranscript, restore, restoreAside, restoreSync,
   isProtected, writeReport, readReport, gatherLive, prepare, itemId, parseSize,
   RULES, DEFAULTS, KINDS, RULE_LABELS, BY_AGE_DAYS, human,
   _removeTree: removeTree, _execEnv: execEnv,   // for the hostile tests only
 };
+
+// The thread of [restoreAside].
+if (!isMainThread && workerData && workerData.huginnUnpack) {
+  restore(workerData.huginnUnpack, workerData.ctx).then((r) => parentPort.postMessage(r),
+    (e) => parentPort.postMessage({ ok: false, error: `could not restore it: ${oneLine(e && e.message)}` }));
+}

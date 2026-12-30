@@ -40,7 +40,7 @@ _lib="$(dirname "$(readlink -f "$0")")/../lib"
   || { echo "huginn-devices: missing $_lib/state-table.sh - re-run server/setup.sh" >&2; exit 1; }
 
 TOKEN_FILE=/etc/huginn-appd/token
-[ -s "$TOKEN_FILE" ] || { echo "huginn-devices: no appd token at $TOKEN_FILE" >&2; exit 1; }
+[ -s "$TOKEN_FILE" ] || { echo "huginn-devices: no token at $TOKEN_FILE" >&2; exit 1; }
 TOKEN="$(cat "$TOKEN_FILE")"
 # The daemon proves itself before the token leaves: HTTPS pinned to the key in
 # appd's own certificate, and no call at all without it - see huginn-rounds.
@@ -64,14 +64,31 @@ PIN="$(appd_pin)" || exit 1
 # The token reaches curl through a file descriptor, never as an argument, which
 # every account here could read in /proc/<pid>/cmdline: see huginn-rounds.
 appd_curl() { curl -k --pinnedpubkey "$PIN" -H @<(printf 'Authorization: Bearer %s\n' "$TOKEN") "$@"; }
-# Why a call failed; 90 is curl's "the key is not the pinned one".
+# Why a call failed (exit 2, and whose 127.0.0.1 it is): see huginn-rounds.
 appd_down() {   # $1 = curl's exit code
   if [ "$1" = 90 ]; then
-    echo "huginn-devices: whatever holds 127.0.0.1:8787 is not huginn-appd (wrong key); the token was not sent" >&2
+    echo "huginn-devices: whatever holds 127.0.0.1:8787 on the server is not huginn-appd (wrong key); the token was not sent" >&2
   else
-    echo "huginn-devices: huginn-appd is not answering on 127.0.0.1:8787" >&2
+    echo "huginn-devices: Huginn is not answering on the server (127.0.0.1:8787 there)" >&2
   fi
-  echo "                (systemctl status huginn-appd)" >&2
+  echo "                (on the server: systemctl status huginn-appd)" >&2
+  exit 2
+}
+# One GET: the body in $BODY, or the reason and the end. `curl -sf` made a refused
+# token look like a daemon that is down.
+appd_get() {   # $1 = the path
+  local out code
+  out="$(appd_curl -s -m 10 -w $'\n%{http_code}' "https://127.0.0.1:8787$1" 2>/dev/null)" || appd_down "$?"
+  code="${out##*$'\n'}"; BODY="${out%$'\n'*}"
+  case "$code" in 2*) return 0 ;; esac
+  appd_refused "$code" "$1"
+}
+appd_refused() {   # $1 = the HTTP status  $2 = the path
+  case "$1" in
+    401|403) echo "huginn-devices: Huginn refused the server's own token (HTTP $1)" >&2
+             echo "                (check $TOKEN_FILE against the one Huginn started with)" >&2 ;;
+    *) echo "huginn-devices: Huginn answered HTTP $1 for $2" >&2 ;;
+  esac
   exit 1
 }
 
@@ -81,7 +98,7 @@ if [ -n "$WATCH_NAME" ]; then
   # Resolved on the host, by name or id. Two rows can share a name (a machine
   # re-enrolled from a second profile did exactly that), so a name that matches
   # more than one row is refused with the ids, rather than marking the wrong one.
-  LIST="$(appd_curl -sf -m 10 https://127.0.0.1:8787/v1/devices 2>/dev/null)" || appd_down "$?"
+  appd_get /v1/devices; LIST="$BODY"
   ID="$(printf '%s' "$LIST" | python3 -c '
 import json, sys
 want, rows = sys.argv[1].lower(), json.load(sys.stdin).get("devices", [])
@@ -94,10 +111,14 @@ if len(hit) > 1:
     sys.exit(1)
 print(hit[0]["id"])' "$WATCH_NAME")" || exit 1
   FLAG=false; [ "$WATCH_ON" = on ] && FLAG=true
-  OUT="$(appd_curl -sf -m 10 -X PATCH -H 'content-type: application/json' \
-    -d "{\"watch\":$FLAG}" "https://127.0.0.1:8787/v1/devices/$ID" 2>/dev/null)" || {
-    [ "$?" != 90 ] || appd_down 90
-    echo "huginn-devices: the daemon refused (is appd 3.10 or newer deployed?)" >&2; exit 1; }
+  OUT="$(appd_curl -s -m 10 -w $'\n%{http_code}' -X PATCH -H 'content-type: application/json' \
+    -d "{\"watch\":$FLAG}" "https://127.0.0.1:8787/v1/devices/$ID" 2>/dev/null)" || appd_down "$?"
+  CODE="${OUT##*$'\n'}"; OUT="${OUT%$'\n'*}"
+  case "$CODE" in
+    2*) ;;
+    401|403) appd_refused "$CODE" "/v1/devices/$ID" ;;
+    *) echo "huginn-devices: not done, HTTP $CODE (this needs Huginn 3.10 or newer on the server)" >&2; exit 1 ;;
+  esac
   printf '%s' "$OUT" | python3 -c '
 import json, sys
 d = json.load(sys.stdin)
@@ -108,8 +129,7 @@ else:
   exit 0
 fi
 
-BODY="$(appd_curl -sf -m 10 \
-  https://127.0.0.1:8787/v1/devices 2>/dev/null)" || appd_down "$?"
+appd_get /v1/devices
 
 printf '%s' "$BODY" | python3 -c '
 import json, os, sys, time
@@ -121,11 +141,11 @@ devs = d.get("devices", [])
 print("(o> huginn - devices")
 if not devs:
     print()
-    print("  No devices enrolled.")
+    print("  No other computers yet.")
     print()
     print("  A device is another machine that can run a chat in ITS context.")
-    print("  On the machine you want to offer, run \"huginn device on\" (or turn on")
-    print("  \"Available to huginn\" in the desktop app), and it appears here.")
+    print("  On the computer that is to work for Huginn, run \"huginn device on\" (or turn on")
+    print("  \"Let Huginn work here\" in the desktop app), and it appears here.")
     print()
     sys.exit(0)
 

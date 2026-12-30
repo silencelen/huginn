@@ -14,6 +14,7 @@ const fs = require('node:fs');
 const { QUEUE_DISCARD_REASONS, pairText } = require('./ccqueue');
 const outboxLib = require('./outbox');
 const { stopInBytes } = require('./accountstop');
+const { unwrapPasted } = require('./pasted');
 
 // A cold open reads at most this much from the END of the file. A long session's
 // transcript reaches many MB and a phone neither needs nor wants the head of it.
@@ -602,82 +603,6 @@ function firstElement(s, [open, close]) {
 
 /** The largest peer or summary body sent for a folded card; past it, clipped. */
 const FOLD_MAX = 200_000;
-
-// A long paste into Claude Code's prompt is stored wrapped:
-//   <pasted_content id="d842">\n…\n</pasted_content id="d842">\n
-// The id is four hex digits, repeats across messages, and the closer names its
-// opener's, which is what keeps a paste that QUOTES the tag from closing early.
-// The clients fold the block into a card; text that is a title or a label
-// wants the words without the markup.
-const PASTE_OPEN = '<pasted_content id="';
-const PASTE_CLOSE = '</pasted_content id="';
-
-/**
- * The id of the paste tag whose literal ends at `at` — 1 to 32 characters that
- * are neither a quote nor a newline, then `">` — and where the tag ends; null
- * when what follows the literal is not that.
- */
-function pasteTag(s, at) {
-  const lim = Math.min(s.length, at + 33);
-  let k = at;
-  while (k < lim && s[k] !== '"' && s[k] !== '\n') k++;
-  if (k === at || k === lim || s[k] !== '"' || s[k + 1] !== '>') return null;
-  return { id: s.slice(at, k), end: k + 2 };
-}
-
-/**
- * The text with every paste unwrapped: the pasted words stay, the tags go.
- *
- * Left to right, a block is an opener, one optional newline, the body up to the
- * FIRST closer naming the same id (less one newline right before that closer),
- * the closer, and one optional newline; it becomes its body and a newline.
- * Scanning resumes after the closer, so a block inside another one's body is
- * left as it is, and an opener with no closer after it is left as text.
- *
- * ⚠ A SCAN, NOT A REGEX. This was one backreferenced regex with a lazy body,
- * and that restarts at every opener: a text of many openers whose closer never
- * comes walked to the end once per opener, which is quadratic, and a check that
- * both literals occur somewhere does not stop it — one stray closer is enough.
- * Here every closer is indexed by id in one pass, and each id's cursor only
- * moves forward, so the cost is linear in the text whatever it holds.
- */
-function unwrapPasted(t) {
-  const s = String(t || '');
-  if (!s.includes(PASTE_OPEN) || !s.includes(PASTE_CLOSE)) return s;
-  const closers = new Map();   // id -> { at: [closer offsets, ascending], next }
-  for (let at = s.indexOf(PASTE_CLOSE); at >= 0; at = s.indexOf(PASTE_CLOSE, at + 1)) {
-    const tag = pasteTag(s, at + PASTE_CLOSE.length);
-    if (!tag) continue;
-    let c = closers.get(tag.id);
-    if (!c) closers.set(tag.id, (c = { at: [], next: 0 }));
-    c.at.push(at);
-  }
-  let out = '';
-  let copied = 0;              // s[0, copied) is already in `out`
-  let at = s.indexOf(PASTE_OPEN);
-  while (at >= 0) {
-    const tag = pasteTag(s, at + PASTE_OPEN.length);
-    const c = tag && closers.get(tag.id);
-    if (c) {
-      const body = s[tag.end] === '\n' ? tag.end + 1 : tag.end;
-      // Openers of one id are met in order and their bodies start in order, so
-      // a closer before this body can never pair with a later opener either.
-      while (c.next < c.at.length && c.at[c.next] < body) c.next++;
-      if (c.next < c.at.length) {
-        const close = c.at[c.next];
-        const bodyEnd = close > body && s[close - 1] === '\n' ? close - 1 : close;
-        let end = close + PASTE_CLOSE.length + tag.id.length + 2;
-        if (s[end] === '\n') end++;
-        out += s.slice(copied, at) + s.slice(body, bodyEnd) + '\n';
-        copied = end;
-        at = s.indexOf(PASTE_OPEN, end);
-        continue;
-      }
-    }
-    at = s.indexOf(PASTE_OPEN, at + 1);
-  }
-  return out + s.slice(copied);
-}
 
 /** The peer's own words, with the subagent wrapper (if any) taken off. */
 function peerBody(raw) {
@@ -1330,6 +1255,8 @@ function readTranscript(path, { offset = null, limit = 400, until = null, peerId
   // tool_use id -> the event we appended, so a later tool_result can complete it
   // in place instead of arriving as a separate orphan card.
   const pendingTools = new Map();
+  // The results whose call is above this window, by the event they became. See `toolIds` at the end.
+  const lateResults = new Map();
   // The same index, but kept AFTER the result lands: a tool can go on producing
   // records once it has returned (a skill's body arrives behind its
   // "Launching skill: …" result), and those need to find the card they belong
@@ -1400,6 +1327,12 @@ function readTranscript(path, { offset = null, limit = 400, until = null, peerId
   let lookedAbove = false;
   let newestAssistantMs = null;
   let seq = 0;
+  /** One delivered here whose enqueue was in an earlier window: its text, and beside it when that was (`deliveredAt`, seconds). */
+  const delivered = (text, atTs) => {
+    out.deliveredQueued.push(text);
+    (out.deliveredAt || (out.deliveredAt = [])).push(atTs);
+  };
+
   /**
    * A queued message has been delivered: un-badge it and move it to HERE.
    *
@@ -1626,7 +1559,7 @@ function readTranscript(path, { offset = null, limit = 400, until = null, peerId
             } else if (!resuming) {
               out.events.push({ seq: ++seq, kind: 'user', ts, sidechain, text: content });
             } else {
-              out.deliveredQueued.push(content);
+              delivered(content, ts);
             }
           }
         } else if (d.operation === 'dequeue') {
@@ -1712,7 +1645,9 @@ function readTranscript(path, { offset = null, limit = 400, until = null, peerId
                 }
                 pendingTools.delete(b.tool_use_id);
               } else {
-                out.events.push({ seq: ++seq, kind: 'tool_result', ts, sidechain, ok: b.is_error !== true, result: body });
+                const late = { seq: ++seq, kind: 'tool_result', ts, sidechain, ok: b.is_error !== true, result: body };
+                out.events.push(late);
+                if (b.tool_use_id) lateResults.set(late, b.tool_use_id);
               }
             }
           }
@@ -1884,7 +1819,7 @@ function readTranscript(path, { offset = null, limit = 400, until = null, peerId
         if (drainedAbove
           && (drainedAboveTs === null || tsMs === null
             || (tsMs >= drainedAboveTs && tsMs - drainedAboveTs <= DRAIN_ECHO_S * 1000))) {
-          out.deliveredQueued.push(t);
+          delivered(t, drainedAboveTs === null ? null : Math.floor(drainedAboveTs / 1000));
           continue;
         }
         out.events.push({ seq: ++seq, kind: 'user', ts, sidechain, text: t });
@@ -2120,9 +2055,31 @@ function readTranscript(path, { offset = null, limit = 400, until = null, peerId
   // Renumbered last, so list keys stay monotonic after a float or a move. The
   // seq is a per-response ordinal, not an identity that outlives the request.
   out.events.forEach((e, i) => { e.seq = i + 1; });
+  // A call and its result are put together within one window only. For a reader that follows a session, and has the call in one page and
+  // the result in the next, both name the tool's id: beside the rows, by their number in the page ([withToolIds]).
+  const calls = new Map([...pendingTools].map(([id, ev]) => [ev, id]));
+  const ids = {};
+  for (const e of out.events) {
+    const id = calls.get(e) || lateResults.get(e);
+    if (id) ids[e.seq] = id;
+  }
+  keepToolIds(out, ids);
   if (pulled.length) out.pulledQueued = pulled;
   return out;
 }
+
+/**
+ * The tools' ids of a page's rows, held beside the page: whoever compares or counts what the reader gives has the page as it always was,
+ * and only an answer to a client carries them.
+ */
+const TOOL_IDS = new WeakMap();
+const toolIdsOf = (page) => TOOL_IDS.get(page) || null;
+function keepToolIds(page, ids) {
+  if (page && ids && Object.keys(ids).length) TOOL_IDS.set(page, ids);
+  return page;
+}
+/** A page as a client gets it: `toolIds`, `{"<seq>": "<id>"}`, only where there are any. */
+const withToolIds = (page) => (toolIdsOf(page) ? { ...page, toolIds: toolIdsOf(page) } : page);
 
 /** The position of the first newline at or after `from`, read in 1 MiB chunks; -1 if none. */
 function nextNewlineAfter(path, from) {
@@ -2667,8 +2624,9 @@ async function readTranscriptTailAsync(file, st, { limit }) {
 }
 
 module.exports = { readTranscript, digestToolInput, workflowName, textOf, liveActivity, machineText, describeMachineText, humanRemainder, parseAsk, startsAtBoundary,
-  injectedByTool, typedByHuman, notificationEcho, skillNameFromBody,
+  injectedByTool, typedByHuman, notificationEcho, leftUndelivered, skillNameFromBody,
   peerBody, peerNote, peerNoteFromQueue, projectRelayNote, unwrapPasted, lastWorkAt, lastWorkAtAsync, accountStopAt, lastTurnAt,
   sentMessageSince, sentMessageSinceAsync, transcriptHead, transcriptHeadAsync, readTranscriptTailAsync, windowOf,
-  WindowShort, DRAIN_LOOKBACK_BYTES, firstElement, CROSS_TAG, AGENT_TAG, contextBreakdownBody,
+  WindowShort, leadingType, DRAIN_LOOKBACK_BYTES, firstElement, CROSS_TAG, AGENT_TAG, contextBreakdownBody,
+  toolIdsOf, keepToolIds, withToolIds,
 };

@@ -164,9 +164,7 @@ test('what goes on outside it has from Huginn, sees or feels', () => {
   assert.strictEqual(tells({ kind: 'tests.mended' }), 'What kept falling down in the workshop stands now.');
   assert.strictEqual(tells({ kind: 'prompt.waiting', count: 2, oldestMinutes: 14 }), 'Two of the voices are calling for my person, the first for a quarter of an hour now.');
   assert.strictEqual(tells({ kind: 'prompt.waiting', count: 1, oldestMinutes: 63 }), 'One of the voices is calling for my person, for an hour now.');
-  assert.strictEqual(tells({ kind: 'context.used', percent: 95 }), 'One of the voices is nearly out of breath.');
-  assert.deepStrictEqual(heard({ kind: 'context.used', percent: 89 }), []);
-  assert.strictEqual(tells({ kind: 'context.compacted' }), 'One of the voices has drawn a deep breath, and has forgotten half of what it was saying.');
+  assert.deepStrictEqual(heard({ kind: 'context.used', percent: 99 }, { kind: 'context.compacted' }), [], 'how full a conversation is it is not told');
   const rest = (percent) => heard({ kind: 'usage.room', window: 'five_hour', percent })[0];
   assert.deepStrictEqual([100, 60, 30, 10, 0].map(rest), [undefined, undefined, 'I am getting a little tired.', 'I am tired.', 'I can hardly keep my eyes open.'], 'who is well does not think of it');
   for (const kind of ['usage.reset', 'account.switched']) assert.deepStrictEqual(heard({ kind }), ['All at once I am wide awake, as after a long sleep.']);

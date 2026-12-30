@@ -232,6 +232,15 @@ test('edit: a body without text is a 400, text over the send cap is a 413; a bad
 
 // ---- held by appd: removed or replaced in place --------------------------------
 
+test('a held message that is taken out twice: the second answer is unknown, never gone', async () => {
+  const sent = await post(`/v1/sessions/${HELD.name}/keys`, { text: 'taken out twice', keys: ['Enter'] });
+  assert.equal(sent.body.delivered, false, JSON.stringify(sent.body));
+  const out = () => post(`/v1/sessions/${HELD.name}/queued/${sent.body.sendId}/delete`);
+  assert.equal((await out()).body.result, 'deleted');
+  // What an app hears that asks again because the first answer got lost.
+  assert.deepEqual([(await out()).body.result, (await api(`/v1/sessions/${HELD.name}/typing`)).body.queued], ['unknown', 0]);
+});
+
 test('a message held by appd behind a dialog: edit replaces it, delete removes it, empty text deletes', async () => {
   const send = (text) => post(`/v1/sessions/${HELD.name}/keys`, { text, keys: ['Enter'] });
   const a = await send('first message as typed');

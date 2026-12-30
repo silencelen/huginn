@@ -124,13 +124,13 @@ test('nothing but numbers and the schema\'s own words comes through', () => {
 
 test('a reading that is no longer renewed stops being about now', () => {
   const evs = (ago) => [
-    { kind: 'context.used', at: at(ago), percent: 95 }, { kind: 'model.running', at: at(ago), model: 'opus', effort: 'high', fast: false },
+    { kind: 'model.running', at: at(ago), model: 'opus', effort: 'high', fast: false },
     { kind: 'usage.room', at: at(ago), window: 'five_hour', percent: 3 }, { kind: 'work.running', at: at(ago), count: 1 }, { kind: 'prompt.waiting', at: at(ago), count: 1, oldestMinutes: 5 },
   ];
   const now = F.summarize(evs(1), NOW);
-  assert.deepStrictEqual([now.context.percent, now.model.model, now.usage.low, now.work.busy, now.waiting.count], [95, 'opus', true, true, 1]);
+  assert.deepStrictEqual([now.model.model, now.usage.low, now.work.busy, now.waiting.count], ['opus', true, true, 1]);
   const later = F.summarize(evs(30), NOW);
-  assert.deepStrictEqual([later.context.percent, later.model, later.usage.fiveHour, later.usage.low, later.work.busy, later.waiting.count], [null, null, null, false, false, 0]);
+  assert.deepStrictEqual([later.model, later.usage.fiveHour, later.usage.low, later.work.busy, later.waiting.count], [null, null, false, false, 0]);
 });
 
 test('a count reaches back no further than the feed does', () => {

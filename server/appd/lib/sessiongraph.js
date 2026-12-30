@@ -43,13 +43,17 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const {
   listAgentFiles, journalIndexCached, agentTaskCached, agentMetaCached, isRequestLine, nextTurn, ACTIVE_S,
-  journalIndexCachedAsync, agentTaskCachedAsync, agentMetaCachedAsync,
+  journalIndexCachedAsync, agentTaskCachedAsync, agentMetaRecordAsync, forgetAgentTask,
 } = require('./agents');
-const { priceTokens, bucketKey } = require('./pricing');
-const { unwrapPasted } = require('./transcript');
+const { priceTokens, bucketKey, ofPrompt } = require('./pricing');
+const { unwrapPasted } = require('./pasted');
+const { picture } = require('./daypicture');
 const { agentSnapshot, resetAgentDirs, RECHECK_MS: AGENT_RECHECK_MS } = require('./agentdir');
+const keptMaps = require('./keptmaps');
+const { stamp, newsOf } = require('./mapnews');
 
 /** Bytes read per pass. Bounded so a 32MB transcript never lands in RAM whole. */
 const CHUNK = 4 * 1024 * 1024;
@@ -99,6 +103,9 @@ const ENTRY_BYTES = 4 * 1024;
 const KEY_BYTES = 80;
 const NODE_BYTES = 1024;
 const AGENT_BYTES = 640;
+/** What the numbers of a map's revisions hold, per node and per agent (lib/mapnews.js). */
+const REV_NODE_BYTES = 80;
+const REV_AGENT_BYTES = 130;
 
 /** Longest label that travels; the client ellipsizes, it does not need the rest. */
 const LABEL_MAX = 80;
@@ -200,7 +207,7 @@ function creationSplit(d, cacheCreation) {
  * has ever changed price.
  */
 function addModelUsage(byModel, model, ts, tok, split) {
-  const key = bucketKey(model || 'unknown', ts);
+  const key = bucketKey(ofPrompt(model || 'unknown', tok.input + tok.cacheRead + tok.cacheCreation), ts);
   let m = byModel.get(key);
   if (!m) { m = zeroModelTokens(); byModel.set(key, m); }
   m.input += tok.input;
@@ -486,6 +493,17 @@ function newState(sessionId) {
     workflows: new Map(),
     // {ts, written, all} per API call, pruned to the trailing rate window.
     samples: [],
+    // {id, from, to} per question of Claude's to the person; `to` null: still open.
+    asks: [],
+    // [from, to] when it was cut off in the middle of a turn (stoodStill); `silent` is
+    // what may turn out to be one, and `calls` are the tool calls without a result.
+    off: [],
+    silent: [],
+    calls: new Set(),
+    wrote: null,                               // when the last record was written, by a clock that may have been set back
+    older: null,                               // the last record's time, when that is older than the one before it
+    ends: [],                                  // [place of a block, until when its turn went on after it] (lastedLonger)
+    resets: [],                                // {n, ts}: that clock was set back to `ts` when there were `n` blocks
     firstTs: null,
     lastTs: null,
   };
@@ -591,15 +609,68 @@ function closeTurn(s) {
   s.totals.errors += s.turn.errors;
   const made = turnNodes(s.turn, s.nodes.length);
   if (made.length) {
+    s.ends.push(...lastedLonger(s.turn, s.nodes.length));
     for (const n of made) s.nodes.push(n);
     s.totals.turns++;
   }
   s.turn = null;
+  s.calls.clear();
+  s.silent = [];
+}
+
+/**
+ * [[place of its block, until when]] for a turn that went on after its last tool was called and
+ * has no last word: a tool that was stopped after hours, or runs. Its block ends with the call.
+ */
+function lastedLonger(turn, place) {
+  const more = turn && turn.toolCalls > 0 && !turn.tailText && turn.lastTs - (turn.lastToolTs || turn.lastTs) > SKEW_S;
+  return more ? [[place, turn.lastTs]] : [];
 }
 
 function ensureTurn(s, ts) {
   if (!s.turn) s.turn = newTurn(ts);
   return s.turn;
+}
+
+/** The tools that stand still until the person has answered. */
+const ASKING = new Set(['AskUserQuestion', 'ExitPlanMode']);
+
+/** The question [id] is answered; without one, whatever was still open is over, by a message (its session was ended over it). */
+function answered(s, ts, id = null) {
+  for (const q of s.asks) if (q.to === null && (id === null || q.id === id)) q.to = Math.max(q.from, ts || 0);
+}
+
+/** Nothing written for longer than this, in the middle of a turn, is looked at. */
+const SILENT_S = 900;
+/** Two records may be so much out of order, and no clock was set back. */
+const SKEW_S = 120;
+const RESETS_MAX = 50;
+
+/** Moves the session's clock to [ts], the time of a new record. */
+function clock(s, ts) {
+  const back = s.wrote !== null && ts < s.wrote - SKEW_S;
+  // The summary after a compaction has the time of what it sums up: one that is older, and the next is not.
+  if (back && s.older === null) { s.older = ts; return; }
+  if (back) {
+    // It ran ahead, and what was noted by it was not in the time that is coming now.
+    const set = Math.min(s.older, ts);
+    s.asks = s.asks.filter((q) => q.from <= set).map((q) => (q.to > set ? { ...q, to: set } : q));
+    s.off = s.off.filter(([, to]) => to <= set);
+    s.silent = [];
+    s.resets = [...s.resets.slice(1 - RESETS_MAX), { n: s.nodes.length, ts: set }];
+  } else if (s.turn && s.wrote !== null && ts - s.wrote > SILENT_S) s.silent.push([s.wrote, ts]);
+  s.older = null;
+  s.wrote = ts;
+}
+
+/**
+ * What came after a silence in a turn tells what it was. A result or an answer: a tool that
+ * ran for hours, a long thought. A message, while nothing had answered yet: Claude was not
+ * there (the server was switched off over it). [cut] is whether that is so.
+ */
+function stoodStill(s, cut) {
+  if (cut) { s.off.push(...s.silent); s.calls.clear(); }
+  s.silent = [];
 }
 
 /**
@@ -632,6 +703,7 @@ function consume(s, d) {
   if (ts) {
     if (!s.firstTs) s.firstTs = ts;
     s.lastTs = ts;
+    clock(s, ts);
   }
 
   // A message from another Claude session arrives through the queue first, as a
@@ -685,12 +757,14 @@ function consume(s, d) {
       if (Array.isArray(c)) {
         for (const b of c) {
           if (!b || b.type !== 'tool_result' || !b.tool_use_id) continue;
+          s.calls.delete(b.tool_use_id);
           // Inside a turn it rides the turn and reaches the totals at close.
           // OUTSIDE one it is counted straight into the totals: a result landing
           // after a compact boundary (or a `turn_duration` marker) closed the
           // turn it belonged to still describes a tool that failed, and the
           // alternative to counting it here is not counting it at all.
           if (b.is_error === true) { if (s.turn) s.turn.errors++; else s.totals.errors++; }
+          if (s.asks.length) answered(s, ts, b.tool_use_id);
           if (!s.spawns.has(b.tool_use_id)) continue;
           s.merges.set(b.tool_use_id, { ts, isError: b.is_error === true });
           // The Workflow tool_result is the ONE place the parent names the run
@@ -705,16 +779,21 @@ function consume(s, d) {
           }
         }
       }
+      stoodStill(s, false);
       if (s.turn && ts) s.turn.lastTs = ts;
       return;
     }
     // The summary Claude Code writes after a compaction wears the user role and
     // no isMeta; the boundary above is already its node, and nobody said it.
     if (d.isMeta === true || d.isCompactSummary === true || MACHINE_USER.test(text) || !text.trim()) {
+      stoodStill(s, true);
       if (s.turn && ts) s.turn.lastTs = ts;
       return;
     }
+    // A turn that was over and was not marked so waited for this message.
+    stoodStill(s, s.calls.size > 0);
     closeTurn(s);
+    answered(s, ts);
     s.totals.userMessages++;
     s.nodes.push({
       id: `n${s.nodes.length}`,
@@ -740,6 +819,10 @@ function consume(s, d) {
 
   const turn = ensureTurn(s, ts);
   if (ts) turn.lastTs = ts;
+  stoodStill(s, false);
+  // Claude goes on only with the answer: a question it asked before is over, answered or not.
+  const request = d.requestId || (d.message && d.message.id) || null;
+  if (s.asks.some((q) => q.to === null && q.request !== request)) answered(s, ts);
   const model = d.message && d.message.model;
   if (model && model !== '<synthetic>') { s.models.add(model); turn.models.add(model); }
   if (d.effort) s.efforts.add(d.effort);
@@ -807,6 +890,8 @@ function consume(s, d) {
         agentType: typeof input.subagent_type === 'string' ? input.subagent_type : null,
       });
     }
+    if (b.id && ts && ASKING.has(name)) s.asks.push({ id: b.id, request, from: ts, to: null });
+    else if (b.id) s.calls.add(b.id);
     if (b.id && name === 'Workflow') {
       s.spawns.set(b.id, { kind: 'workflow', nodeId: `n${s.nodes.length}`, ts });
     }
@@ -825,12 +910,12 @@ function consume(s, d) {
  * own resume point and a poll costs only what was appended.
  */
 function agentStats(cache, file, fileStat) {
-  const st = agentEntry(cache, file, fileStat);
-  // Only NOW is an unchanged file free (see agentEntry for what runs first).
-  if (st.parsedBytes < fileStat.size) {
-    st.parsedBytes = walkLines(file, st.parsedBytes, fileStat.size, agentLine(st), st);
+  for (;;) {
+    const st = agentEntry(cache, file, fileStat);
+    // Only NOW is an unchanged file free (see agentEntry for what runs first).
+    if (advanceSync(st, file, fileStat.size, agentLine(st))) return st;
+    st.over = true;
   }
-  return st;
 }
 
 /**
@@ -838,16 +923,19 @@ function agentStats(cache, file, fileStat) {
  * task brought up to date — the part of agentStats that happens whether or not
  * there is anything new to walk. A SMALLER file than was walked is a different
  * file, and starts again; so is one with another inode, which is a file put in
- * this one's place (a rename over it), whatever its size and mtime say.
+ * this one's place (a rename over it), whatever its size and mtime say. One that
+ * was made smaller and has grown again since is found by the walk, which says so
+ * with `over` (REWRITTEN).
  */
 function agentEntry(cache, file, fileStat, look = true) {
   const size = fileStat.size;
   const hit = cache.get(file);
-  const st = hit && hit.parsedBytes <= size && hit.ino === fileStat.ino ? hit : {
+  const st = hit && !hit.over && hit.parsedBytes <= size && hit.ino === fileStat.ino ? hit : {
     parsedBytes: 0, seen: new Set(), tokens: zeroTokens(), byModel: new Map(), toolCalls: 0,
-    firstTs: null, lastTs: null, meta: null, task: null, ino: fileStat.ino,
+    firstTs: null, lastTs: null, spans: [], meta: null, metaOf: null, task: null, taskSure: false, ino: fileStat.ino,
   };
   if (st !== hit) cache.set(file, st);
+  if (hit && st !== hit) forgetAgentTask(file);
   // The meta file and the task line live outside the append window — one is a
   // sibling, the other is the file's HEAD — so they are read beside the walk and
   // kept. Retried while empty rather than cached as empty: an agent directory is
@@ -890,11 +978,17 @@ function agentEntry(cache, file, fileStat, look = true) {
 async function agentLooksAsync(st, file, fileStat) {
   const head = heads.get(st);
   if (head) heads.delete(st);
-  if (!st.meta || !Object.keys(st.meta).length) st.meta = (await agentMetaCachedAsync(file, countedFsp)) || {};
-  if (!st.task) st.task = own(await agentTaskCachedAsync(file, fileStat, head ? fspWithHead(file, head) : countedFsp));
+  if (!st.meta || !Object.keys(st.meta).length) {
+    st.metaOf = await agentMetaRecordAsync(file, st.metaOf, countedFsp);
+    st.meta = (st.metaOf && st.metaOf.value) || {};
+  }
+  if (!st.task || !st.taskSure) {
+    st.task = own(await agentTaskCachedAsync(file, fileStat, head ? fspWithHead(file, head) : countedFsp));
+    st.taskSure = st.parsedBytes > 0;      // of a first line that ended: until then it may turn out another
+  }
 }
 
-/** The agent states whose walk is from byte zero with no task yet, and the head each one's first step read. */
+/** The agent states whose walk is from byte zero, and the head each one's first step read. */
 const wantHead = new WeakSet();
 const heads = new WeakMap();
 /** The most of a head kept: lib/agents reads a task head no further (TASK_MAX); past it reads from the file. */
@@ -949,11 +1043,23 @@ function fspWithHead(file, head) {
   };
 }
 
+/** A helper that is silent for longer, and is then written to, was not at work meanwhile. */
+const REST_S = 60;
+
 /** What one agent record adds to its file's summary `st`. */
 function agentLine(st) {
   return (d) => {
     const ts = tsOf(d);
-    if (ts) { if (!st.firstTs) st.firstTs = ts; st.lastTs = ts; }
+    if (ts) {
+      if (!st.firstTs) st.firstTs = ts;
+      st.lastTs = ts;
+      // A helper that was done and is written to again rested in between; one whose tool runs for an hour did not.
+      // And what a clock that ran ahead said is let go when it is set back.
+      while (st.spans.length && st.spans[st.spans.length - 1][0] > ts + SKEW_S) st.spans.pop();
+      const span = st.spans[st.spans.length - 1];
+      if (!span || (ts - span[1] > REST_S && d.type === 'user' && userText(d) !== null)) st.spans.push([ts, ts]);
+      else span[1] = span[1] > ts + SKEW_S ? ts : Math.max(span[1], ts);
+    }
     if (d.type !== 'assistant') return;
     const tok = usageOnce(d, st.seen);
     if (tok) {
@@ -996,6 +1102,7 @@ function collectAgents(dir, state, nodes, agentCache, nowSec, pre = null, light 
   const agents = [];
   const runs = new Map();
   const agentModelMaps = [];
+  const agentSpans = [];
   let agentBytes = 0;
   // Each run's journal, read once per call through the remembered index —
   // it used to be read twice per call (summaries, then settled), and it reaches
@@ -1030,6 +1137,7 @@ function collectAgents(dir, state, nodes, agentCache, nowSec, pre = null, light 
       : done ? 'done'
         : nowSec - mtime <= ACTIVE_S ? 'running'
           : (spawn || wf) ? 'stalled' : 'orphan';
+    for (const span of stats.spans) agentSpans.push(span);
     if (light) { agents.push({ tokens: stats.tokens, status }); continue; }
     const summary = journal ? journal.summaries.get(id) || null : null;
     const spawnTs = spawn ? spawn.ts : (wf ? wf.ts : stats.firstTs);
@@ -1061,7 +1169,7 @@ function collectAgents(dir, state, nodes, agentCache, nowSec, pre = null, light 
     });
   }
   if (!light) agents.sort((a, b) => (a.spawnTs || 0) - (b.spawnTs || 0) || a.id.localeCompare(b.id));
-  return { agents, workflows: [...runs.values()], agentBytes, agentModelMaps };
+  return { agents, workflows: [...runs.values()], agentBytes, agentModelMaps, agentSpans };
 }
 
 /**
@@ -1112,12 +1220,20 @@ function rateOf(state, nowSec) {
 }
 
 /** A session with no agents directory: fresh each time, since the wire hands its arrays out. */
-const noAgents = () => ({ agents: [], workflows: [], agentBytes: 0, agentModelMaps: [] });
+const noAgents = () => ({ agents: [], workflows: [], agentBytes: 0, agentModelMaps: [], agentSpans: [] });
+
+/** When a session needed a person and its transcript does not say so (lib/needs.js): (session id) => [[from, to], …]. */
+let needsOf = () => [];
+function needsFrom(of) { needsOf = of; }
+
+const pictureOf = (state, nodes, helpers, now) => picture({
+  nodes, ends: new Map([...state.ends, ...lastedLonger(state.turn, state.nodes.length)]), asks: state.asks, needs: needsOf(state.sessionId), off: state.off, resets: state.resets, helpers, working: !!state.turn, now,
+});
 
 function buildWire(state, dir, agentCache, nowSec, size, pre = null) {
   const preview = turnNodes(state.turn, state.nodes.length);
   const nodes = preview.length ? state.nodes.concat(preview) : state.nodes;
-  const { agents, workflows, agentBytes, agentModelMaps } = dir
+  const { agents, workflows, agentBytes, agentModelMaps, agentSpans } = dir
     ? collectAgents(dir, state, nodes, agentCache, nowSec, pre)
     : noAgents();
   // The branches are read off the AGENTS, not built during the walk: which node
@@ -1138,6 +1254,7 @@ function buildWire(state, dir, agentCache, nowSec, size, pre = null) {
     generatedAt: nowSec,
     totals: totalsOf(state, preview, agents, agentModelMaps),
     rate: rateOf(state, nowSec),
+    picture: pictureOf(state, nodes, agentSpans, nowSec),
     nodes,
     agents,
     workflows,
@@ -1155,7 +1272,7 @@ function buildWire(state, dir, agentCache, nowSec, size, pre = null) {
  */
 function buildHeader(state, dir, agentCache, nowSec, size, pre = null) {
   const preview = turnNodes(state.turn, state.nodes.length);
-  const { agents, agentBytes, agentModelMaps } = dir
+  const { agents, agentBytes, agentModelMaps, agentSpans } = dir
     ? collectAgents(dir, state, null, agentCache, nowSec, pre, true)
     : noAgents();
   return {
@@ -1164,6 +1281,7 @@ function buildHeader(state, dir, agentCache, nowSec, size, pre = null) {
     generatedAt: nowSec,
     totals: totalsOf(state, preview, agents, agentModelMaps),
     rate: rateOf(state, nowSec),
+    picture: pictureOf(state, preview.length ? state.nodes.concat(preview) : state.nodes, agentSpans, nowSec),
     cursor: { size, agentBytes },
   };
 }
@@ -1229,8 +1347,10 @@ function touch(key, value) {
   cache.set(key, value);
   while (cache.size > CACHE_MAX && cacheBytes > CACHE_BYTES) {
     const k = cache.keys().next().value;
-    cacheBytes -= cache.get(k).weight || 0;
+    const gone = cache.get(k);
+    cacheBytes -= gone.weight || 0;
     cache.delete(k);
+    keepSoon(gone, { all: true });
   }
 }
 
@@ -1243,6 +1363,7 @@ function weightOf(entry) {
   const s = entry.state;
   let w = ENTRY_BYTES + (s.seenRequests.size + s.sentMessages.size + s.files.size) * KEY_BYTES + s.nodes.length * NODE_BYTES;
   for (const a of entry.agentCache.values()) w += AGENT_BYTES + a.seen.size * KEY_BYTES;
+  if (entry.revs) w += entry.revs.nodes.length * REV_NODE_BYTES + entry.revs.agents.size * REV_AGENT_BYTES;
   return w;
 }
 
@@ -1266,26 +1387,96 @@ function walkOn(key, entry) {
  * The graph for one session, parsing only what is new since last time.
  *
  * A transcript is append-only, so equal size means an unchanged answer and a
- * larger size means the tail is the only thing worth reading. SHRUNK is the case
- * worth naming: it is not corruption, it is a different session that took the
- * same path, and the only correct response is to forget everything.
+ * larger size means the tail is the only thing worth reading. But for the last
+ * messages: Claude Code takes one back by shortening the file in place and writing
+ * on. SHRUNK, or other bytes before the cursor than were walked (REWRITTEN), is
+ * another file, and the only correct response is to forget all that was counted
+ * of it.
  */
 function sessionGraph(file, sessionId, { now = Date.now() } = {}) {
-  let st;
-  try { st = fs.statSync(file); } catch { return null; }
-  const key = sessionId || file;
-  const entry = entryFor(key, file, sessionId, st.size);
-  return finishGraph(entry, key, file, sessionId, st.size, Math.floor(now / 1000));
+  return walkedSync(file, sessionId, now, false);
 }
 
-/** The cached walk for this session, or a fresh one when the cache cannot be it. */
-function entryFor(key, file, sessionId, size) {
-  const w = walking.get(key);
-  const entry = cache.get(key) || (w && w.entry);
-  if (!entry || entry.file !== file || entry.state.parsedBytes > size) {
-    return { file, state: newState(sessionId || null), agentCache: new Map() };
+/** The whole walk on the loop, and its answer: the map, or with [header] the overview. */
+function walkedSync(file, sessionId, now, header) {
+  const st = statOf(file, sessionId);
+  if (!st) return null;
+  const key = sessionId || file;
+  for (;;) {
+    const entry = entryFor(key, file, sessionId, st);
+    if (advanceSync(entry.state, file, st.size, (d) => consume(entry.state, d))) {
+      return finishGraph(entry, key, file, sessionId, st.size, Math.floor(now / 1000), null, header);
+    }
+    entry.over = true;         // and once more, from the start: a walk from there finds nothing before it to be wrong
   }
+}
+
+/**
+ * The transcript's stat, or null. One that is gone takes with it what was counted of
+ * it, in memory and on disk: there are words of its messages in it.
+ */
+function statOf(file, sessionId) {
+  try { return fs.statSync(file); } catch (e) {
+    if (keptMaps.notThere(e)) forgetSession(file, sessionId);
+    return null;
+  }
+}
+
+function forgetSession(file, sessionId) {
+  const key = sessionId || file;
+  const was = inMemory(key);
+  if (was && was.file === file) {
+    was.over = true;
+    if (cache.get(key) === was) { cacheBytes -= was.weight || 0; cache.delete(key); }
+  }
+  // Behind the writes: one of this session that is under way or waits is taken back.
+  if (keeper && sessionId) { const store = keeper; keepChain = keepChain.then(() => store.forget(file, sessionId)); }
+}
+
+/** What the memory has of this session, good or not. */
+const inMemory = (key) => cache.get(key) || (walking.get(key) || {}).entry || null;
+
+/** The cached walk for this session, or null when the cache cannot be it: another file, one put in its place, a shorter one. */
+function entryHeld(key, file, st) {
+  const entry = inMemory(key);
+  return entry && !entry.over && entry.file === file && entry.ino === st.ino && entry.state.parsedBytes <= st.size ? entry : null;
+}
+
+/** The cached walk for this session, or a fresh one: in the cache at once, or two who ask together would each begin one. */
+function entryFor(key, file, sessionId, st) {
+  const held = entryHeld(key, file, st);
+  if (held) return held;
+  const entry = takeOver(key, newEntry(file, sessionId, st.ino));
+  touch(key, entry);
   return entry;
+}
+
+/**
+ * `entry`, which takes the place of what the memory has of its session. The walks
+ * still under way on that one begin again (`over`). The agents' files are counted
+ * each for itself, with an inode, a length and a tail of its own, so what was
+ * counted of them holds: gigabytes, where the transcript lost one message.
+ */
+function takeOver(key, entry) {
+  const was = inMemory(key);
+  if (was && was.file === entry.file) { was.over = true; entry.agentCache = was.agentCache; }
+  return entry;
+}
+
+function newEntry(file, sessionId, ino) {
+  return {
+    file, ino, sessionId: sessionId || null, state: newState(sessionId || null), agentCache: new Map(),
+    cold: null, wants: new Set(), wantedUntil: 0,   // whether its cold walk is still waited for (stillWanted)
+    kept: null, keeping: false, keepAgain: false,   // what of it is on disk (keepSoon)
+    revs: null,                                     // the revisions its map was sent in (lib/mapnews.js)
+    over: false,                                    // its file is another one by now: no walk ends on it, nothing of it is kept
+  };
+}
+
+/** entryFor, with what was kept on disk when the memory has nothing of this session (a restart). */
+async function entryOf(key, file, sessionId, st) {
+  if (keeper && !entryHeld(key, file, st)) await restored(key, file, sessionId, st);
+  return entryFor(key, file, sessionId, st);
 }
 
 function agentsDirOf(file, sessionId) {
@@ -1293,20 +1484,19 @@ function agentsDirOf(file, sessionId) {
 }
 
 /**
- * Walks whatever is left of the parent and its agents, then builds the wire —
- * or, with [header], only the overview's part of it. With [pre] (the async
- * walk's catch-up, walkAgentsAsync) everything was walked already, off the
- * loop, from the agents' kept listing, and nothing here stats or reads a file;
- * without it the parent's rest is walked here and every agent file is stat'd.
+ * Walks whatever is left of the agents, then builds the wire, or with [header] only
+ * the overview's part of it. With [pre] (the async walk's catch-up, walkAgentsAsync)
+ * everything was walked already, off the loop, from the agents' kept listing, and
+ * nothing here stats or reads a file; without it (walkedSync) every agent file is
+ * stat'd and its rest walked here. With [news] the map comes with its revision, and
+ * only what is new to whoever holds `news.since` (lib/mapnews.js).
  */
-function finishGraph(entry, key, file, sessionId, size, nowSec, pre = null, header = false) {
-  if (!pre && entry.state.parsedBytes < size) {
-    entry.state.parsedBytes = walkLines(file, entry.state.parsedBytes, size,
-      (d) => consume(entry.state, d), entry.state);
-  }
+function finishGraph(entry, key, file, sessionId, size, nowSec, pre = null, header = false, news = null) {
+  const wire = (header ? buildHeader : buildWire)(entry.state, agentsDirOf(file, sessionId), entry.agentCache, nowSec, size, pre);
+  if (news) entry.revs = stamp(entry.revs, wire, entry.state.nodes.length);
   touch(key, entry);
-  const build = header ? buildHeader : buildWire;
-  return build(entry.state, agentsDirOf(file, sessionId), entry.agentCache, nowSec, size, pre);
+  keepSoon(entry);
+  return news ? newsOf(entry.revs, wire, news.since) : wire;
 }
 
 // ------------------------------------------------------------ without blocking
@@ -1420,10 +1610,12 @@ async function advance(target, file, seen, onLine, pause) {
  * where it is now, so a walk that ran meanwhile is never parsed twice).
  * 'short': no whole line between `from` and the end (`size`, or less if the
  * file is shorter now); how far that holds goes on `found` (see stepping).
- * 'parsed': the cursor moved.
+ * 'parsed': the cursor moved. Throws REWRITTEN when the file has other bytes before
+ * `from` than were walked.
  */
-async function stepOffLoop(target, file, from, size, onLine, found = null, between = null) {
-  const mem = await readWholeLines(file, from, size, found, between);
+async function stepOffLoop(target, file, from, size, onLine, found, between = null) {
+  const tail = from === 0 ? null : target.tail && target.tail.at === from ? target.tail : NO_TAIL;
+  const { mem, before } = await readWholeLines(file, from, size, found, between, tail);
   // An agent's first step holds its head: kept for its task (agentLooksAsync).
   if (mem && from === 0 && wantHead.has(target)) heads.set(target, headOf(mem));
   if (target.parsedBytes !== from) return 'moved';
@@ -1431,7 +1623,65 @@ async function stepOffLoop(target, file, from, size, onLine, found = null, betwe
   const at = walkSource(memSource(mem, from), from, from + mem.length, onLine, target);
   if (at <= from) return 'short';
   target.parsedBytes = at;
+  target.tail = tailOf(mem.subarray(0, at - from), at, before);
   return 'parsed';
+}
+
+/**
+ * The last bytes before the cursor [at], as a sum: whether a file is still the one
+ * that was walked. [bytes] end there; short of TAIL, [before] is what came before
+ * them (a line of a hundred bytes says little by itself).
+ */
+const TAIL = 1024;
+function tailOf(bytes, at, before = null) {
+  const all = before && bytes.length < TAIL ? Buffer.concat([before, bytes]) : bytes;
+  const end = all.subarray(Math.max(0, all.length - TAIL));
+  return { at, len: end.length, sum: crypto.createHash('sha1').update(end).digest('base64') };
+}
+/** The tail of a cursor that has none: no file holds it. */
+const NO_TAIL = Object.freeze({ at: 1, len: 1, sum: '' });
+
+/** The bytes that [tail] is the sum of, read again through `read(buf, off, len, pos) -> n`; null when they are others now. */
+async function tailBytes(read, tail) {
+  const buf = Buffer.alloc(tail.len);
+  return (await read(buf, 0, tail.len, tail.at - tail.len)) === tail.len && tailOf(buf, tail.at).sum === tail.sum ? buf : null;
+}
+
+/** Whether [file] still has, before the cursor, the bytes that were walked last. */
+async function tailHolds(file, { tail, parsedBytes }) {
+  if (!tail || tail.at !== parsedBytes) return false;
+  const fh = await countedFsp.open(file, 'r');
+  try { return !!await tailBytes(async (...a) => (await fh.read(...a)).bytesRead, tail); } finally { await fh.close().catch(() => { }); }
+}
+
+/**
+ * ⚠ A FILE THAT GREW MAY BE ANOTHER ONE ALL THE SAME (2026-12-28). One shortened in
+ * place and written on is as long as before, and longer, by the next look: it has
+ * its inode, and the walk went on in the middle of a line, with what had been taken
+ * back still counted. So every step reads the bytes before its cursor again, through
+ * the same handle and AFTER the new ones: what was exchanged before or during the
+ * read is seen, what is exchanged later is the next step's. This ends the step.
+ */
+const REWRITTEN = Object.assign(new Error('the file was written anew while it was walked'), { code: 'REWRITTEN' });
+
+/**
+ * advance on the loop: `target` to `size`, its tail with it. False, with nothing
+ * walked, when the file has other bytes before the cursor than were walked.
+ */
+function advanceSync(target, file, size, onLine) {
+  const from = target.parsedBytes;
+  if (from >= size) return true;
+  let fd;
+  try { fd = fs.openSync(file, 'r'); } catch { return true; }      // as walkLines: nothing to be had
+  try {
+    const t = target.tail;
+    const bytes = (len, end) => { const buf = Buffer.alloc(len); return buf.subarray(0, fs.readSync(fd, buf, 0, len, end - len)); };
+    if (from > 0 && !(t && t.at === from && tailOf(bytes(t.len, from), from).sum === t.sum)) return false;
+    const at = walkSource({ read: (...a) => fs.readSync(fd, ...a) }, from, size, onLine, target);
+    target.parsedBytes = at;
+    if (at > from) target.tail = tailOf(bytes(Math.min(at, TAIL), at), at);
+  } finally { fs.closeSync(fd); }
+  return true;
 }
 
 /**
@@ -1448,7 +1698,10 @@ async function stepOffLoop(target, file, from, size, onLine, found = null, betwe
  * doubled window on top of the walk's carry (128 MB for a 70 MB line): the
  * pieces are joined once, cut at the last newline, and walked in place.
  *
- * With `found`, a null after the file was stat'd notes on it how far there is
+ * Returns them as `mem`, with `before`, the bytes that `tail` is the sum of; throws
+ * REWRITTEN when those are not there any more.
+ *
+ * A null after the file was stat'd notes on `found` how far there is
  * no newline (`end`: every byte from `from` up to it was looked at) and the
  * file that holds for (`ino`, `mtimeMs`). A file that cannot be opened or
  * stat'd notes nothing.
@@ -1461,45 +1714,55 @@ async function stepOffLoop(target, file, from, size, onLine, found = null, betwe
  * `paced.piece`, is awaited before every piece after the first: the turn,
  * taken again if the lease ran out, and the rest the budget asks.
  */
-async function readWholeLines(file, from, limit, found = null, between = null) {
+async function readWholeLines(file, from, limit, found, between, tail) {
   let fh;
-  try { fh = await fs.promises.open(file, 'r'); } catch { return null; }
+  try { fh = await fs.promises.open(file, 'r'); } catch { return { mem: null, before: null }; }
   try {
-    // The path's size, not the handle's: the step opened the path just now, so
-    // it is the same file, and only read() and close() are asked of the handle.
-    let fst;
-    try { fst = await fs.promises.stat(file); } catch { return null; }   // gone since the open
-    const none = (to) => {
-      if (found) { found.end = Math.max(from, to); found.ino = fst.ino; found.mtimeMs = fst.mtimeMs; }
-      return null;
-    };
-    const end = Math.min(limit, fst.size);
-    const pieces = [];
-    let held = 0;                                    // bytes in `pieces`: no newline in any
-    for (let pos = from; pos < end;) {
-      if (between && pos > from) await between();
-      const want = Math.min(STEP, end - pos);
-      const buf = Buffer.allocUnsafe(want);
-      let got = 0;
-      while (got < want) {
-        const { bytesRead } = await fh.read(buf, got, want - got, pos + got);
-        if (bytesRead <= 0) break;
-        got += bytesRead;
-      }
-      stepBytes += got;
-      const nl = buf.subarray(0, got).lastIndexOf(0x0a);
-      if (nl !== -1) {
-        if (!pieces.length) return buf.subarray(0, nl + 1);
-        pieces.push(buf);
-        return Buffer.concat(pieces, held + nl + 1);
-      }
-      if (got < want) return none(pos + got);        // the end came first, and no line ended
-      pieces.push(buf);
-      held += got;
-      pos += got;
-    }
-    return none(end);
+    const mem = await wholeLines(fh, file, from, limit, found, between);
+    const before = tail && await tailBytes(async (...a) => { const { bytesRead } = await fh.read(...a); stepBytes += bytesRead; return bytesRead; }, tail);
+    if (tail && !before) throw REWRITTEN;
+    return { mem, before };
   } finally { await fh.close().catch(() => { }); }
+}
+
+/** readWholeLines' reads, through the handle `fh`. */
+async function wholeLines(fh, file, from, limit, found, between) {
+  // The path's size, not the handle's: the step opened the path just now, so
+  // it is the same file, and only read() and close() are asked of the handle.
+  let fst;
+  try { fst = await fs.promises.stat(file); } catch { return null; }   // gone since the open
+  const none = (to) => {
+    found.end = Math.max(from, to);
+    found.ino = fst.ino;
+    found.mtimeMs = fst.mtimeMs;
+    return null;
+  };
+  const end = Math.min(limit, fst.size);
+  const pieces = [];
+  let held = 0;                                    // bytes in `pieces`: no newline in any
+  for (let pos = from; pos < end;) {
+    if (between && pos > from) await between();
+    const want = Math.min(STEP, end - pos);
+    const buf = Buffer.allocUnsafe(want);
+    let got = 0;
+    while (got < want) {
+      const { bytesRead } = await fh.read(buf, got, want - got, pos + got);
+      if (bytesRead <= 0) break;
+      got += bytesRead;
+    }
+    stepBytes += got;
+    const nl = buf.subarray(0, got).lastIndexOf(0x0a);
+    if (nl !== -1) {
+      if (!pieces.length) return buf.subarray(0, nl + 1);
+      pieces.push(buf);
+      return Buffer.concat(pieces, held + nl + 1);
+    }
+    if (got < want) return none(pos + got);        // the end came first, and no line ended
+    pieces.push(buf);
+    held += got;
+    pos += got;
+  }
+  return none(end);
 }
 
 /** A byte source over `mem`, which holds the file's bytes from `base` on; past it reads as the end. */
@@ -1531,8 +1794,10 @@ function memSource(mem, base) {
 // So a walk with more than COLD_MIN bytes left to read is COLD — its entry's
 // first walk, or one that grew by that much while nobody asked (a fan-out nobody
 // watched) — and reads under four rules (coldCatchUp):
-//   - one cold walk reads at a time across the daemon, first come first served
-//     (coldHold); a warm walk, which reads only what is new, is never held back;
+//   - one cold walk reads at a time across the daemon (coldHold), the one with the
+//     least left to read first, and every COLD_OLDEST-th turn the one that has
+//     waited longest (coldNext). A turn is COLD_TURN steps, then it is looked who is
+//     next; a warm walk, which reads only what is new, is never held back;
 //   - the turn is a LEASE on each step (each piece of a line longer than one): a
 //     read not back within COLD_LEASE_MS gives the turn up, and the walk asks
 //     for it again before it reads on, its task heads and metas included;
@@ -1542,6 +1807,12 @@ function memSource(mem, base) {
 // A walk of the same session that comes meanwhile — a dashboard poll, a /graph —
 // waits for it and goes on from where it got to, which is only what landed since:
 // one walk. The dashboard answers with the member `pending` meanwhile, as before.
+//
+// ⚠ AND ONLY WHILE SOMEBODY WAITS FOR IT (2026-12-28). A phone whose request ran
+// out of time left its walk behind, and eight of those read 23 GB for nobody while
+// the session on screen waited behind them. A walk nobody has asked about for
+// COLD_KEEP_MS stops at its next step (stillWanted), keeps what it has, in memory
+// and on disk (keepSoon), and goes on from there when somebody asks again.
 
 /** More than this left to read makes a walk cold, whether its entry was walked before or not. */
 const COLD_MIN = knob('HUGINN_APPD_COLDWALK_MIN', 64 * MB, MB, 2 ** 40);
@@ -1560,33 +1831,95 @@ const COLD_REST = 3;
  * one stuck read per COLD_LEASE_MS, not the daemon's answers.
  */
 const COLD_LEASE_MS = knob('HUGINN_APPD_COLDWALK_LEASE_MS', 30_000, 10, 3_600_000);
+/** The steps of one turn: some seconds on a slow disk, and it stays in one place of it for so long. */
+const COLD_TURN = 8;
+/** One turn in so many is the longest waiting walk's, however much it has left: small ones never starve it. */
+const COLD_OLDEST = 4;
+/** How long after the last question for it a cold walk goes on. The apps ask every 5 s, and every 30 s behind another tab. */
+const COLD_KEEP_MS = knob('HUGINN_APPD_COLDWALK_KEEP_MS', 90_000, 10, 3_600_000);
+
+/** A clock that only goes forward: what is waited and rested by never hangs on the time of day. */
+const mono = () => performance.now();
+
+/** What ends a cold walk that nobody waits for. */
+const NOT_WANTED = Object.assign(new Error('nobody waits for this walk any more'), { code: 'NOT_WANTED' });
 
 let coldHolder = null;       // the hold that has the turn
-const coldWaiting = [];      // the holds that asked for it meanwhile, in order
-let coldDue = 0;             // when what the cold walks read so far is paid for (Date.now's clock)
+const coldWaiting = [];      // the holds that asked for it meanwhile, in order: {hold, grant, drop}
+let coldDue = 0;             // when what the cold walks read so far is paid for (mono's clock)
+let coldTurns = 0;           // the turns that were given
+
+/** Whether somebody waits for a cold walk of `entry`: a walk under way that wants it, or a question not long ago. */
+function stillWanted(entry) {
+  if (entry.over) return false;      // whoever waited for it waits for the one that took its place
+  if (entry.wantedUntil > mono()) return true;
+  for (const w of entry.wants) if (w()) return true;
+  return false;
+}
+
+/** Which of the holds is next: the one with the least left to read, or in its turn the one that asked first. */
+function coldNext(holds) {
+  coldTurns += 1;
+  const by = coldTurns % COLD_OLDEST === 0 ? (h) => h.asked : (h) => h.left;
+  return holds.reduce((best, h) => (by(h) < by(best) ? h : best));
+}
+
+/** Sends home, of those that wait for the turn, the ones that nobody waits for any more. */
+function coldSift() {
+  for (let i = coldWaiting.length - 1; i >= 0; i--) {
+    if (!stillWanted(coldWaiting[i].hold.entry)) coldWaiting.splice(i, 1)[0].drop(NOT_WANTED);
+  }
+}
 
 /** The turn to the next hold that asked for it, or free. */
 function coldPass() {
   coldHolder = null;
-  const next = coldWaiting.shift();
-  if (next) next();
+  coldSift();
+  if (coldWaiting.length) coldGrant(coldNext(coldWaiting.map((w) => w.hold)));
+}
+
+function coldGrant(hold) {
+  const [w] = coldWaiting.splice(coldWaiting.findIndex((x) => x.hold === hold), 1);
+  w.grant();
 }
 
 /**
  * One cold walk's hold on the turn. `take()` resolves once the walk has it; the
  * lease runs while a step is out (`renew()` as a step begins, `rest()` when it
  * is back), and when it runs out the turn passes on and `has` is false: the walk
- * takes it again before it reads on (coldPace). `end()` gives it up, if held.
+ * takes it again before it reads on (coldPace). `yields()` is asked after every
+ * step: when its turn is over and another is next, that one has the turn, and this
+ * one waits again. `end()` gives it up, if held. `left` is what the walk has to
+ * read, as last counted.
  */
-function coldHold() {
+function coldHold(entry, left) {
   let timer = null;
   const hold = {
+    entry,
+    left,
+    asked: mono(),
+    made: 0,                       // the steps of this turn
     has: false,
     take() {
-      return new Promise((resolve) => {
-        const grant = () => { hold.has = true; coldHolder = hold; hold.renew(); resolve(); };
-        if (coldHolder) coldWaiting.push(grant); else grant();
+      return new Promise((resolve, reject) => {
+        const grant = () => { hold.has = true; hold.made = 0; coldHolder = hold; hold.renew(); resolve(); };
+        if (coldHolder) coldWaiting.push({ hold, grant, drop: reject }); else grant();
       });
+    },
+    async yields(count) {
+      if (!hold.has || ++hold.made < COLD_TURN) return;
+      hold.made = 0;
+      coldSift();
+      if (!coldWaiting.length) return;
+      hold.left = count();
+      const next = coldNext([hold, ...coldWaiting.map((w) => w.hold)]);
+      if (next === hold) return;
+      hold.has = false;
+      const again = hold.take();     // among the waiting before the turn is another's
+      coldHolder = null;
+      coldGrant(next);
+      await again;
+      hold.rest();
     },
     renew() {
       hold.rest();
@@ -1606,12 +1939,16 @@ function coldHold() {
  * (countedFsp): the budget is the disk's. `paced.book()` counts the last
  * stretch when the walk ends, for the next cold walk to pay; `paced.piece()` is
  * the turn and the rest between the pieces of a line longer than a step.
+ *
+ * Between two steps, after the rest, it is also looked whether anybody still waits
+ * for this walk (NOT_WANTED ends it) and whether another is next (`count()` is what
+ * this one has left), and what it has is kept from time to time.
  */
-function coldPace(pause, hold) {
+function coldPace(pause, hold, count) {
   let counted = stepBytes;
-  let mark = Date.now();
+  let mark = mono();
   const book = () => {
-    const now = Date.now();
+    const now = mono();
     const busy = now - mark;
     const bytes = stepBytes - counted;
     counted = stepBytes;
@@ -1625,11 +1962,16 @@ function coldPace(pause, hold) {
     const busy = book();
     if (!hold.has) { await hold.take(); hold.rest(); }
     // Never more than a lease: a step that hung for minutes would rest three times that, holding the turn.
-    const rest = Math.min(Math.max(coldDue - Date.now(), busy * COLD_REST), COLD_LEASE_MS);
+    const rest = Math.min(Math.max(coldDue - mono(), busy * COLD_REST), COLD_LEASE_MS);
     if (rest >= 1) await new Promise((r) => setTimeout(r, rest));
-    if (turn) await pause();
+    if (turn) {
+      await pause();
+      if (!stillWanted(hold.entry)) throw NOT_WANTED;
+      await hold.yields(count);
+      keepSoon(hold.entry);
+    }
     hold.renew();
-    mark = Date.now();
+    mark = mono();
   };
   const paced = () => between(true);
   paced.book = book;
@@ -1666,13 +2008,74 @@ async function coldFirst(entry, file, sessionId, st, pause) {
   for (;;) {
     while (entry.cold) await entry.cold;
     const snap = dir ? await agentSnapshot(dir, { wait: false }) : null;
+    if (entry.over) throw REWRITTEN;
     if (entry.cold) continue;   // another walk of it turned cold meanwhile: join it
-    if (unreadOf(entry, st, snap) <= COLD_MIN) return;
-    const run = coldCatchUp(entry, file, sessionId, pause);
-    entry.cold = run.then(() => { entry.cold = null; }, () => { entry.cold = null; });
-    await run;
+    const left = unreadOf(entry, st, snap);
+    if (left <= COLD_MIN) return;
+    if (!stillWanted(entry)) throw NOT_WANTED;
+    await beginCold(entry, file, sessionId, pause, left);
     return;
   }
+}
+
+/** Begins a cold walk of `entry`; `entry.cold` is it until it ends, and says then how: done, dropped or failed. */
+function beginCold(entry, file, sessionId, pause, left) {
+  const run = coldCatchUp(entry, file, sessionId, pause, left);
+  entry.cold = run.then(
+    () => { entry.cold = null; return { how: 'done' }; },
+    (error) => { entry.cold = null; return { how: error === NOT_WANTED ? 'dropped' : 'failed', error }; },
+  );
+  return run;
+}
+
+/**
+ * Null when this session's map can be had at once (what is left to read is under
+ * COLD_MIN), else how far its cold walk is after at most `waitMs`:
+ * `{readBytes, totalBytes}`. The walk is begun if there is none, and wanted for
+ * COLD_KEEP_MS from now on: whoever asks again within that keeps it going.
+ */
+async function sessionReadyAsync(file, sessionId, { waitMs = 0, pause = nextTurn } = {}) {
+  let st;
+  const key = sessionId || file;
+  const until = mono() + waitMs;
+  const dir = agentsDirOf(file, sessionId);
+  const listed = () => (dir ? agentSnapshot(dir, { wait: false }) : null);
+  let entry = null;
+  for (;;) {
+    if (!entry || entry.over) {
+      st = statOf(file, sessionId);
+      if (!st) return null;
+      entry = await entryOf(key, file, sessionId, st);
+      touch(key, entry);
+      entry.wantedUntil = Math.max(entry.wantedUntil, mono() + COLD_KEEP_MS);
+    }
+    if (!entry.cold) {
+      const left = unreadOf(entry, st, await listed());
+      if (left <= COLD_MIN) return null;
+      if (!entry.cold) {
+        const leave = walkOn(key, entry);
+        beginCold(entry, file, sessionId, pause, left).catch(() => { }).finally(leave);
+      }
+    }
+    const more = until - mono();
+    if (more <= 0) break;
+    let timer;
+    const end = await Promise.race([entry.cold, new Promise((r) => { timer = setTimeout(r, more, null); })]);
+    clearTimeout(timer);
+    if (end && end.how === 'failed' && end.error !== REWRITTEN) throw end.error;
+    if (end && end.how === 'done') return null;
+  }
+  st = statOf(file, sessionId);
+  if (!st) return null;
+  const snap = await listed();
+  const totalBytes = st.size + (snap ? snap.agentBytes : 0);
+  return { readBytes: Math.max(0, totalBytes - unreadOf(entry, st, snap)), totalBytes };
+}
+
+/** advance over the transcript of `entry`, which is `over` when the file turns out to be written anew. */
+async function advanceParent(entry, file, st, pause) {
+  if (entry.over) throw REWRITTEN;
+  try { await advance(entry.state, file, st, (d) => consume(entry.state, d), pause); } catch (e) { if (e === REWRITTEN) entry.over = true; throw e; }
 }
 
 /**
@@ -1690,24 +2093,25 @@ async function coldFirst(entry, file, sessionId, st, pause) {
  * what is left ends inside a line (a record still being written), and another
  * pass would find no more than this one did.
  */
-async function coldCatchUp(entry, file, sessionId, pause) {
-  const hold = coldHold();
+async function coldCatchUp(entry, file, sessionId, pause, unread) {
+  const hold = coldHold(entry, unread);
   await hold.take();
-  const paced = coldPace(pause, hold);
+  let st = null;
+  let snap = null;
+  const paced = coldPace(pause, hold, () => (st ? unreadOf(entry, st, snap) : unread));
   try {
     const dir = agentsDirOf(file, sessionId);
     for (let pass = 0; ; pass++) {
-      let st;
       try { st = await fs.promises.stat(file); } catch { return; }
-      const snap = dir ? await agentSnapshot(dir, { wait: pass > 0 }) : null;
+      snap = dir ? await agentSnapshot(dir, { wait: pass > 0 }) : null;
       const left = unreadOf(entry, st, snap);
       if (pass > 0 && left <= COLD_MIN) return;
       await paced.ready();
-      await advance(entry.state, file, st, (d) => consume(entry.state, d), paced);
+      await advanceParent(entry, file, st, paced);
       if (snap) await walkAgentsAsync(snap, entry.agentCache, paced, false);
       if (unreadOf(entry, st, snap) >= left) return;
     }
-  } finally { paced.book(); hold.end(); }
+  } finally { paced.book(); hold.end(); keepSoon(entry, { all: true }); }
 }
 
 /**
@@ -1725,32 +2129,50 @@ function sessionOverviewAsync(file, sessionId, opts = {}) {
 }
 
 /**
+ * sessionGraphAsync with the map's revision (`rev`), and for whoever holds
+ * `since` of it only what is new (`delta: true`; lib/mapnews.js).
+ */
+function sessionMapAsync(file, sessionId, { since = null, ...opts } = {}) {
+  return walkAsync(file, sessionId, opts, 0, false, { since });
+}
+
+/**
  * The walk behind both async shapes; [header] picks the overview's.
  *
  * The agents come from the session's kept listing (lib/agentdir.js): when
  * nothing in their directories has changed since it was taken, no agent file is
  * stat'd at all — they used to be stat'd twice per request, once here and once
  * in collectAgents.
+ *
+ * `wanted()` says whether the caller still waits; without it, it does until it has
+ * its answer. A cold walk that nobody waits for ends with NOT_WANTED.
  */
-async function walkAsync(file, sessionId, { now = Date.now(), pause = nextTurn } = {}, again = 0, header = false) {
-  let st;
-  try { st = fs.statSync(file); } catch { return null; }
+async function walkAsync(file, sessionId, { now = Date.now(), pause = nextTurn, wanted = () => true } = {}, again = 0, header = false, news = null) {
+  const st = statOf(file, sessionId);
+  if (!st) return null;
   const key = sessionId || file;
-  const entry = entryFor(key, file, sessionId, st.size);
+  const entry = keeper ? await entryOf(key, file, sessionId, st) : entryFor(key, file, sessionId, st);
   // In the cache before the first pause, so a second caller shares this walk;
   // and among the walks under way, so one that comes after the cache let it go does too.
   touch(key, entry);
   const leave = walkOn(key, entry);
+  const waits = () => wanted();
+  entry.wants.add(waits);
   try {
     // A cold walk of this entry under way is JOINED, never repeated (coldFirst).
     await coldFirst(entry, file, sessionId, st, pause);
-    return await walkOnward(entry, key, file, sessionId, st, now, pause, again, header);
-  } finally { leave(); }
+    return await walkOnward(entry, key, file, sessionId, st, { now, pause }, header, news);
+  } catch (e) {
+    if (e !== REWRITTEN && !entry.over) throw e;
+  } finally { entry.wants.delete(waits); leave(); }
+  // It is another file by now: once more, from the start of that one.
+  if (again < 2) return walkAsync(file, sessionId, { now, pause, wanted }, again + 1, header, news);
+  return walkedSync(file, sessionId, now, header);
 }
 
 /** The rest of walkAsync: from the cursors as they are, to the answer. */
-async function walkOnward(entry, key, file, sessionId, st, now, pause, again, header) {
-  await advance(entry.state, file, st, (d) => consume(entry.state, d), pause);
+async function walkOnward(entry, key, file, sessionId, st, { now, pause }, header, news) {
+  await advanceParent(entry, file, st, pause);
   const dir = agentsDirOf(file, sessionId);
   // The first listing is taken without waiting for the watches' news (see
   // agentSnapshot), so this walk steps beside other walks as it always did.
@@ -1767,21 +2189,20 @@ async function walkOnward(entry, key, file, sessionId, st, now, pause, again, he
     snap = latest;
   }
   // What landed during the pauses is the catch-up's. A file that SHRANK
-  // meanwhile is another session: start again.
-  try { st = fs.statSync(file); } catch { return null; }
-  if (entry.state.parsedBytes > st.size) {
-    if (again < 2) return walkAsync(file, sessionId, { now, pause }, again + 1, header);
-    return (header ? sessionOverview : sessionGraph)(file, sessionId, { now });
-  }
+  // meanwhile, or that another was put in the place of, is another session: start again.
+  st = statOf(file, sessionId);
+  if (!st) return null;
+  if (entry.state.parsedBytes > st.size || entry.ino !== st.ino) throw REWRITTEN;
   // ⚠ THE CATCH-UP IS READ OFF THE LOOP TOO (Train F, 2026-12-05). It was the
   // sync pass's: finishGraph's walkLines over the parent, and collectAgents'
   // walks, task heads, metas and journals, all read on the loop, and all of
   // files being appended to right then. Now it is advanced the way the walk
   // is — the parent to its size now, the agents to the last listing's — and the
   // wire is built from what was walked, reading nothing.
-  await advance(entry.state, file, st, (d) => consume(entry.state, d), pause);
+  await advanceParent(entry, file, st, pause);
   const pre = snap ? await walkAgentsAsync(snap, entry.agentCache, pause, true) : NO_AGENTS;
-  return finishGraph(entry, key, file, sessionId, st.size, Math.floor(now / 1000), pre, header);
+  if (entry.over) throw REWRITTEN;      // another walk found it out meanwhile
+  return finishGraph(entry, key, file, sessionId, st.size, Math.floor(now / 1000), pre, header, news);
 }
 
 /** The catch-up of a session with no agents folder: nothing more to read. */
@@ -1798,15 +2219,23 @@ const NO_AGENTS = Object.freeze({ files: [], journals: new Map() });
 async function walkAgentsAsync(snap, agentCache, pause, journals) {
   const runs = new Map();
   for (const f of snap.files) {
-    const st = agentEntry(agentCache, f.file, f.st, false);
-    if (st.parsedBytes < f.st.size) {
+    let st = agentEntry(agentCache, f.file, f.st, false);
+    while (st.parsedBytes < f.st.size) {
       if (pause.ready) await pause.ready();
-      const head = !st.task && st.parsedBytes === 0;
+      const head = st.parsedBytes === 0;
       if (head) wantHead.add(st);
       try {
         await advance(st, f.file, f.st, agentLine(st), pause);
-      } catch (e) { heads.delete(st); throw e; } finally { if (head) wantHead.delete(st); }
+        break;
+      } catch (e) {
+        heads.delete(st);
+        if (e !== REWRITTEN) throw e;
+      } finally { if (head) wantHead.delete(st); }
+      st.over = true;
+      st = agentEntry(agentCache, f.file, f.st, false);
     }
+    st.size = f.st.size;       // the file this was walked from: unchanged, it needs no look after a restart
+    st.mtimeMs = f.st.mtimeMs;
     // The looks read too (a meta, a task head past what the step kept): under the
     // turn. A step that ended inside a line ('short') comes back without a pause,
     // its lease maybe run out while it was out (a first record still being
@@ -1822,11 +2251,7 @@ async function walkAgentsAsync(snap, agentCache, pause, journals) {
 
 /** Totals and rate without the map — what the overview card needs, and no more. */
 function sessionOverview(file, sessionId, { now = Date.now() } = {}) {
-  let st;
-  try { st = fs.statSync(file); } catch { return null; }
-  const key = sessionId || file;
-  const entry = entryFor(key, file, sessionId, st.size);
-  return finishGraph(entry, key, file, sessionId, st.size, Math.floor(now / 1000), null, true);
+  return walkedSync(file, sessionId, now, true);
 }
 
 /**
@@ -1841,8 +2266,8 @@ function sessionOverview(file, sessionId, { now = Date.now() } = {}) {
 async function sessionCursorAsync(file, sessionId, { now = Date.now() } = {}) {
   const dir = agentsDirOf(file, sessionId);
   const snap = dir ? await agentSnapshot(dir, { now }) : null;
-  let st;
-  try { st = fs.statSync(file); } catch { return null; }
+  const st = statOf(file, sessionId);
+  if (!st) return null;
   return { size: st.size, agentBytes: snap ? snap.agentBytes : 0 };
 }
 
@@ -1863,11 +2288,222 @@ function agentBytesOf(file, sessionId) {
   return total;
 }
 
+// ---------------------------------------------------------------- kept on disk
+//
+// The cursors and everything counted up to them, written now and then
+// (lib/keptmaps.js), so that a restart goes on from there. Only when a folder was
+// named (keepMapsIn): without one, this is the cache in memory and nothing else.
+//
+// ⚠ WHAT IS KEPT IS WHAT THIS CODE COUNTED. A state counted by another version
+// goes on with other rules from its cursor, and nothing would look wrong. So each
+// file names how it was counted: the sum of the whole text of every module that has
+// a say in it. Nobody has to remember anything: a number to be raised by hand is
+// forgotten one day, and so is a function on a list. The price: a release that
+// changes any of these files, if only a comment, reads each long session once more
+// when it is asked for (5 of the last 45 changed one).
+
+/** The text of what decides the state: which records are read, what they count for, and what is noted of an agent. */
+const WALK_PARTS = ['sessiongraph', 'agents', 'pricing', 'pasted'].map((m) => fs.readFileSync(path.join(__dirname, `${m}.js`), 'utf8'));
+const WALK_TAG = crypto.createHash('sha256').update(WALK_PARTS.join('\0')).digest('hex').slice(0, 16);
+
+/** A session with less walked than this is read again sooner than it is looked up. */
+const KEEP_FROM = knob('HUGINN_APPD_MAPS_KEEP_FROM', 16 * MB, 1, 1024 * MB);
+/** Written again when this much more was walked (an eighth of all of it, for a big one) … */
+const KEEP_STEP = 4 * KEEP_FROM;
+/** … or when it is so long ago, and there is a KEEP_FROM / 4 to keep. */
+const KEEP_EVERY_MS = 10 * 60_000;
+const KEEP_SWEEP_MS = 60 * 60_000;
+/** How long the words of a deleted transcript stay when nobody asks for its session. */
+const KEEP_GONE_MS = 60_000;
+
+let keeper = null;           // the store (lib/keptmaps.js), once a folder was named
+let keeperLog = () => { };
+let keeperFailedAt = null;   // mono: a write failed; nothing is written for a while
+let keepChain = Promise.resolve();
+const restoring = new Map();
+
+/** What `entry` has walked, of its transcript and its agents'. */
+function walkedOf(entry) {
+  let n = entry.state.parsedBytes;
+  for (const a of entry.agentCache.values()) n += a.parsedBytes;
+  return n;
+}
+
+/**
+ * Has `entry` written when it is worth it: one at a time, off the answer's way.
+ * `all`: when its walk ends or the cache lets it go, whatever is new is worth it.
+ */
+function keepSoon(entry, { all = false } = {}) {
+  if (!keeper || !entry.sessionId || entry.over) return;
+  if (entry.keeping) { entry.keepAgain = entry.keepAgain || all; return; }   // what it came to since, once this is written
+  const now = mono();
+  if (keeperFailedAt !== null && now - keeperFailedAt < KEEP_EVERY_MS) return;
+  const walked = walkedOf(entry);
+  const fresh = Math.abs(walked - (entry.kept ? entry.kept.walked : 0));
+  if (walked < KEEP_FROM || fresh < KEEP_FROM / 4) return;
+  if (entry.kept && !all && fresh < Math.max(KEEP_STEP, walked / 8) && now - entry.kept.at < KEEP_EVERY_MS) return;
+  entry.keeping = true;
+  const store = keeper;
+  keepChain = keepChain.then(async () => {
+    if (entry.over) return;
+    const at = { walked: walkedOf(entry), at: mono() };
+    try {
+      await store.save(entry.file, entry.sessionId, packEntry(entry));
+      if (entry.over) { await store.forget(entry.file, entry.sessionId); return; }     // since it was begun
+      entry.kept = at;
+      if (keeperFailedAt !== null) { keeperFailedAt = null; keeperLog('session maps: kept again'); }
+    } catch (e) {
+      if (keeperFailedAt === null) keeperLog(`session maps: could not be kept (${e && e.message}); a restart reads them again`);
+      keeperFailedAt = mono();
+    } finally { entry.keeping = false; }
+    if (entry.keepAgain) { entry.keepAgain = false; keepSoon(entry, { all: true }); }
+  });
+}
+
+/**
+ * The state of `entry` as JSON texts. The loop gets its turn between them, and the
+ * walk may go on meanwhile: what changes in place is taken in the first stretch,
+ * what only grows is taken as far as it went then, and an agent's in one stretch,
+ * with its own cursor.
+ */
+async function* packEntry(entry) {
+  const s = entry.state;
+  const { nodes, seenRequests, sentMessages, files, turn, models, efforts, tokensByModel, spawns, merges, workflows, samples, calls, ...plain } = s;
+  const many = nodes.length;
+  const lists = { seenRequests: [...seenRequests], sentMessages: [...sentMessages], files: [...files] };
+  yield JSON.stringify({
+    ino: entry.ino,
+    state: {
+      ...plain,
+      turn: turn && { ...turn, tools: [...turn.tools], files: [...turn.files], models: [...turn.models] },
+      models: [...models], efforts: [...efforts], tokensByModel: [...tokensByModel],
+      spawns: [...spawns], merges: [...merges], workflows: [...workflows], samples, calls: [...calls],
+    },
+  });
+  for (let i = 0; i < many; i += 200) {
+    yield JSON.stringify({ nodes: nodes.slice(i, Math.min(i + 200, many)).map((n) => ({ ...n, agents: [] })) });
+    await nextTurn();
+  }
+  for (const [name, all] of Object.entries(lists)) {
+    for (let i = 0; i < all.length; i += 2000) { yield JSON.stringify({ [name]: all.slice(i, i + 2000) }); await nextTurn(); }
+  }
+  const dir = agentsDirOf(entry.file, entry.sessionId);
+  let some = 0;
+  for (const [file, a] of entry.agentCache) {
+    // What it is said to be stands in another file, which has no cursor: that one is looked at again (metaOf).
+    yield JSON.stringify({ agent: path.relative(dir, file), is: { ...a, meta: null, seen: [...a.seen], byModel: [...a.byModel] } });
+    if ((some += a.seen.size + 20) > 2000) { some = 0; await nextTurn(); }
+  }
+}
+
+/** The entry packEntry took apart. Throws when it is not one. */
+async function unpackEntry(text, file, sessionId) {
+  const entry = newEntry(file, sessionId, undefined);
+  const dir = agentsDirOf(file, sessionId);
+  let whole = false;
+  let since = 0;
+  for (let at = 0; at < text.length;) {
+    const nl = text.indexOf(0x0a, at);
+    if (nl < 0) break;
+    const d = JSON.parse(text.toString('utf8', at, nl));
+    if ((since += nl - at) > 256 * 1024) { since = 0; await nextTurn(); }
+    at = nl + 1;
+    const s = entry.state;
+    if (d.state) {
+      const { turn, ...k } = d.state;
+      entry.ino = d.ino;
+      Object.assign(s, k, {
+        turn: turn && { ...turn, tools: new Map(turn.tools), files: new Set(turn.files), models: new Set(turn.models) },
+        models: new Set(k.models), efforts: new Set(k.efforts), tokensByModel: new Map(k.tokensByModel),
+        spawns: new Map(k.spawns), merges: new Map(k.merges), workflows: new Map(k.workflows), calls: new Set(k.calls),
+      });
+    } else if (d.nodes) for (const n of d.nodes) s.nodes.push(n);
+    else if (d.agent) entry.agentCache.set(path.join(dir, d.agent), { ...d.is, seen: new Set(d.is.seen), byModel: new Map(d.is.byModel) });
+    else if (d.end) whole = true;
+    else for (const name of ['seenRequests', 'sentMessages', 'files']) for (const x of d[name] || []) s[name].add(x);
+  }
+  if (!whole || !(entry.state.parsedBytes >= 0) || entry.state.sessionId !== sessionId) throw new Error('not a whole one');
+  return entry;
+}
+
+/** Puts this session's kept state into the cache, if there is one that still holds. Never throws. */
+function restored(key, file, sessionId, st) {
+  let p = restoring.get(key);
+  if (!p) {
+    p = restore(key, file, sessionId, st).catch(() => { }).finally(() => { if (restoring.get(key) === p) restoring.delete(key); });
+    restoring.set(key, p);
+  }
+  return p;
+}
+
+/**
+ * ⚠ A CURSOR HOLDS FOR THE FILE IT WAS WALKED IN. The transcript must have the
+ * inode it had, be no shorter than the cursor, and have before it the bytes that
+ * were walked last (tailHolds): one shortened and written on again in place has the
+ * inode and the length, and is another. The agents' files are held to the same, the
+ * bytes only when size or time say that a file was written since.
+ */
+async function restore(key, file, sessionId, st) {
+  const [store, gen] = [keeper, cacheGen];
+  if (!sessionId) return;
+  const text = await store.load(file, sessionId);
+  if (!text) return;
+  let entry = null;
+  try { entry = await unpackEntry(text, file, sessionId); } catch { /* thrown away below */ }
+  if (!entry || entry.ino !== st.ino || entry.state.parsedBytes > st.size
+    || (entry.state.parsedBytes > 0 && !await tailHolds(file, entry.state))) { await store.forget(file, sessionId); return; }
+  const snap = await agentSnapshot(agentsDirOf(file, sessionId), { wait: false });
+  const good = new Map();
+  for (const f of snap.files) {
+    const a = entry.agentCache.get(f.file);
+    if (!a || a.ino !== f.st.ino || !(a.parsedBytes <= f.st.size)) continue;
+    const same = a.size === f.st.size && a.mtimeMs === f.st.mtimeMs;
+    if (same || a.parsedBytes === 0 || await tailHolds(f.file, a).catch(() => false)) good.set(f.file, a);
+  }
+  entry.agentCache = good;
+  if (gen !== cacheGen || entryHeld(key, file, st)) return;   // reset, or walked by another meanwhile
+  entry.kept = { walked: walkedOf(entry), at: mono() };
+  touch(key, takeOver(key, entry));
+}
+
+/**
+ * Keeps the walks' states in the folder `dir` from now on (null: no more), sweeps it
+ * now and every hour, and looks every minute for transcripts that are gone. Returns
+ * the store.
+ */
+function keepMapsIn(dir, { log = () => { }, ...limits } = {}) {
+  keeper = dir ? keptMaps.open({ dir, walk: WALK_TAG, ...limits }) : null;
+  keeperLog = log;
+  keeperFailedAt = null;
+  for (const t of keepClocks.splice(0)) clearInterval(t);
+  if (!keeper) return null;
+  const store = keeper;
+  const sweep = () => { keepChain = keepChain.then(() => store.sweep()).catch(() => { }); };
+  sweep();
+  keepClocks.push(setInterval(sweep, KEEP_SWEEP_MS), setInterval(forgetGoneMaps, KEEP_GONE_MS));
+  for (const t of keepClocks) t.unref();
+  return store;
+}
+const keepClocks = [];
+
+/** Forgets on disk what belongs to transcripts that are gone: every minute, and at once when the daemon deleted some. */
+function forgetGoneMaps() {
+  if (keeper) { const store = keeper; keepChain = keepChain.then(() => store.dropGone()); }
+  return keepChain;
+}
+
+/** Once everything there was to write is written (tests). */
+const mapsKept = () => keepChain;
+
+/** Counts the resets: what was on its way from the disk before one is not put into the cache after it. */
+let cacheGen = 0;
+
 /** Forgets every walk, and every kept agent listing with its watches. */
-function resetCache() { cache.clear(); cacheBytes = 0; walking.clear(); resetAgentDirs(); }
+function resetCache() { cache.clear(); cacheBytes = 0; walking.clear(); cacheGen += 1; resetAgentDirs(); }
 
 module.exports = {
-  sessionGraph, sessionOverview, sessionGraphAsync, sessionOverviewAsync, sessionCursorAsync, agentBytesOf, resetCache,
+  sessionGraph, sessionOverview, sessionGraphAsync, sessionOverviewAsync, sessionMapAsync, sessionReadyAsync,
+  sessionCursorAsync, agentBytesOf, resetCache, needsFrom, keepMapsIn, mapsKept, forgetGoneMaps, WALK_PARTS, COLD_KEEP_MS,
   walkLines, walkLinesAsync, usageOnce, creationSplit, turnNodes, newState, consume, buildWire, buildHeader, clip,
   CACHE_MAX, CACHE_BYTES, COLD_MIN, COLD_BPS, COLD_LEASE_MS, LABEL_MAX, AGENT_RECHECK_MS,
 };

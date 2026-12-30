@@ -50,7 +50,7 @@ _lib="$(dirname "$(readlink -f "$0")")/../lib"
   || { echo "huginn-archive: missing $_lib/state-table.sh - re-run server/setup.sh" >&2; exit 1; }
 
 TOKEN_FILE=/etc/huginn-appd/token
-[ -s "$TOKEN_FILE" ] || { echo "huginn-archive: no appd token at $TOKEN_FILE" >&2; exit 1; }
+[ -s "$TOKEN_FILE" ] || { echo "huginn-archive: no token at $TOKEN_FILE" >&2; exit 1; }
 TOKEN="$(cat "$TOKEN_FILE")"
 # Overridable for the CLI gate, which stands a stub daemon up on a spare port and
 # drives this renderer against it — the same knob huginn-headroom carries, and
@@ -85,11 +85,11 @@ PIN="$(appd_pin)" || exit 1
 
 down() {   # $1 = curl's exit code; 90 is "the key is not the pinned one"
   if [ "${1:-}" = 90 ]; then
-    echo "huginn-archive: whatever holds $API is not huginn-appd (wrong key); the token was not sent" >&2
+    echo "huginn-archive: whatever holds $API on the server is not huginn-appd (wrong key); the token was not sent" >&2
   else
-    echo "huginn-archive: huginn-appd is not answering on $API" >&2
+    echo "huginn-archive: Huginn is not answering on the server (${API#https://} there)" >&2
   fi
-  echo "                (systemctl status huginn-appd)" >&2
+  echo "                (on the server: systemctl status huginn-appd)" >&2
   exit 2
 }
 
@@ -108,13 +108,22 @@ call() {  # call METHOD PATH -> prints the status, leaves the body in $BODY_FILE
     "$API$2" 2>/dev/null
 }
 
+# A token the daemon does not take is said in the words every tool uses.
+refused() {   # $1 = the HTTP status
+  case "$1" in 401|403) ;; *) return 0 ;; esac
+  echo "huginn-archive: Huginn refused the server's own token (HTTP $1)" >&2
+  echo "                (check $TOKEN_FILE against the one Huginn started with)" >&2
+  exit 1
+}
+
 # A 404 on the LIST is not an error, it is an older daemon — the same feature
 # probe both apps use, said in words rather than hidden. Anything else is a fault
 # worth naming.
 old_daemon() {
   [ "$1" = "200" ] && return 0
+  refused "$1"
   if [ "$1" = "404" ]; then
-    echo "huginn-archive: this host is running a huginn-appd without the archive feature." >&2
+    echo "huginn-archive: the Huginn on this server is too old for the archive. Update it there." >&2
     echo "                (huginn status shows its version; 3.2.0 is the first with it)" >&2
   else
     echo "huginn-archive: the archive list answered $1" >&2
@@ -140,6 +149,23 @@ print("" if v is None else str(v))
 ' "$1" < "$BODY_FILE"; }
 
 # --------------------------------------------------------------- revive
+
+# For completion in the clients: the names `revive` takes that a command line can
+# hold as they are, one to a line, the newest first. Two words: the tool from before
+# this refuses the second one, and took `--names` alone for a session to archive.
+if [ "${1:-} ${2:-}" = "list --names" ]; then
+  ST="$(call GET /v1/archive)" || down "$?"
+  old_daemon "$ST"
+  python3 -c '
+import json, re, sys
+seen = []
+for r in json.load(sys.stdin).get("archives", []):
+    n = str(r.get("tmuxName") or "")
+    if n not in seen and re.fullmatch("[A-Za-z0-9_][A-Za-z0-9_-]{0,49}", n):
+        seen.append(n); print(n)
+' < "$BODY_FILE"
+  exit 0
+fi
 
 if [ "${1:-}" = "revive" ]; then
   WHAT="${2:-}"
@@ -179,7 +205,7 @@ print("")
   printf '\n  revived as %s\n' "$NAME"
   if [ "$RESUMED" = "True" ]; then
     printf '  the conversation came back'
-    [ "$RESTORED" = "True" ] && printf ' (its transcript was restored from the archive)'
+    [ "$RESTORED" = "True" ] && printf ' (its conversation came back from the archive)'
     printf '\n'
   else
     # The failure this whole feature exists to prevent, said out loud rather than
@@ -203,24 +229,25 @@ if [ -n "${1:-}" ]; then
     esac
   done
   case "$NAME" in
-    *[!A-Za-z0-9_.-]*) echo "huginn-archive: '$NAME' is not a session name" >&2; exit 1 ;;
+    -*|*[!A-Za-z0-9_.-]*) echo "huginn-archive: '$NAME' is not a session name" >&2; exit 1 ;;
   esac
   # mode in the QUERY STRING, not a body: both clients reach this over ssh and
   # neither should have to build JSON to say one word.
   ST="$(call POST "/v1/sessions/$NAME/archive?mode=$MODE")" || down "$?"
   if [ "$ST" != "202" ]; then
+    refused "$ST"
     MSG="$(field error)"
     # ⚠ THE DAEMON'S SENTENCE, VERBATIM. "answer the waiting question first, then
     # archive the session" tells somebody exactly what to do; a client-invented
     # "archive failed" tells them to guess.
-    echo "huginn-archive: ${MSG:-could not archive '$NAME' (HTTP $ST)}" >&2
+    echo "huginn-archive: could not archive '$NAME': ${MSG:-HTTP $ST}" >&2
     exit 1
   fi
   if [ "$(field archived)" = "True" ]; then
     printf '\n  archived %s - it is ended, and on the list with its resume command.\n\n' "$NAME"
   else
     printf '\n  %s is winding down: sent the wrap-up phrase' "$NAME"
-    [ "$(field queued)" = "True" ] && printf ' (queued behind the turn it is in)'
+    [ "$(field queued)" = "True" ] && printf ' (when Claude has finished)'
     printf '.\n  It will be archived the moment it settles. A question would cancel that.\n\n'
   fi
   exit 0
@@ -308,9 +335,9 @@ for r in rows:
     elif not kept:
         # The 21-day sweep took it and nothing was kept. Saying so is the whole
         # difference between a revive that disappoints and one nobody attempts.
-        print("    transcript gone - a revive would start fresh here")
+        print("    transcript gone - revive would start an empty conversation here")
     elif r.get("transcriptTruncated"):
-        print("    transcript kept, tail only (%s)" % (size(r.get("transcriptBytes")) or "clipped"))
+        print("    only the end of the conversation kept (%s)" % (size(r.get("transcriptBytes")) or "clipped"))
 
     last = clean(r.get("lastMessage"), 88)
     if last:

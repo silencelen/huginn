@@ -30,7 +30,7 @@ const PLAN_STALE_MS = 15 * MINUTE;
  * window, for usage). Every other kind is an edge, kept for a day.
  */
 const STATE_KINDS = new Set([
-  'usage.room', 'prompt.waiting', 'context.used', 'server.alerts', 'server.load', 'server.space',
+  'usage.room', 'prompt.waiting', 'server.alerts', 'server.load', 'server.space',
   'money.over_budget', 'model.running', 'work.running', 'tests.now', 'client.opened', 'person.back',
 ]);
 
@@ -108,7 +108,6 @@ function sessionEvents(prev, rows, now = Date.now(), up = now) {
   let waiting = 0;
   let running = 0;
   let oldest = null;
-  let ctx = null;
   let newest = null;
   for (const r of Array.isArray(rows) ? rows : []) {
     if (!r || typeof r.name !== 'string') continue;
@@ -129,7 +128,7 @@ function sessionEvents(prev, rows, now = Date.now(), up = now) {
     if (st === 'running') turn = inTurn ? { ...was.turn } : { since: up, waited: 0 };
     else if (st === 'attention' && inTurn) turn = { ...was.turn };
     if (turn && was && was.state === 'attention' && prev) turn.waited += Math.max(0, up - prev.at);
-    const rec = { state: st, compacting: !!r.compacting, turn, waitSince };
+    const rec = { state: st, turn, waitSince };
     look.rows[r.name] = rec;
     if (st === 'running') running++;
     if (st === 'attention') {
@@ -137,8 +136,6 @@ function sessionEvents(prev, rows, now = Date.now(), up = now) {
       if (oldest === null || rec.waitSince < oldest) oldest = rec.waitSince;
     }
     if (st === 'running' || st === 'attention') {
-      const p = r.context && Number.isFinite(r.context.percent) ? r.context.percent : (Number.isFinite(r.contextPercent) ? r.contextPercent : null);
-      if (p !== null) ctx = ctx === null ? p : Math.max(ctx, p);
       const act = Number.isFinite(r.activityAt) ? r.activityAt : 0;
       if (st === 'running' && r.model && (!newest || act > newest.act)) newest = { act, r };
     }
@@ -152,12 +149,10 @@ function sessionEvents(prev, rows, now = Date.now(), up = now) {
     if (was.state === 'attention' && st === 'running') {
       events.push({ kind: 'prompt.answered', at: now, seconds: Math.max(0, Math.round((up - was.waitSince) / 1000)) });
     }
-    if (!was.compacting && rec.compacting) events.push({ kind: 'context.compacted', at: now });
   }
   if (prev) for (const name of Object.keys(prev.rows)) if (!(name in look.rows)) events.push({ kind: 'session.ended', at: now });
   events.push({ kind: 'prompt.waiting', at: now, count: waiting, oldestMinutes: oldest === null ? 0 : Math.max(0, (up - oldest) / MINUTE) });
   events.push({ kind: 'work.running', at: now, count: running });
-  if (ctx !== null) events.push({ kind: 'context.used', at: now, percent: pct(ctx) });
   if (newest) {
     const r = newest.r;
     events.push({

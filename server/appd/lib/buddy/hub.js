@@ -29,8 +29,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const zlib = require('node:zlib');
-const { isDeepStrictEqual, promisify } = require('node:util');
+const { isDeepStrictEqual } = require('node:util');
 const stateFile = require('../statefile');
 const { readCapped } = require('../shares');
 const S = require('./state');
@@ -78,6 +77,7 @@ const { woven, bookCover } = require('./cover');
 const { CREDIT } = require('./town');
 const SK = require('./skies');
 const DO = require('./doings');
+const { sendJson, sendParcel, parcel } = require('../pack');
 const { sceneOf, clipsOf, doesOf, leftBy, stillOf } = require('./scenes');
 const { propSheet } = require('./props');
 const { isTrouble, isRain, isWet, isHazy, hidesSun } = require('./sky');
@@ -138,11 +138,6 @@ const GUESTS_OF_HONOUR = 3;
 const ROUND_A_CAKE = 8;
 /** The garden tells of so many days: about as many have their flower there. */
 const DAYS_SHOWN = 100;
-/** What is larger than this is packed for whoever can unpack it: a picture of the garden is about a megabyte of letters, and 100 to 125 KB packed. */
-const PACK_FROM = 4 * 1024;
-const gzip = promisify(zlib.gzip);
-/** Whether the other side unpacks gzip: it names it, and not with a weight of nothing. */
-const unpacks = (req) => String(req.headers['accept-encoding'] || '').split(',').some((e) => /^\s*gzip\s*$/i.test(e) || /^\s*gzip\s*;\s*q=(?:1|0\.0*[1-9])/i.test(e));
 /** Before it writes in its diary it reads what it wrote on so many days before. */
 const DIARY_READ = 6;
 /** What it builds at home comes a step further once a day, and never sooner than so long after the last one: whatever the clock says of the day. */
@@ -252,11 +247,6 @@ const besideIt = (file) => ({
   },
 });
 
-function sendJson(res, code, obj) {
-  const body = JSON.stringify(obj);
-  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(body) });
-  res.end(body);
-}
 const sendErr = (res, code, msg) => sendJson(res, code, { error: msg });
 
 /** How many floors a building has for its number of works: as many as there are pictures of it (art/houses.js). */
@@ -1368,15 +1358,6 @@ function createHub({
     const it = await drawing.get(as);
     return drawn(as, () => parcel({ key, ...it }));
   }
-  /** An answer that may be large: { body, packed }, packed once somebody has asked for that. */
-  const parcel = (what) => ({ body: Buffer.from(JSON.stringify(what)), packed: null });
-  async function sendParcel(req, res, it) {
-    const packs = it.body.length >= PACK_FROM && unpacks(req);
-    if (packs && !it.packed) it.packed = gzip(it.body).catch((e) => { it.packed = null; throw e; });
-    const body = packs ? await it.packed : it.body;
-    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', Vary: 'Accept-Encoding', ...(packs && { 'Content-Encoding': 'gzip' }), 'Content-Length': body.length });
-    res.end(body);
-  }
 
   /**
    * What it would call its person for, on a phone they are not looking at: its egg can hatch, it has made something by
@@ -2335,7 +2316,7 @@ function createHub({
     if (p === '/v1/garden') {
       if (req.method !== 'GET') return sendErr(res, 405, 'method not allowed');
       watched = uptime();
-      return sendParcel(req, res, parcel(gardenView(t)));
+      return sendParcel(res, parcel(gardenView(t)));
     }
     const em = /^\/v1\/garden\/elders\/([0-9]{1,6})\/home$/.exec(p);
     if (em) {
@@ -2466,7 +2447,7 @@ function createHub({
         const what = pictureOf(of, query, t);
         if (what && of === 'cover') await woven();
         if (!what) return sendErr(res, 404, PICTURES[of]);
-        return sendParcel(req, res, what.inTurns ? await sheetInTurns(what) : sheetOf(what));
+        return sendParcel(res, what.inTurns ? await sheetInTurns(what) : sheetOf(what));
       }
       const client = query.get('client');
       if (client) visit(client, t);

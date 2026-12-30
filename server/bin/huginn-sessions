@@ -1,0 +1,976 @@
+#!/usr/bin/env node
+'use strict';
+// huginn-sessions - work with a session without opening it: who needs you, the last
+// lines of its conversation, one message to it, an answer to its question, and a wait
+// until it is done.
+//
+// HOST-SIDE ON PURPOSE, like the tools beside it: both clients run this over ssh, so
+// the words, the rules and the exit codes exist once, and the token stays here.
+//
+// FOUR RULES THAT HOLD FOR EVERY VERB:
+//   - Nothing is typed into a pane from here. A message goes through the daemon's send
+//     route, which holds it back from a question, a shell and a half-written draft, and
+//     an answer goes through the request it answers, by its id.
+//   - An answer carries what was shown. At a terminal this process shows the question
+//     and sends the id and the fingerprint of that very question; a script hands back
+//     the fingerprint it was given by `show --json`. Another question refuses both.
+//   - Names, titles, messages and questions were written by others. What is only read
+//     loses its control and direction characters (clean); what a yes is said to has them
+//     written out (spell), because a command shown without its hidden part is not the
+//     command that runs.
+//   - A yes is somebody's who has read the question: it takes a number that stands
+//     below it and nowhere else. See answer().
+//
+// Exit codes: 0 done, 1 refused, 2 the daemon does not answer, 3 the daemon is too old.
+// `wait` has its own beside them, see USAGE.
+
+const crypto = require('crypto');
+const fs = require('fs');
+const http = require('http');
+const path = require('path');
+const tls = require('tls');
+const { execFileSync, spawnSync } = require('child_process');
+
+// The brand state table: see huginn-projects.
+const ST = (() => {
+  const here = path.dirname(fs.realpathSync(__filename));
+  for (const d of [path.join(here, '..', 'lib'), '/usr/local/lib/huginn']) {
+    const f = path.join(d, 'state-table.js');
+    if (fs.existsSync(f)) return require(f);
+  }
+  process.stderr.write('huginn-sessions: missing state-table.js - re-run server/setup.sh\n');
+  process.exit(1);
+})();
+
+const TOKEN_FILE = '/etc/huginn-appd/token';
+// For the tests, as in huginn-projects: HTTPS only, and pinned like the default.
+const BASE = (process.env.HUGINN_APPD_URL || 'https://127.0.0.1:8787').replace(/\/+$/, '');
+const TEXT_MAX = 100000;      // the daemon's own limit for one message (lib/typing.js)
+const EXIT = { needsYou: 10, gone: 11, timeOver: 124 };
+
+const USAGE = `(o> huginn - sessions
+
+  huginn-sessions [list] [--plain | --json]
+    What 'tmux ls' prints. --plain: name, state, since when, attached, title,
+    with tabs between; those that need you first, then working, then waiting.
+  huginn-sessions show <name> [-n LINES] [--json]
+    The last lines of its conversation (40), and what it asks, with numbers.
+  huginn-sessions send <name> [--bytes N]
+    One message, read from standard input. Says whether it arrived.
+    --bytes: how long it is. When less than that comes, nothing is sent.
+  huginn-sessions answer <name> <number>... [--yes --fingerprint F] [--bytes N]
+    Answer what it asks: one number for each question (1,3 for several).
+    A script reads F and the numbers from 'show --json'.
+  huginn-sessions wait <name>... [--for done|needs-you|any] [--timeout 30m]
+    Exit 0: it came (any: done). 10: it needs you. 11: it is gone.
+    124: the time is over.
+`;
+
+// ---------------------------------------------------------------- text from others
+
+// To be read: controls and line breaks become a space, what turns or hides text goes.
+const DROP = /[\p{Cf}\p{Cs}\p{Co}\u{FE00}-\u{FE0F}\u{E0100}-\u{E01EF}]/gu;
+// A terminal's own sequences go whole, or "[31m" would stay in the text.
+// eslint-disable-next-line no-control-regex
+const ESCAPES = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b[P^_X][^\x1b]*(?:\x1b\\)?|[\x1b\x9b]\[?[0-?]*[ -/]*[@-~]/g;
+function cleanLine(v) {
+  return String(v).replace(ESCAPES, '').replace(DROP, '').replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, ' ');
+}
+// JSON for a script, which may be looked at in a terminal too: what a terminal would
+// obey stands there as \uXXXX, which is the same JSON.
+function jsonOut(v) {
+  out(`${JSON.stringify(v, null, 2).replace(/[\x7F-\x9F\p{Cf}\p{Zl}\p{Zp}]/gu, (ch) => ch.split('').map((u) => `\\u${u.charCodeAt(0).toString(16).padStart(4, '0')}`).join(''))}\n`);
+}
+function clean(v) { return typeof v === 'string' ? cleanLine(v).trim().replace(/\s+/g, ' ') : ''; }
+// The same with its line breaks.
+function cleanText(v) {
+  if (typeof v !== 'string') return [];
+  const lines = v.replace(/\r\n?/g, '\n').replace(/\t/g, '    ').split('\n').map((l) => cleanLine(l).trimEnd());
+  while (lines.length && !lines[0]) lines.shift();
+  while (lines.length && !lines[lines.length - 1]) lines.pop();
+  return lines;
+}
+
+// To be answered: everything that does not draw what it is, is written out, as the
+// console and the apps do (core/internal/console/question.go).
+const DRAWN = /^[\p{L}\p{M}\p{N}\p{P}\p{S}]$/u;
+const BLANK = /^[\p{Default_Ignorable_Code_Point}\p{Variation_Selector}\u2800\u{1D159}\u{13441}\u{13442}]$/u;
+function spell(v) {
+  let s = '';
+  for (const ch of String(v)) {
+    if (ch === '\n' || ch === ' ') s += ch;
+    else if (ch === '\t') s += '    ';
+    else if (DRAWN.test(ch) && !BLANK.test(ch)) s += ch;
+    else {
+      const c = ch.codePointAt(0);
+      s += c < 0x100 ? `\\x${c.toString(16).padStart(2, '0')}` : `\\u{${c.toString(16)}}`;
+    }
+  }
+  return s;
+}
+const spellLine = (v) => spell(v).replace(/\n/g, '\\x0a');
+
+// How many columns a terminal gives a text. ⚠ NEVER FEWER THAN IT TAKES, or the terminal
+// breaks the row itself and its rest stands in the first column. So it is the narrow ones
+// that are listed, and what is not among them takes two: the wide ones are more with
+// every version of Unicode. Marks that stand on their letter take none, the others one.
+const NARROW = /^[\x20-\u10FF\u1160-\u2328\u232B-\u2E7F\uA4D0-\uA95F\uA980-\uABFF\uD7B0-\uD7FF\uFB00-\uFE0F\uFE20-\uFE2F\uFE70-\uFEFF\uFF61-\uFFDC\uFFE8-\uFFEE]$/;
+const TWICE = /^[\p{Emoji_Presentation}\u2630-\u2637\u268A-\u268F]$/u;
+const cols = (ch) => (/^[\p{Mn}\p{Me}]$/u.test(ch) ? 0 : NARROW.test(ch) && !TWICE.test(ch) ? 1 : 2);
+// ⚠ BEHIND THE BAR NO TABLE IS BELIEVED. Terminals do not agree about a text that is not
+// ASCII, not even about an accent, and there a row that breaks could draw a choice.
+// Nothing takes more than two columns, so there everything else counts as two.
+const atMost = (ch) => (ch < '\x7F' ? 1 : 2);
+function width(s, of = cols) { let n = 0; for (const ch of s) n += of(ch); return n; }
+function cut(s, w) {
+  if (width(s) <= w) return s;
+  let out = '', n = 0;
+  for (const ch of s) { if (n + cols(ch) > w - 3) break; n += cols(ch); out += ch; }
+  return `${out.trimEnd()}...`;
+}
+// One line of text into lines of at most w columns; w 0 is as long as it is.
+function wrap(line, w, of = cols) {
+  if (!w || width(line, of) <= w) return [line];
+  const rows = [];
+  let row = '', n = 0;
+  for (const ch of line) {
+    const c = of(ch);
+    if (n + c > w) {
+      // At the last space when there is one in the second half, else where it is full.
+      const at = row.lastIndexOf(' ');
+      const rest = at > row.length / 2 ? row.slice(at + 1) : '';
+      rows.push(rest || at === row.length - 1 ? row.slice(0, at) : row);
+      row = rest; n = width(row, of);
+    }
+    row += ch; n += c;
+  }
+  rows.push(row);
+  return rows;
+}
+
+function span(sec) {
+  if (!(sec >= 0)) return '';
+  if (sec < 60) return 'now';
+  if (sec < 3600) return `${Math.floor(sec / 60)}m`;
+  if (sec < 86400) return `${Math.floor(sec / 3600)}h`;
+  return `${Math.floor(sec / 86400)}d`;
+}
+function clock(ts) {
+  if (!(ts > 0)) return '';
+  const d = new Date(ts * 1000), p = (n) => String(n).padStart(2, '0');
+  const at = `${p(d.getHours())}:${p(d.getMinutes())}`;
+  return d.toDateString() === new Date().toDateString() ? at : `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${at}`;
+}
+
+// Written at once, never through process.stdout: see huginn-projects. A reader that has
+// left (`| head -1`) is the end of the work, not a mistake.
+function writeAll(fd, s) {
+  const buf = Buffer.from(s, 'utf8');
+  let off = 0;
+  while (off < buf.length) {
+    try { off += fs.writeSync(fd, buf, off, buf.length - off); } catch (e) {
+      if (e && e.code === 'EAGAIN') { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5); continue; }
+      if (e && e.code === 'EPIPE') { if (fd === 1) process.exit(0); return; }
+      throw e;
+    }
+  }
+}
+const out = (s) => writeAll(1, s);
+const err = (s) => writeAll(2, s);
+function die(msg, code, hint) {
+  err(`huginn: ${msg}\n`);
+  if (hint) err(`        ${hint}\n`);
+  process.exit(code);
+}
+const usage = (line) => { err(`usage: huginn ${line}\n`); process.exit(1); };
+
+// --------------------------------------------------------------- the wire
+// ⚠ THE DAEMON PROVES ITSELF BEFORE THE TOKEN LEAVES: the certificate that answers has
+// to be appd's own, which only root can read. Why, and where it is: huginn-projects.
+
+// A server without huginn-appd (HUGINN_NO_DAEMON=1) has neither. down() says it.
+const missing = (...say) => Object.assign(new Error(say[0]), { missing: say });
+function token() {
+  let t = '';
+  try { t = fs.readFileSync(TOKEN_FILE, 'utf8').trim(); } catch { t = ''; }
+  if (!t) throw missing(`no token at ${TOKEN_FILE} on the server`);
+  return t;
+}
+function appdCertFile() {
+  if (process.env.HUGINN_APPD_TLS_CERT) return process.env.HUGINN_APPD_TLS_CERT;
+  let unit = '';
+  try {
+    unit = execFileSync('systemctl', ['show', 'huginn-appd', '-p', 'Environment', '--value'],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10000 });
+  } catch { unit = ''; }
+  const fromUnit = (k) => {
+    let v = '';
+    for (const w of unit.split(/\s+/)) if (w.startsWith(`${k}=`)) v = w.slice(k.length + 1);
+    return v;
+  };
+  const data = process.env.HUGINN_APPD_DATA || fromUnit('HUGINN_APPD_DATA') || '/var/lib/huginn-appd';
+  return fromUnit('HUGINN_APPD_TLS_CERT') || path.join(data, 'tls', 'cert.pem');
+}
+let PIN = '';
+function pin() {
+  if (PIN) return PIN;
+  const file = appdCertFile();
+  try { PIN = new crypto.X509Certificate(fs.readFileSync(file)).fingerprint256; } catch { PIN = ''; }
+  if (!PIN) throw missing(`cannot read huginn-appd's certificate ${file} on the server`, '(the token goes only to a daemon that proves it holds that key)');
+  return PIN;
+}
+function appdUrl() {
+  let u = null;
+  try { u = new URL(BASE); } catch { u = null; }
+  if (!u || u.protocol !== 'https:' || !u.hostname) die('HUGINN_APPD_URL must be https:// - the token never travels in the clear', 1);
+  return u;
+}
+async function pinnedSocket(u, ms) {
+  const fp = pin();
+  return new Promise((resolve, reject) => {
+    const sock = tls.connect({
+      host: u.hostname.replace(/^\[(.*)\]$/, '$1'), port: Number(u.port) || 443,
+      rejectUnauthorized: false,   // no CA can vouch for a self-signed certificate; the pin does
+    });
+    const timer = setTimeout(() => sock.destroy(new Error('timeout')), ms);
+    sock.once('error', (e) => { clearTimeout(timer); reject(e); });
+    sock.once('secureConnect', () => {
+      clearTimeout(timer);
+      const peer = sock.getPeerX509Certificate();
+      if (!peer || peer.fingerprint256 !== fp) {
+        sock.destroy();
+        reject(Object.assign(new Error('not the daemon'), { notTheDaemon: true }));
+        return;
+      }
+      resolve(sock);
+    });
+  });
+}
+// One request -> { status, ok, json, whole }, or a rejection. `asked` on it says that the
+// request had left: what it asked for may have been done.
+async function request(method, route, body, ms) {
+  const u = appdUrl(), bearer = token();
+  const sock = await pinnedSocket(u, Math.min(ms, 10000));
+  const payload = body === undefined ? undefined : JSON.stringify(body);
+  const headers = { Authorization: `Bearer ${bearer}`, Accept: 'application/json' };
+  if (payload !== undefined) Object.assign(headers, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) });
+  return new Promise((resolve, reject) => {
+    const fail = (e) => { clearTimeout(timer); reject(Object.assign(e, { asked: true })); };
+    const req = http.request({
+      method, host: u.hostname.replace(/^\[(.*)\]$/, '$1'), port: Number(u.port) || 443,
+      path: u.pathname.replace(/\/+$/, '') + route, headers, createConnection: () => sock,
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('error', fail);
+      res.on('end', () => {
+        clearTimeout(timer);
+        let json = null;
+        try { json = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { json = null; }
+        resolve({ status: res.statusCode, ok: res.statusCode >= 200 && res.statusCode < 300, json });
+      });
+    });
+    const timer = setTimeout(() => req.destroy(new Error('timeout')), ms);
+    req.on('error', fail);
+    req.end(payload);
+  });
+}
+// Why there was no answer, in words, and the end with 2.
+function down(e, whatOfIt) {
+  if (e && e.missing) die(e.missing[0], 1, e.missing[1]);
+  if (e && e.notTheDaemon) {
+    die(`whatever holds ${BASE} on the server is not huginn-appd (wrong certificate); the token was not sent`, 2, '(on the server: systemctl status huginn-appd)');
+  }
+  if (e && e.asked && whatOfIt) die(whatOfIt[0], 2, whatOfIt[1]);
+  die(`Huginn is not answering on the server (${BASE.replace('https://', '')} there)`, 2, '(on the server: systemctl status huginn-appd)');
+}
+const TOO_OLD = ['the huginn-appd on the server is too old for this: update the server', 3];
+// What a refusal says: the daemon's own sentence, whenever it wrote one.
+function refused(r) {
+  if (r.status === 401 || r.status === 403) die(`Huginn refused the server's own token (HTTP ${r.status})`, 1, `(check ${TOKEN_FILE} against the one Huginn started with)`);
+  return clean((r.json || {}).error) || `Huginn answered HTTP ${r.status}`;
+}
+async function get(route, ms = 20000) {
+  let r;
+  try { r = await request('GET', route, undefined, ms); } catch (e) { down(e); }
+  if (r.ok && r.json === null) die('Huginn answered something that cannot be read', 1);
+  return r;
+}
+const at = (name, rest) => `/v1/sessions/${encodeURIComponent(name)}${rest}`;
+
+// --------------------------------------------------------------- the sessions
+
+const NAME_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,49}$/;
+function nameOf(v, line) {
+  if (!v) usage(line);
+  if (!NAME_RE.test(v)) die(`'${clean(v)}' is not a session name`, 1);
+  return v;
+}
+/** The session that [v] stands for: the name as it was typed, and where there is none of that name the same in small letters, as Huginn makes them. */
+async function sessionOf(v) {
+  const small = v.toLowerCase();
+  if (small === v) return v;
+  const all = await get('/v1/sessions');
+  const names = all.ok ? (parse(all.json).sessions || []).map((s) => String(s.name)) : [];
+  return names.includes(v) || !names.includes(small) ? v : small;
+}
+const noSuch = (name) => die(`no such session: ${name}`, 1, 'huginn ls lists them');
+
+const STATES = { attention: 'needs-you', running: 'working', idle: 'waiting' };
+const stateOf = (s) => STATES[s && s.state] || 'shell';
+const KEY = { 'needs-you': 'needsYou', working: 'running', waiting: 'waiting', shell: 'shell' };
+const look = (state) => ST.STATES.find((x) => x.key === KEY[state]);
+const RANK = ['needs-you', 'working', 'waiting', 'shell'];
+const num = (v) => (Number.isFinite(v) ? v : null);
+
+function row(s) {
+  return {
+    name: String(s.name || ''),
+    state: stateOf(s),
+    title: clean(s.title) || null,
+    since: num(s.stateSince) || num(s.activityAt) || num(s.createdAt),
+    createdAt: num(s.createdAt),
+    attached: num(s.attachedClients) || 0,
+    queued: num(s.pendingSends) || 0,
+    ending: s.softEnding === true,
+    model: clean(s.liveModel) || null,
+    contextPercent: num(s.contextPercent),
+    project: s.project ? clean(s.project.name) || null : null,
+    role: s.project ? clean(s.project.role) || null : null,
+  };
+}
+// Who has waited longest for you stands first; of the others who changed last.
+function byNeed(a, b) {
+  return RANK.indexOf(a.state) - RANK.indexOf(b.state)
+    || (a.state === 'needs-you' ? (a.since || 0) - (b.since || 0) : (b.since || 0) - (a.since || 0))
+    || (a.name < b.name ? -1 : 1);
+}
+const sgr = (o, code, s) => (o.color && code ? `\x1b[${code}m${s}\x1b[0m` : s);
+
+// ⚠ TMUX'S OWN LINES, AND NOTHING ELSE: into a pipe `huginn ls` has always been that, and
+// scripts read it to the end of the line. It needs no daemon, and never did.
+function tmuxLs() {
+  const r = spawnSync('tmux', ['ls'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10000 });
+  return r.stdout || '(no sessions running)\n';
+}
+async function list(o) {
+  if (!o.json && !o.plain && !o.term) { out(tmuxLs()); return; }
+  let r;
+  try { r = await request('GET', '/v1/sessions?preview=1', undefined, 20000); } catch (e) {
+    // A script that asks for the state gets it or an error, never a list without it.
+    if (o.json || o.plain) down(e);
+    err(`huginn: huginn-appd ${e.missing ? 'is not set up' : 'is not answering'} on the server, so only the names are known\n`);
+    out(tmuxLs().split('\n').map(cleanLine).join('\n'));
+    return;
+  }
+  if (!r.ok) die(refused(r), 1);
+  if (!r.json || !Array.isArray(r.json.sessions)) die('Huginn answered something that is not a list of sessions', 1);
+  const rows = r.json.sessions.map(row).filter((x) => x.name).sort(byNeed);
+  if (o.json) { jsonOut({ sessions: rows }); return; }
+  const now = Date.now() / 1000;
+  if (o.plain) {
+    out(rows.map((x) => `${[cleanLine(x.name), x.state, span(now - x.since), x.attached ? 'attached' : '', x.title || ''].join('\t')}\n`).join(''));
+    return;
+  }
+  if (!rows.length) { out('(no sessions running)\n'); return; }
+  const wide = Math.min(28, Math.max(...rows.map((x) => x.name.length)));
+  let text = '';
+  for (const x of rows) {
+    const st = look(x.state);
+    const head = `  ${st.mark} ${cleanLine(x.name).padEnd(wide)}  ${st.word.padEnd(9)}  ${span(now - x.since).padStart(3)}  `;
+    const facts = [x.attached ? '(attached)' : '', x.ending ? '(ending)' : '', x.title || (x.project ? `${x.project}/${x.role || ''}` : '')].filter(Boolean).join(' ');
+    const line = `${head}${cut(facts, Math.max(0, o.term - width(head) - 1))}`.trimEnd();
+    text += `${sgr(o, x.state === 'waiting' || x.state === 'shell' ? '' : st.sgr, line.slice(0, head.length))}${line.slice(head.length)}\n`;
+  }
+  const need = rows.filter((x) => x.state === 'needs-you');
+  text += `\n  ${rows.length} session${rows.length === 1 ? '' : 's'}${need.length ? `, ${need.length} need${need.length === 1 ? 's' : ''} you: huginn show ${clean(need[0].name)}` : ''}\n`;
+  out(text);
+}
+
+// --------------------------------------------------------------- what a session asks
+// The same choices with the same numbers as the console (core/internal/console/
+// question.go): a number means one thing in a terminal, whichever of the two shows it.
+
+const parse = (v) => (v && typeof v === 'object' ? v : {});
+const str = (v) => (typeof v === 'string' ? v : '');
+const TOO_LONG = 48 << 10;
+const needWords = (v) => (v ? '' : 'it needs some words');
+const WORDS_MAX = 4000;       // the daemon's own limit for one answer (lib/questions.js): it cuts the rest off
+
+function cardOf(q) {
+  const c = { q, kind: str(q.kind), what: 'asks something', cannot: '', parts: [] };
+  const make = { ask: askCard, permission: permissionCard, plan: planCard, session: sessionCard }[c.kind];
+  if (make) make(c, parse(q.input)); else c.cannot = 'this version of huginn does not know this kind of question';
+  if (!c.cannot && q.bound !== true) c.cannot = 'this one can only be answered in the session itself';
+  if (!c.cannot && JSON.stringify(q.input || '').length > TOO_LONG) { c.cannot = 'it is too long to be read here'; c.parts = []; }
+  if (!c.cannot && (!q.id || !q.fingerprint)) c.cannot = 'it came without its id';
+  // The number is given last, so that what is numbered is what is shown.
+  c.parts.forEach((p) => p.choices.forEach((ch, i) => { ch.number = i + 1; }));
+  // ⚠ NOT THE DAEMON'S FINGERPRINT ALONE. The same command asked twice has the same one,
+  // and what a number stands for is decided here. So a script's fingerprint covers the
+  // request's id, its content and every number with its words: whatever of that is
+  // another one by the time of the answer, the answer is refused.
+  c.fingerprint = crypto.createHash('sha256').update(JSON.stringify([
+    q.id, q.fingerprint, c.parts.map((p) => [p.key, p.choices.map((ch) => [ch.number, ch.label, ch.more, !!ch.words])]),
+  ])).digest('hex').slice(0, 24);
+  return c;
+}
+function askCard(c, input) {
+  c.what = 'asks a question';
+  const qs = Array.isArray(input.questions) ? input.questions.map(parse) : [];
+  if (!qs.length) { c.cannot = 'the question came without its text'; return; }
+  const seen = new Set();
+  for (const q of qs) {
+    const p = { key: str(q.question), several: q.multiSelect === true, about: [], choices: [] };
+    if (seen.has(p.key)) c.cannot = 'it has the same question twice';
+    seen.add(p.key);
+    if (q.header) p.about.push({ label: str(q.header), text: '' });
+    p.about.push({ label: '', text: p.key });
+    if (q.description) p.about.push({ label: '', text: str(q.description) });
+    for (const o of (Array.isArray(q.options) ? q.options : []).map(parse)) {
+      p.choices.push({ label: str(o.label), raw: str(o.label), more: [str(o.description), str(o.preview)].filter(Boolean) });
+    }
+    const own = { label: p.choices.length ? 'Something else, in your words' : 'Answer in your words', words: 'your answer', check: needWords, more: [] };
+    if (q.kind === 'number') {
+      const lo = num(q.min) ?? -Infinity, hi = num(q.max) ?? Infinity;
+      const range = `${num(q.min) !== null ? `, from ${q.min}` : ''}${num(q.max) !== null ? `, up to ${q.max}` : ''}`;
+      Object.assign(own, { label: `A number${q.unit ? ` (${str(q.unit)})` : ''}${range}`, words: 'the number', check: (v) => (/^[+-]?(\d+\.?\d*|\.\d+)$/.test(v) && +v >= lo && +v <= hi ? '' : `it needs a number${range}`) });
+      p.several = false;
+    } else if (q.kind === 'text') { own.label = 'Answer in your words'; p.several = false; } else if (q.kind && q.kind !== 'choice') c.cannot = 'this version of huginn does not know this kind of question';
+    p.choices.push(own);
+    c.parts.push(p);
+  }
+}
+const says = (body) => (words) => (words ? { ...body, message: words } : body);
+function permissionCard(c, input) {
+  const q = c.q, server = str(q.mcpServer);
+  let tool = str(q.toolName);
+  c.what = tool === 'Bash' || tool === 'PowerShell' ? 'wants to run a command' : 'wants to use a tool';
+  const p = { key: '', about: [], choices: [] };
+  if (c.what === 'wants to use a tool') {
+    if (server && tool.startsWith(`mcp__${server}__`)) tool = tool.slice(server.length + 7);
+    p.about.push({ label: 'the tool', text: tool });
+    if (server) p.about.push({ label: 'of the MCP server', text: server });
+  }
+  if (q.agentId || q.agentType) p.about.push({ label: 'asked by its helper', text: str(q.agentType) || '(no name)' });
+  if (!q.input || typeof q.input !== 'object' || Array.isArray(q.input)) { c.cannot = 'the request came without what it is about'; return; }
+  const keys = Object.keys(input);
+  for (const k of [...keys.filter((x) => x === 'command'), ...keys.filter((x) => x !== 'command')]) {
+    p.about.push({ label: k, text: typeof input[k] === 'string' ? input[k] : JSON.stringify(input[k], null, 2) });
+  }
+  if (!keys.length) p.about.push({ label: 'it gives the tool nothing to work with', text: '' });
+  p.choices = [
+    { label: 'Yes, this once', more: [], body: says({ behavior: 'allow' }), report: 'allowed, this once' },
+    { label: 'No: it stops and waits for you', more: [], body: says({ behavior: 'deny' }), report: 'refused' },
+    { label: 'No, and say what to do instead', more: [], words: 'what to do instead', check: needWords, body: says({ behavior: 'deny' }), report: 'refused, with your words' },
+  ];
+  // ⚠ LAST, and never the first: a yes for good is chosen on purpose.
+  if (Array.isArray(q.suggestions) && q.suggestions.length) {
+    p.choices.push({
+      label: 'Yes, and do not ask again for this:', more: q.suggestions.flatMap(grants),
+      body: () => ({ behavior: 'allow', updatedPermissions: q.suggestions }), report: 'allowed, and it will not ask again',
+    });
+  }
+  c.parts.push(p);
+}
+// What one of Claude Code's own suggestions allows for good. One that is not known is
+// shown as it is.
+function grants(s) {
+  const where = {
+    session: 'in this session', localSettings: 'in this folder, on this server',
+    projectSettings: 'in this folder, for everyone who works in it', userSettings: 'in every folder',
+  }[parse(s).destination];
+  if (where && s.type === 'addRules' && s.behavior === 'allow' && Array.isArray(s.rules) && s.rules.length) {
+    return s.rules.map((r) => `${str(parse(r).toolName)}${parse(r).ruleContent ? `(${str(r.ruleContent)})` : ''}  ${where}`);
+  }
+  if (where && s.type === 'setMode' && s.mode === 'acceptEdits') return [`every edit of a file  ${where}`];
+  if (where && s.type === 'addDirectories' && Array.isArray(s.directories) && s.directories.length) return s.directories.map((d) => `work in the folder ${str(d)}  ${where}`);
+  return [JSON.stringify(s)];
+}
+function planCard(c, input) {
+  c.what = 'has a plan ready';
+  if (!str(input.plan).trim()) { c.cannot = 'the plan itself did not come with the question'; return; }
+  const p = { key: '', about: [{ label: '', text: input.plan }] };
+  if (input.planFilePath) p.about.push({ label: 'the plan is also in', text: str(input.planFilePath) });
+  p.choices = [
+    { label: 'Go ahead, and ask before each edit', more: [], body: says({ behavior: 'allow' }), report: 'the plan is approved' },
+    { label: 'Not yet: say what to change', more: [], words: 'what to change', check: needWords, body: says({ behavior: 'deny' }), report: 'the plan went back with your words' },
+    { label: 'Go ahead in auto mode: it edits without asking', more: [], body: says({ behavior: 'allow', mode: 'auto' }), report: 'the plan is approved, in auto mode' },
+  ];
+  c.parts.push(p);
+}
+function sessionCard(c, input) {
+  c.what = 'wants to start a session';
+  if (!input.directory) { c.cannot = 'the request came without what it is about'; return; }
+  const p = { key: '', about: [{ label: 'in the folder', text: str(input.directory) }] };
+  if (input.name) p.about.push({ label: 'name', text: str(input.name) });
+  p.about.push({ label: 'its first message', text: str(input.prompt) });
+  // `start` and the id say that the whole message was shown (docs/reference/api.md).
+  const start = (name) => ({ behavior: 'allow', start: true, id: c.q.id, ...(name ? { name } : {}) });
+  p.choices = [
+    { label: 'Start it', more: [], body: () => start(), report: 'started' },
+    { label: 'Start it under another name', more: [], words: 'its name', check: (v) => (/^[A-Za-z0-9_][A-Za-z0-9_-]{0,49}$/.test(v) ? '' : 'it needs a session name: letters, digits, - and _, up to 50'), body: start, report: 'started' },
+    { label: 'No', more: [], body: says({ behavior: 'deny' }), report: 'declined' },
+    { label: 'No, and say why', more: [], words: 'why not', check: needWords, body: says({ behavior: 'deny' }), report: 'declined, with your words' },
+  ];
+  c.parts.push(p);
+}
+
+// ⚠ WHAT OTHERS WROTE STANDS BEHIND A BAR, never in the column of the numbers: a
+// description could draw a list of choices of its own.
+function cardLines(c, o) {
+  const w = o.term ? Math.max(20, o.term - 1) : 0, L = [];
+  const theirs = (indent, text) => {
+    for (const l of spell(text).split('\n')) for (const r of wrap(l, w && w - indent - 2, atMost)) L.push(`${' '.repeat(indent)}| ${r}`.trimEnd());
+  };
+  L.push(sgr(o, look('needs-you').sgr, `${look('needs-you').word}: ${c.what}`));
+  c.parts.forEach((p, i) => {
+    L.push('');
+    if (c.parts.length > 1) L.push(`  question ${i + 1} of ${c.parts.length}`);
+    for (const a of p.about) {
+      if (a.label) theirs(2, `${spellLine(a.label)}${a.text ? ':' : ''}`);
+      if (a.text) theirs(a.label ? 4 : 2, a.text);
+    }
+    if (c.cannot) return;   // no numbers where none can be sent
+    L.push('');
+    for (const ch of p.choices) {
+      const label = wrap(`${spellLine(ch.label)}${ch.words ? ' (you are asked for the words)' : ''}`, w && w - 6, atMost);
+      label.forEach((l, k) => L.push(k ? `      ${l}` : `  ${String(ch.number).padStart(2)}  ${l}`));
+      for (const m of ch.more) theirs(6, m);
+    }
+    if (p.several) L.push('      (several can be chosen: 1,3)');
+  });
+  return L;
+}
+const cannotLine = (c, name) => `  ${c.cannot}: huginn attach ${name}`;
+function cardJson(c) {
+  return {
+    fingerprint: c.fingerprint, kind: c.kind, asks: c.what, since: num(c.q.since) ? Math.floor(c.q.since / 1000) : null,
+    answerable: !c.cannot, reason: c.cannot || null,
+    questions: c.parts.map((p) => ({
+      about: p.about, several: !!p.several,
+      choices: (c.cannot ? [] : p.choices).map((ch) => ({ number: ch.number, label: ch.label, detail: ch.more, takesWords: !!ch.words })),
+    })),
+  };
+}
+async function cardsOf(name) {
+  const r = await get(at(name, '/questions'));
+  if (r.status === 404) { if (/session/.test(refused(r))) noSuch(name); die(...TOO_OLD); }
+  if (!r.ok) die(refused(r), 1);
+  return (Array.isArray(r.json.questions) ? r.json.questions : []).map((q) => cardOf(parse(q)));
+}
+
+// --------------------------------------------------------------- show
+
+// Events into messages: who said it, when, and its lines. What helpers say among
+// themselves, thinking and what a tool answered stay in the app.
+function messagesOf(events) {
+  const M = [];
+  for (const e of events.map(parse)) {
+    if (e.sidechain) continue;
+    const m = { who: '', at: num(e.ts), text: '' };
+    if (e.kind === 'user') Object.assign(m, { who: 'you', text: cleanText(e.text).join('\n'), ...(e.queued ? { queued: true } : {}) });
+    else if (e.kind === 'assistant') Object.assign(m, { who: 'claude', text: cleanText(e.text).join('\n') });
+    else if (e.kind === 'tool') Object.assign(m, { who: 'tool', text: `${clean(e.name)}: ${clean(e.detail) || clean(typeof e.input === 'string' ? e.input : JSON.stringify(e.input || ''))}`.replace(/: $/, '') });
+    else if (e.kind === 'command') Object.assign(m, { who: 'command', text: clean(e.text) });
+    else if (e.kind === 'system') Object.assign(m, { who: 'note', text: clean(e.text) });
+    if (m.text) M.push(m);
+  }
+  return M;
+}
+function messageLines(M, o) {
+  const w = o.term ? Math.max(20, o.term - 1) : 0, L = [];
+  let last = '';
+  for (const m of M) {
+    const small = m.who === 'tool' || m.who === 'note' || m.who === 'command';
+    if (small) {
+      if (!last) L.push('');
+      const t = `  > ${m.text}`;
+      L.push(sgr(o, 90, cut(t, w || 200)));
+    } else {
+      L.push('', sgr(o, m.who === 'you' ? 96 : 95, `${m.who}${m.at ? `  ${clock(m.at)}` : ''}${m.queued ? '  (waits until Claude takes it)' : ''}`));
+      for (const l of m.text.split('\n')) for (const r of wrap(l, w && w - 2)) L.push(`  ${r}`.trimEnd());
+    }
+    last = small ? m.who : '';
+    if (!small) last = 'text';
+  }
+  return L;
+}
+async function show(name, o) {
+  const want = o.lines || 40;
+  const cards = await cardsOf(name);
+  const all = await get('/v1/sessions?preview=1');
+  if (!all.ok) die(refused(all), 1);
+  const s = ((all.json.sessions || []).map(row)).find((x) => x.name === name);
+  if (!s) noSuch(name);
+  let M = [], screen = null, more = false, until = null;
+  // A page at a time, back from the end, until there are lines enough.
+  for (let page = 0; page < 12; page++) {
+    const r = await get(at(name, `/transcript?limit=400${until === null ? '' : `&until=${until}`}`));
+    if (r.status === 404) noSuch(name);
+    if (r.status === 409 && page === 0) { screen = []; break; }   // no conversation: what its terminal shows
+    if (!r.ok) die(refused(r), 1);
+    M = [...messagesOf(Array.isArray(r.json.events) ? r.json.events : []), ...M];
+    until = num(r.json.windowStart);
+    more = until > 0;
+    if (!more || messageLines(M, { term: o.term }).length >= want + 1) break;
+  }
+  if (screen) {
+    const r = await get(at(name, '/screen'));
+    if (!r.ok) die(refused(r), 1);
+    const f = r.json;
+    const text = Array.isArray(f.lines) ? f.lines.join('\n') : str(f.text) || str(f.screen);
+    screen = cleanText(text);
+  }
+  if (o.json) {
+    // The last lines of the last messages, as below.
+    const keep = [];
+    let n = 0;
+    for (let i = M.length - 1; i >= 0 && n < want; i--) { keep.unshift(M[i]); n += M[i].text.split('\n').length + 1; }
+    jsonOut({ ...s, messages: keep, screen: screen ? screen.slice(-want) : null, questions: cards.map(cardJson) });
+    return;
+  }
+  const st = look(s.state);
+  const L = [`${st.mark} ${s.name}  ${sgr(o, st.sgr, st.word)}  ${span(Date.now() / 1000 - s.since)}${s.title ? `  ${cut(s.title, Math.max(20, (o.term || 100) - s.name.length - 24))}` : ''}`];
+  let body = screen ? ['', ...screen.map((l) => `  ${l}`)] : messageLines(M, o);
+  if (screen) L.push(screen.length ? '  (no conversation of Claude Code here: this is its terminal)' : '  (no conversation, and nothing in its terminal)');
+  else if (!body.length) L.push('  (nothing has been said yet)');
+  if (body.length > want) { body = body.slice(-want); more = true; if (!body[0]) body.shift(); L.push('', `  [earlier lines: huginn show ${s.name} -n ${want * 5}]`); }
+  L.push(...body);
+  cards.forEach((c, i) => {
+    L.push('', ...cardLines(c, o), '');
+    if (c.cannot) L.push(cannotLine(c, name));
+    else if (i === 0) L.push(`  huginn answer ${name} ${c.parts.map(() => '<number>').join(' ')}`);
+  });
+  if (!cards.length && s.state === 'needs-you') L.push('', `  It needs you, and what it asks can only be answered there: huginn attach ${name}`);
+  if (s.queued) L.push('', `  ${s.queued} message${s.queued === 1 ? '' : 's'} to it still wait${s.queued === 1 ? 's' : ''} to be delivered`);
+  out(`${L.join('\n')}\n`);
+}
+
+// --------------------------------------------------------------- send
+
+function readInput(max) {
+  const chunks = [];
+  let n = 0;
+  const buf = Buffer.alloc(65536);
+  for (;;) {
+    let got = 0;
+    try { got = fs.readSync(0, buf, 0, buf.length, null); } catch (e) {
+      if (e.code === 'EAGAIN') { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); continue; }
+      if (e.code === 'EOF' || e.code === 'EBADF') break;
+      throw e;
+    }
+    if (!got) break;
+    n += got;
+    if (n > max) return null;
+    chunks.push(Buffer.from(buf.subarray(0, got)));
+  }
+  return Buffer.concat(chunks);
+}
+// ⚠ ALL OF IT OR NOTHING. A Ctrl-C on the other computer, or a connection that breaks,
+// looks here like the end of the text. So the client reads it to its end first and says
+// how long it is. (PowerShell writes a line break behind it, and some a mark in front.)
+function whole(buf, bytes, what) {
+  if (buf === null || bytes === undefined) return buf;
+  if (buf.length > bytes && buf.subarray(0, 3).equals(Buffer.from([0xEF, 0xBB, 0xBF]))) buf = buf.subarray(3);
+  if (buf.length < bytes || !/^\r?\n?$/.test(buf.toString('latin1', bytes, bytes + 3))) {
+    die(`the text did not come whole (${buf.length} of ${bytes} bytes): nothing was ${what}`, 1);
+  }
+  return buf.subarray(0, bytes);
+}
+function textOf(buf) {
+  if (buf === null) return null;
+  if (buf.includes(0)) die('that is not text (it has NUL bytes in it): nothing was sent', 1);
+  let t = '';
+  try { t = new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch { die('that is not UTF-8 text: nothing was sent', 1); }
+  return t.replace(/\r\n?/g, '\n').replace(/\n+$/, '');
+}
+const HELD = {
+  attention: 'a question waits there', modal: 'a question or a dialog stands there', trust: 'Claude Code asks there whether it may work in that folder',
+  draft: 'somebody has begun to write there', starting: 'Claude Code is starting there', turn: 'Claude is working there',
+};
+async function send(name, o) {
+  const text = textOf(whole(readInput(TEXT_MAX * 4 + 4), o.bytes, 'sent'));
+  if (text === null || text.length > TEXT_MAX) die(`the text is too long: a message to a session holds ${TEXT_MAX} characters. Nothing was sent`, 1, 'put it into a file on the server and send its path');
+  if (!text.trim()) die('there is no text: nothing was sent', 1);
+  // ⚠ THE DAEMON REFUSES A SHELL THAT IT SEES. Behind an ssh, or in an editor, it sees none
+  // and types, as a person at that terminal would. A command has nobody who looks, so it
+  // sends only where Claude Code is known to run. One that is loading is not known yet.
+  for (let i = 0; ; i++) {
+    const all = await get('/v1/sessions');
+    const s = all.ok && (all.json.sessions || []).map(row).find((x) => x.name === name);
+    if (!s || s.state !== 'shell') break;   // one that is not there is told by the answer below
+    if (i === 3 || Date.now() / 1000 - (s.createdAt || 0) > 60) die(`not sent to ${name}: no Claude Code runs there`, 1, `if it has only just started, send it again in a moment, else look: huginn attach ${name}`);
+    await sleep(3000);
+  }
+  let r;
+  try { r = await request('POST', at(name, '/keys'), { text, keys: ['Enter'] }, 60000); } catch (e) {
+    down(e, ['huginn-appd did not say what became of the text: it may have arrived', `look before you send it again: huginn show ${name}`]);
+  }
+  if (r.status === 404) noSuch(name);
+  if (!r.ok) die(`not sent to ${name}: ${refused(r)}`, 1, parse(r.json).typed === true ? `it stands in its prompt: huginn attach ${name}` : undefined);
+  const a = parse(r.json);
+  if (a.delivered === true && a.duplicate) { out(`already sent to ${name} a moment ago: not sent a second time\n`); return; }
+  // ⚠ "SENT" ONLY WHERE THE DAEMON SAW THE TEXT LEAVE THE BOX. It says null where it sees no
+  // box of Claude Code's: then it has typed, into whatever runs there.
+  if (a.delivered === true && a.submitted === true) { out(`sent to ${name}\n`); return; }
+  if (a.delivered === true) die(`it was typed into ${name}, but it is not known whether Claude Code took it`, 1, `look before you send it again: huginn show ${name}`);
+  if (a.submitted === false) die(`not sent to ${name}: it was typed there, but Claude Code did not take it${a.lastError ? ` (${clean(a.lastError)})` : ''}`, 1, `it stands in its prompt: huginn attach ${name}`);
+  out(`${a.duplicate ? 'already queued' : 'queued'} for ${name}: ${HELD[a.blockedBy] || 'it cannot take it now'}, and it is delivered after that${a.blockedBy === 'attention' || a.blockedBy === 'modal' ? ` (huginn show ${name})` : ''}\n`);
+}
+
+// --------------------------------------------------------------- answer
+
+// Lines from the terminal, and only those that were typed after open().
+function keyboard() {
+  let buf = '', open = false, early = false, over = false, wake = null;
+  const poke = () => { if (wake) { const w = wake; wake = null; w(); } };
+  process.stdin.on('data', (d) => { if (open) buf += d; else early = true; poke(); });
+  process.stdin.on('end', () => { over = true; poke(); });
+  process.stdin.on('error', () => { over = true; poke(); });
+  return {
+    // ⚠ WHAT WAS TYPED AHEAD ANSWERS NOTHING: it was meant for something else, since the
+    // question had not been shown (core/internal/console/seen.go has the same rule).
+    async open() { await new Promise((r) => { setTimeout(r, 700); }); open = true; return early; },
+    async line() {
+      for (;;) {
+        const i = buf.indexOf('\n');
+        if (i >= 0) { const l = buf.slice(0, i); buf = buf.slice(i + 1); return l.replace(/\r$/, ''); }
+        if (over) return null;
+        await new Promise((r) => { wake = r; });
+      }
+    },
+  };
+}
+async function answer(name, numbers, o) {
+  const line = 'answer <name> <number>  (or, in a script: --yes --fingerprint F, from huginn show <name> --json)';
+  if (!numbers.length) usage(line);
+  if (o.yes && !o.fingerprint) die('--yes needs --fingerprint: it says which question you have read', 1, `it is in: huginn show ${name} --json`);
+  if (!o.ask && !(o.yes && o.fingerprint)) {
+    die('an answer needs a terminal, where the question is shown first', 1, `in a script: huginn answer ${name} ${numbers.join(' ')} --yes --fingerprint F, with F from huginn show ${name} --json`);
+  }
+  const cards = await cardsOf(name);
+  const again = `read it again: huginn show ${name}`;
+  const c = o.fingerprint ? cards.find((x) => x.fingerprint === o.fingerprint) : cards[0];
+  if (!c && o.fingerprint) die('not answered: that question is over, or it is another one now', 1, again);
+  if (!c) {
+    const all = await get('/v1/sessions');
+    const s = all.ok && (all.json.sessions || []).map(row).find((x) => x.name === name);
+    if (s && s.state === 'needs-you') die(`what ${name} asks can only be answered there: huginn attach ${name}`, 1);
+    die(`${name} asks nothing now`, 1);
+  }
+  const shown = o.ask && !o.yes;
+  if (shown) out(`${cardLines(c, o).join('\n')}\n\n${cards.length > 1 ? `  (it asks ${cards.length} things: this is one of them)\n` : ''}`);
+  if (c.cannot) die(`${c.cannot}: huginn attach ${name}`, 1);
+  if (numbers.length !== c.parts.length) die(c.parts.length === 1 ? 'it asks one question: one number' : `it asks ${c.parts.length} questions: one number for each, in their order`, 1);
+  // Every number is checked before anything is asked or sent.
+  const picks = numbers.map((v, i) => {
+    const p = c.parts[i], ns = v.split(',').map(Number);
+    if (ns.length > 1 && !p.several) die(`'${v}': only one of them can be chosen`, 1);
+    if (new Set(ns).size !== ns.length) die(`'${v}' has a number twice`, 1);
+    return ns.map((n) => p.choices.find((ch) => ch.number === n) || die(`there is no ${n}: the choices are 1 to ${p.choices.length}`, 1));
+  });
+  const keys = o.ask ? keyboard() : null;
+  if (keys && await keys.open() && shown) out('  (what was typed before the question stood here does not count)\n');
+  // Whoever answers has to know that there is more of it than the window shows.
+  const tall = shown ? cardLines(c, o).length : 0;
+  if (tall > 12) out(wrap(`(this question is ${tall} lines long: if you do not see where it begins, scroll up, or read it with: huginn show ${name} | more)`, o.term && o.term - 3).map((l) => `  ${l}\n`).join(''));
+  const worded = picks.flat().filter((ch) => ch.words);
+  if (worded.length > 1 && !keys) die('only one of the answers can take its words from standard input', 1);
+  const words = new Map();
+  for (const ch of worded) {
+    let t;
+    if (keys) { out(`  ${ch.words}: `); t = await keys.line(); if (t === null) die('not answered', 1); } else t = textOf(whole(readInput(65536), o.bytes, 'answered'));
+    if (t !== null) t = t.trim();
+    if (t === null || t.length > WORDS_MAX) die(`not answered: those words are too long: an answer holds ${WORDS_MAX} characters${t === null ? '' : `, and these are ${t.length}`}`, 1);
+    const wrong = ch.check(t);
+    if (wrong) die(`not answered: ${wrong}`, 1);
+    words.set(ch, t);
+  }
+  const said = picks.map((chs, i) => `${numbers[i]} (${chs.map((ch) => cut(spellLine(words.has(ch) ? words.get(ch) : ch.label).replace(/:$/, ''), 60)).join(', ')})`).join(' and ');
+  const one = picks[0][0];
+  // ⚠ A YES IS NOT ONE KEY. A "y" may have been typed for something else before any of this
+  // was on the screen: on a slow line it comes long after, and a terminal keeps it back
+  // until the next Enter. From here neither can be told from an answer. So what lets
+  // something happen takes a number that is made up now and stands below the question:
+  // who types it has had the whole of it in front of them. (core/internal/console/seen.go
+  // has the terminal itself and can go by what is on it.) A no takes a y, as ever.
+  const isNo = c.kind !== 'ask' && one.body(words.get(one)).behavior === 'deny';
+  if (!o.yes) {
+    out(wrap(`Send ${said}?${isNo ? ' [y/N]' : ''}`, o.term && o.term - 3, atMost).map((l) => `  ${l}`).join('\n'));
+    const code = String(crypto.randomInt(10, 100));
+    out(isNo ? ' ' : `\n  To ${c.kind === 'ask' ? 'send' : 'allow'} it, type ${code}: `);
+    const got = await keys.line();
+    if (got === null) out('\n');
+    if (got === null || !(isNo ? /^\s*y(es)?\s*$/i.test(got) : got.trim() === code)) die(`not answered${got && got.trim() && !isNo ? ': that was not the number' : ''}`, 1);
+  }
+  const body = c.kind === 'ask'
+    ? { answers: Object.fromEntries(c.parts.map((p, i) => { const v = picks[i].map((ch) => (words.has(ch) ? words.get(ch) : ch.raw)); return [p.key, p.several ? v : v[0]]; })) }
+    : one.body(words.get(one));
+  let r;
+  try { r = await request('POST', at(name, `/questions/${encodeURIComponent(c.q.id)}`), { ...body, fingerprint: c.q.fingerprint }, 60000); } catch (e) {
+    down(e, ['huginn-appd did not say what became of the answer: it may have arrived', again]);
+  }
+  if (!r.ok) die(`not answered: ${refused(r)}`, 1, again);
+  const got = parse(r.json);
+  out(`answered ${name}: ${said}${one.report && one.report !== 'started' ? ` - ${one.report}` : ''}${got.started ? ` - started ${clean(got.name)}` : ''}\n`);
+  if (cards.length > 1) out(`  ${cards.length - 1} more question${cards.length === 2 ? ' waits' : 's wait'} there: huginn show ${name}\n`);
+  process.exit(0);   // stdin may still be open
+}
+
+// --------------------------------------------------------------- wait
+
+const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
+const seconds = () => Number(process.hrtime.bigint() / 1000000n) / 1000;
+// ⚠ A CTRL-C ON THE OTHER COMPUTER REACHES NOBODY HERE: without a terminal, ssh has no
+// way to pass it on, and this would look on for half an hour for a person who has left.
+// What does end is the login that started this, and with it a parent changes.
+function family() {
+  const parent = (pid) => { try { return Number(fs.readFileSync(`/proc/${pid}/stat`, 'utf8').replace(/^.*\)\s+\S+\s+/s, '').split(' ')[0]); } catch { return 0; } };
+  const a = process.ppid, b = a > 1 ? parent(a) : 0;
+  return `${a} ${b}`;
+}
+const words = (s) => (s % 3600 === 0 ? `${s / 3600} hour${s === 3600 ? '' : 's'}` : s % 60 === 0 ? `${s / 60} minute${s === 60 ? '' : 's'}` : `${s} second${s === 1 ? '' : 's'}`);
+
+async function wait(names, o) {
+  const goal = o.for || 'any', limit = o.timeout || 1800;
+  const start = seconds(), began = family();
+  const W = new Map([...new Set(names)].map((n) => [n, { name: n, state: null, end: '', quiet: 0, born: null, shell: 0, said: false }]));
+  const left = () => limit - (seconds() - start);
+  let first = true, lost = 0, hash = '', asked = -Infinity;
+  const live = () => [...W.values()].filter((w) => w.end !== 'gone' && w.end !== 'done');
+  const settle = (w, end, line) => { w.end = end; out(`${w.name}: ${line}\n`); };
+  const finish = () => {
+    if (live().length) return;
+    process.exit([...W.values()].some((w) => w.end === 'gone') ? EXIT.gone : 0);
+  };
+  for (;;) {
+    if (family() !== began) process.exit(130);
+    // The sessions themselves: only this route says since when a name has been the same
+    // session, what is still queued for it, and that an account stopped it.
+    let r = null;
+    asked = seconds();
+    try { r = await request('GET', '/v1/sessions?queue=count', undefined, 20000); } catch (e) {
+      // An update restarts the daemon, and the sessions live on: that is waited out.
+      if (first || e.notTheDaemon) down(e);
+      lost = lost || seconds();
+      if (seconds() - lost > 180) down(e);
+    }
+    if (r && !r.ok && r.status !== 503) die(refused(r), 1);
+    if (r && r.ok) {
+      lost = 0;
+      const rows = new Map((parse(r.json).sessions || []).map((s) => [String(s.name), s]));
+      for (const w of live()) {
+        const s = rows.get(w.name);
+        if (!s && first) noSuch(w.name);
+        if (!s || (w.born !== null && num(s.createdAt) !== w.born)) { settle(w, 'gone', 'gone: it has ended, or has another name now'); continue; }
+        w.born = num(s.createdAt);
+        const state = stateOf(s);
+        if (state !== w.state) { w.state = state; w.quiet = 0; w.shell = 0; if (state !== 'needs-you') w.said = false; }
+        const queued = (num(s.pendingSends) || 0) + (num(parse(s.ccQueue).count) || 0);
+        if (state === 'needs-you') {
+          if (goal !== 'done') { settle(w, 'needs-you', `needs you (huginn show ${w.name})`); process.exit(goal === 'needs-you' ? 0 : EXIT.needsYou); }
+          if (!w.said) { w.said = true; err(`${w.name}: needs you, and goes on after that (huginn show ${w.name})\n`); }
+        } else if (state === 'waiting' && goal !== 'needs-you' && !queued) {
+          // ⚠ TWICE, three seconds apart: right after a message its state is still the old one.
+          if (w.quiet && seconds() - w.quiet >= 2.9) settle(w, 'done', 'done');
+          else w.quiet = w.quiet || seconds();
+        } else if (state === 'shell') {
+          // One that has just been started has no state yet.
+          w.shell = w.shell || seconds();
+          if (seconds() - w.shell >= 20) settle(w, 'gone', 'gone: no Claude Code runs there, only a shell');
+        } else w.quiet = 0;
+      }
+      first = false;
+      finish();
+    }
+    if (left() <= 0) {
+      for (const w of live()) out(`${w.name}: still ${w.state ? look(w.state).word : 'unknown'} after ${words(limit)}\n`);
+      process.exit(EXIT.timeOver);
+    }
+    // Then the daemon's long poll, which costs it nothing while nothing changes. Never
+    // more than one look in three seconds, whatever changes elsewhere.
+    const soon = live().some((w) => w.quiet || w.shell) || lost;
+    const until = seconds() + Math.min(left(), 30);
+    for (;;) {
+      await sleep(Math.max(0, Math.min(3000, left() * 1000)));
+      if (soon || family() !== began || seconds() >= until) break;
+      let d = null;
+      const hold = Math.max(0, Math.min(20000, (until - seconds()) * 1000));
+      try { d = await request('GET', `/v1/watch?wait=${Math.floor(hold)}&hash=${encodeURIComponent(hash)}`, undefined, hold + 15000); } catch { break; }
+      const j = parse(d.json);
+      if (!d.ok || !j.sessions) break;
+      hash = str(j.hash);
+      const back = { attention: 'needs-you', running: 'working', idle: 'waiting' };
+      if (live().some((w) => (j.sessions[w.name] === undefined ? '' : back[j.sessions[w.name]] || 'shell') !== w.state)) break;
+    }
+    const rest = 3 - (seconds() - asked);
+    if (rest > 0 && left() > 0) await sleep(Math.min(rest, left()) * 1000);
+  }
+}
+
+// --------------------------------------------------------------- the line
+
+const LINES = {
+  list: 'ls [--plain | --json]', show: 'show <name> [-n LINES] [--json]', send: 'send <name> "text"  (or - for standard input)',
+  answer: 'answer <name> <number> [--yes --fingerprint F]', wait: 'wait <name>... [--for done|needs-you|any] [--timeout 30m]',
+};
+function parseLine(verb, argv) {
+  const o = { words: [] }, line = LINES[verb];
+  const takes = {
+    list: ['--json', '--plain', '--term', '--color'], show: ['--json', '-n', '--term', '--color'], send: ['--bytes'],
+    answer: ['--yes', '--fingerprint', '--ask', '--bytes', '--term', '--color'], wait: ['--for', '--timeout'],
+  }[verb];
+  for (let i = 0; i < argv.length; i++) {
+    let a = argv[i], v = null;
+    const m = /^(--[a-z]+)=(.*)$/s.exec(a);
+    if (m) { a = m[1]; v = m[2]; }
+    if (/^-n\d+$/.test(a)) { v = a.slice(2); a = '-n'; }
+    if (a === '--') { o.words.push(...argv.slice(i + 1)); break; }
+    if (!a.startsWith('-') || a === '-') { o.words.push(a); continue; }
+    if (a === '--help' || a === '-h') { out(USAGE); process.exit(0); }
+    if (!takes.includes(a)) die(`'${clean(a)}' is not known here`, 1, `usage: huginn ${line}`);
+    if (['--json', '--plain', '--color', '--yes', '--ask'].includes(a)) { o[a.slice(2)] = true; continue; }
+    if (v === null) v = argv[++i];
+    if (v === undefined || v === '') die(`${a} needs a value`, 1, `usage: huginn ${line}`);
+    if (a === '-n') {
+      if (!/^\d{1,4}$/.test(v) || +v < 1) die('-n takes a number of lines, from 1 to 9999', 1);
+      o.lines = +v;
+    } else if (a === '--term') o.term = Math.max(40, Math.min(1000, parseInt(v, 10) || 80));
+    else if (a === '--timeout') {
+      const t = /^(\d{1,6})(s|m|h)?$/.exec(v), s = t ? +t[1] * { s: 1, m: 60, h: 3600 }[t[2] || 's'] : 0;
+      if (!s || s > 7 * 86400) die('--timeout takes a time such as 90s, 30m or 2h, up to 168h', 1);
+      o.timeout = s;
+    } else if (a === '--bytes') {
+      if (!/^\d{1,9}$/.test(v)) die('--bytes takes the length of the text', 1);
+      o.bytes = +v;
+    } else if (a === '--for') {
+      if (!['done', 'needs-you', 'any'].includes(v)) die('--for takes done, needs-you or any', 1);
+      o.for = v;
+    } else o[a.slice(2)] = v;
+  }
+  return o;
+}
+
+async function main() {
+  const argv = process.argv.slice(2);
+  if (argv[0] === '-h' || argv[0] === '--help') { out(USAGE); return; }
+  const verb = !argv[0] || argv[0].startsWith('-') ? 'list' : argv.shift();
+  if (!Object.hasOwn(LINES, verb)) die(`huginn-sessions does not know '${clean(verb)}'`, 1, 'huginn-sessions --help lists what it does');
+  const o = parseLine(verb, argv), line = LINES[verb];
+  const extra = (n) => { if (o.words.length > n) die(`'${clean(o.words[n])}' is one word too many`, 1, `usage: huginn ${line}`); };
+  if (verb === 'list') { extra(0); return list(o); }
+  if (verb === 'wait') {
+    if (!o.words.length) usage(line);
+    const names = o.words.map((w) => nameOf(w, line));
+    for (let i = 0; i < names.length; i++) names[i] = await sessionOf(names[i]);
+    return wait(names, o);
+  }
+  const typed = nameOf(o.words[0], line);
+  if (verb === 'show') { extra(1); return show(await sessionOf(typed), o); }
+  if (verb === 'send') { extra(1); return send(await sessionOf(typed), o); }
+  const numbers = o.words.slice(1);
+  for (const n of numbers) if (!/^\d{1,2}(,\d{1,2})*$/.test(n)) die(`'${clean(n)}' is not a number of a choice`, 1, `usage: huginn ${line}`);
+  return answer(await sessionOf(typed), numbers, o);
+}
+main().then(() => { /* the sockets are closed, so it ends */ }, (e) => die(`stopped by a mistake of its own: ${clean(e && e.message)}`, 1));

@@ -43,7 +43,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { priceTokens, bucketKey, splitKey } = require('./pricing');
+const { priceTokens, bucketKey, ofPrompt, splitKey, matchFamily } = require('./pricing');
 
 const LEDGER_VERSION = 1;
 /** Bytes read per `readSync`; an api-request line can be 150 KB, so a chunk holds a few. */
@@ -153,7 +153,7 @@ function load(file) {
   try {
     const d = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (!d || typeof d !== 'object' || d.v !== LEDGER_VERSION) return emptyLedger();
-    return { v: LEDGER_VERSION, days: d.days || {}, files: d.files || {} };
+    return { v: LEDGER_VERSION, days: d.days || {}, files: d.files || {}, ...(Number.isFinite(d.seq) ? { seq: d.seq } : {}) };
   } catch {
     return emptyLedger();
   }
@@ -272,7 +272,7 @@ function ingestRecord(ledger, rec, day, seen) {
   if (input + output + cacheCreation + cacheRead === 0) return false;
   const when = day || localDay(rec.timestamp) || localDay(new Date());
   const tsSec = rec.timestamp ? Date.parse(rec.timestamp) / 1000 : NaN;
-  const key = bucketKey(model, tsSec);
+  const key = bucketKey(ofPrompt(model, input + cacheRead + cacheCreation), tsSec);
   const dayRow = ledger.days[when] || (ledger.days[when] = { byModel: {} });
   const b = dayRow.byModel[key] || (dayRow.byModel[key] = emptyBucket());
   b.input += input;
@@ -283,6 +283,22 @@ function ingestRecord(ledger, rec, day, seen) {
   b.cacheRead += cacheRead;
   b.messages += 1;
   return true;
+}
+
+/**
+ * One counted message as lib/weekshare.js wants it: when, what it cost at API
+ * prices (null: a Claude model with no price here) and the Claude Code that wrote
+ * it. Null for one from before [from] or without a time, and for a model that is not
+ * Claude's, which uses nothing of a plan.
+ */
+function noteOf(rec, from) {
+  const ts = Date.parse(rec.timestamp);
+  const { model } = rec.message;
+  if (!(ts >= from) || !(matchFamily(model) || /claude/i.test(model))) return null;
+  const one = { days: {} };
+  ingestRecord(one, rec, 'day');
+  const { costUsd, unpricedTokens } = dayRow('day', one.days.day);
+  return { ts, usd: unpricedTokens ? null : costUsd, version: rec.version };
 }
 
 /** Is this raw line worth parsing? Cheap byte tests, the api-request skip first. */
@@ -310,9 +326,14 @@ function wantLine(line) {
  * holds every request behind it. The bytes read and what is made of them are
  * the same.
  *
+ * [noted] is who else wants each message counted (noteOf): `took(file, notes)` is
+ * told of them, from the moment `from` (ms) on, where the pass stops and with it. Of
+ * a file that is read anew because it is shorter, only what was written since it was
+ * last seen.
+ *
  * @returns {bytesRead, lines, counted}
  */
-async function scanFile(ledger, file, { now = Date.now(), yieldEvery = 4, readMs = READ_STUCK_MS } = {}) {
+async function scanFile(ledger, file, { now = Date.now(), yieldEvery = 4, readMs = READ_STUCK_MS, noted = null } = {}) {
   const out = { bytesRead: 0, lines: 0, counted: 0 };
   // Every read below is bounded; one given up counts against this file until it answers (sweep passes the file by meanwhile).
   const within = (p, ms, late) => bounded(p, ms, late, file);
@@ -327,11 +348,14 @@ async function scanFile(ledger, file, { now = Date.now(), yieldEvery = 4, readMs
   const entry = { ...(known || { offset: 0 }), seen: known && Array.isArray(known.seen) ? known.seen.slice() : [] };
   entry.seenAt = now;
   entry.mtimeMs = st.mtimeMs;
-  if (st.size < entry.offset) { entry.offset = 0; entry.seen = []; }
+  let noteFrom = noted ? noted.from : Infinity;
+  if (st.size < entry.offset) { entry.offset = 0; entry.seen = []; noteFrom = Math.max(noteFrom, known.seenAt || 0); }
   const found = { days: {} };
+  const notes = [];
   const commit = () => {
     if (known) Object.assign(known, entry); else ledger.files[file] = entry;
     addDays(ledger, found);
+    if (notes.length) noted.took(file, notes);
     return out;
   };
   if (st.size === entry.offset) return commit();
@@ -364,7 +388,10 @@ async function scanFile(ledger, file, { now = Date.now(), yieldEvery = 4, readMs
         if (!wantLine(line)) continue;
         let d;
         try { d = JSON.parse(line.toString('utf8')); } catch { continue; }
-        if (ingestRecord(found, d, null, entry.seen)) out.counted += 1;
+        if (!ingestRecord(found, d, null, entry.seen)) continue;
+        out.counted += 1;
+        const note = noteFrom < Infinity ? noteOf(d, noteFrom) : null;
+        if (note) notes.push(note);
       }
       carry = Buffer.from(chunk.subarray(at));
       if (++chunks % yieldEvery === 0) await new Promise((r) => setImmediate(r));
@@ -433,6 +460,7 @@ async function listTranscriptsAsync(root, depth = 0, out = [], readMs = READ_STU
  * changed within `backfillMs` (the daemon's first sweep after a start, so the
  * week fills in; 0 otherwise). Nothing else is opened. Entries for files that
  * are gone or unseen for a month, and days older than KEEP_DAYS, are dropped.
+ * [noted]: see scanFile.
  *
  * @returns {files: stat'ed, candidates: opened, scanned: read (had new bytes), bytesRead, counted, ms}, and
  *   what it left out (Train J, J4), each only when there is one: gaveUp (every file or folder given up: a read
@@ -441,7 +469,7 @@ async function listTranscriptsAsync(root, depth = 0, out = [], readMs = READ_STU
  *   skipped that are folders: every transcript under one is out), ended (stopped at the limit), unlisted (what
  *   a listing cut at the limit, or a root after the stop, held was not looked at: no number for it)
  */
-async function sweep(ledger, roots, { sinceMs = DEFAULT_SINCE_MS, backfillMs = 0, now = Date.now(), readMs = READ_STUCK_MS } = {}) {
+async function sweep(ledger, roots, { sinceMs = DEFAULT_SINCE_MS, backfillMs = 0, now = Date.now(), readMs = READ_STUCK_MS, noted = null } = {}) {
   const t0 = Date.now();
   const stats = { files: 0, candidates: 0, scanned: 0, bytesRead: 0, counted: 0, ms: 0 };
   const present = new Set();
@@ -476,7 +504,7 @@ async function sweep(ledger, roots, { sinceMs = DEFAULT_SINCE_MS, backfillMs = 0
         continue;
       }
       if (full || stuckOut >= STUCK_OUT_MAX) { full = true; leftOut({ file }); continue; }
-      const r = await scanFile(ledger, file, { now, readMs });
+      const r = await scanFile(ledger, file, { now, readMs, noted });
       if (r.stuck) { leftOut({ file }); continue; }
       stats.candidates += 1;
       if (r.bytesRead) stats.scanned += 1;
@@ -570,6 +598,12 @@ function summarize(ledger, today = localDay(new Date()), days = 7) {
     },
     daily: rows,
   };
+}
+
+/** The conversation a transcript belongs to: a helper's is under the folder of the one it works for. */
+function conversationOf(file) {
+  const at = file.indexOf(`${path.sep}subagents${path.sep}`);
+  return path.basename(at < 0 ? file : file.slice(0, at)).replace(/\.jsonl$/, '');
 }
 
 /** Plain per-day totals of the ledger (unpriced), for the correlation file. */
@@ -692,7 +726,7 @@ function modelsOf(ledger, date) {
 module.exports = {
   emptyLedger, load, save, writer, localDay, ingestRecord, wantLine, scanFile, listTranscripts, sweep,
   stuckReads: () => stuckOut, READ_STUCK_MS, STUCK_OUT_MAX,
-  summarize, dayRow, dayWindow, dayTotals, correlate, correlationDue, modelsOf,
+  summarize, dayRow, conversationOf, dayWindow, dayTotals, correlate, correlationDue, modelsOf,
   beginCorrelationAttempt, settleCorrelationAttempt, CORRELATION_TRIES, CORRELATION_RETRY_MS,
   LEDGER_VERSION, SEEN_RING, KEEP_DAYS, DEFAULT_SINCE_MS, MAX_DEPTH,
 };

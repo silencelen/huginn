@@ -37,7 +37,8 @@ const VOICES = ['plain', 'poetic', 'old-fashioned', 'terse', 'bubbly'];
 /** Things a buddy can like or dislike. Each is something its feed or clock can show it. */
 const LIKES = ['mornings', 'evenings', 'clear-skies', 'storms', 'green-tests', 'busy-days',
   'quiet-days', 'feasts', 'fresh-room', 'being-petted', 'new-sessions'];
-const DISLIKES = ['storms', 'red-streaks', 'long-waits', 'compactions', 'busy-days',
+// Long waits stand here twice: the second is in the place of what a buddy no longer minds, so that every other egg stays as it was.
+const DISLIKES = ['storms', 'red-streaks', 'long-waits', 'long-waits', 'busy-days',
   'quiet-days', 'mornings', 'evenings', 'being-poked'];
 
 /** Leanings, written loosely into the soul; the buddy decides what they mean for its works. */

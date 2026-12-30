@@ -41,6 +41,7 @@ const path = require('path');
 
 const PERM_DIRNAME = '.perm';
 const ID_RE = /^[0-9]{6,25}-[0-9]{1,10}$/;
+const BACK_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const REQ_MAX_AGE_MS = 65 * 60 * 1000;   // past the hook's own 3600 s deadline
 
 function permDir(stateDir, name) { return path.join(stateDir, PERM_DIRNAME, name); }
@@ -284,6 +285,129 @@ async function deliver(stateDir, name, req, decision, { waitMs = 2500, pollMs = 
   return false;
 }
 
+/**
+ * The names that have something parked here. A renamed session's old name is a link to its new one (moveRequests), for its hooks
+ * alone, until a new session has that name: both have one folder then, and each takes what is of its own conversation
+ * (ofSession).
+ */
+function names(stateDir) {
+  try {
+    return fs.readdirSync(path.join(stateDir, PERM_DIRNAME), { withFileTypes: true })
+      .filter((e) => e.isDirectory() || (e.isSymbolicLink() && fs.existsSync(path.join(stateDir, e.name)))).map((e) => e.name);
+  } catch { return []; }
+}
+/** Those of `reqs` that conversation `sessionId` asked; all of them while either is not known. */
+const ofSession = (reqs, sessionId) => reqs.filter((r) => !sessionId || !r.sessionId || r.sessionId === sessionId);
+
+/** Take a request away: it is over (lib/requestend.js). Its hook sees that the file is gone and leaves without a word. */
+function drop(stateDir, name, id) {
+  for (const f of [`${id}.json`, `${id}${BACK}`]) {
+    try { fs.unlinkSync(path.join(permDir(stateDir, name), f)); } catch { /* not that one, or gone already */ }
+  }
+}
+
+// ---- what is kept beside the requests ---------------------------------------
+//
+// Notes of the daemon's own, in the same folder so that they go where the requests go: with the session, over a restart of the
+// daemon, and to the new name. `<id>.back.json` is a request that was handed back undecided and still stands, asked by Claude Code
+// itself now; the title hook's own rules (its tool ran, its helper stopped) take it away like any other `*.json` there.
+const BACK = '.back.json';
+/** `.over`: how the last question ended. `.declined`: a helper's that was refused, and whether the session stands still since. */
+const NOTES = new Set(['over', 'declined']);
+
+/** Only into a folder that is there: a session that has ended meanwhile gets none back. */
+function put(stateDir, name, file, value) {
+  const to = path.join(permDir(stateDir, name), file);
+  const tmp = path.join(permDir(stateDir, name), `.${file.replace(/^\./, '')}.tmp`);
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(value), { mode: 0o600 });
+    fs.renameSync(tmp, to);
+    return true;
+  } catch { return false; }
+}
+
+function note(stateDir, name, what) {
+  if (!NOTES.has(what)) return null;
+  try {
+    const o = JSON.parse(fs.readFileSync(path.join(permDir(stateDir, name), `.${what}`), 'utf8'));
+    return o && o.v === 1 && Number.isFinite(o.at) ? o : null;
+  } catch { return null; }
+}
+/** `value` null takes it away. */
+function setNote(stateDir, name, what, value) {
+  if (!NOTES.has(what)) return false;
+  if (value) return put(stateDir, name, `.${what}`, { v: 1, ...value });
+  try { fs.unlinkSync(path.join(permDir(stateDir, name), `.${what}`)); return true; } catch { return false; }
+}
+
+/** `req` was handed back to Claude Code (pass) at `at`. */
+function keepHandedBack(stateDir, name, req, at) {
+  const { pid, suggestions, ...rest } = req;   // eslint-disable-line no-unused-vars
+  return put(stateDir, name, `${req.id}${BACK}`, { ...rest, at });
+}
+/** The requests that were handed back and are not known to be over, oldest first. */
+function handedBack(stateDir, name, { now = Date.now() } = {}) {
+  let files;
+  try { files = fs.readdirSync(permDir(stateDir, name)); } catch { return []; }
+  const out = [];
+  for (const f of files) {
+    if (!f.endsWith(BACK) || !ID_RE.test(f.slice(0, -BACK.length))) continue;
+    try {
+      const r = JSON.parse(fs.readFileSync(path.join(permDir(stateDir, name), f), 'utf8'));
+      if (r && r.v === 1 && r.id === f.slice(0, -BACK.length) && Number.isFinite(r.ts) && Number.isFinite(r.at)
+        && typeof r.tool === 'string' && now - r.at < BACK_MAX_AGE_MS) out.push(r);
+    } catch { /* being written */ }
+  }
+  return out.sort((a, b) => a.at - b.at);
+}
+
+/**
+ * A session got another name: its requests go with it. Their hooks were started under the old one and look there for their file
+ * and their answer for as long as they wait, so the old name stays behind as a link; without that every question of a renamed
+ * session was gone from the apps, and its hook with it.
+ */
+function moveRequests(stateDir, from, to) {
+  if (from === to) return;
+  const [a, b] = [permDir(stateDir, from), permDir(stateDir, to)];
+  try { if (!fs.lstatSync(a).isDirectory()) return; } catch { return; }
+  try {
+    clearRequests(stateDir, to);
+    fs.renameSync(a, b);
+    fs.symlinkSync(to, a);
+  } catch { /* half of it: what is not found is asked in the session's own screen */ }
+}
+
+/**
+ * The links that no hook needs any more: nothing waits there that was parked before the rename. What a new session of that name
+ * has parked meanwhile (`sessionOf`: name -> its conversation) goes into a folder of its own, in two steps with nothing between
+ * them, so that its hook does not miss its file.
+ */
+function sweepLinks(stateDir, opts = {}) {
+  let entries;
+  try { entries = fs.readdirSync(path.join(stateDir, PERM_DIRNAME), { withFileTypes: true }); } catch { return; }
+  for (const e of entries) {
+    if (!e.isSymbolicLink()) continue;
+    try {
+      const made = fs.lstatSync(permDir(stateDir, e.name)).mtimeMs;
+      const live = liveRequests(stateDir, e.name, opts);
+      if (live.some((r) => r.ts <= made)) continue;
+      const own = opts.sessionOf ? opts.sessionOf(e.name) : null;
+      const its = own ? [...live, ...handedBack(stateDir, e.name)].filter((r) => r.sessionId === own) : [];
+      const link = permDir(stateDir, e.name);
+      if (!its.length) { fs.unlinkSync(link); continue; }
+      const next = permDir(stateDir, `.${e.name}.new`);
+      fs.rmSync(next, { recursive: true, force: true });
+      fs.mkdirSync(next, { mode: 0o700 });
+      const files = its.map((r) => (r.at ? `${r.id}${BACK}` : `${r.id}.json`));
+      for (const f of files) fs.linkSync(path.join(link, f), path.join(next, f));
+      const was = fs.realpathSync(link);
+      fs.unlinkSync(link);
+      fs.renameSync(next, link);
+      for (const f of files) fs.unlinkSync(path.join(was, f));
+    } catch { /* gone */ }
+  }
+}
+
 /** Remove every request file for a name (a name changing hands). */
 function clearRequests(stateDir, name) {
   try { fs.rmSync(permDir(stateDir, name), { recursive: true, force: true }); } catch { /* gone */ }
@@ -303,4 +427,5 @@ function pass(stateDir, name, req, opts = {}) {
 module.exports = {
   PERM_DIRNAME, permDir, liveRequests, dialogRegion, dialogCommandBlock, matchesPrompt, pickRequest,
   decisionFor, deliver, pass, clearRequests,
+  names, ofSession, drop, note, setNote, keepHandedBack, handedBack, moveRequests, sweepLinks,
 };

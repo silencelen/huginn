@@ -48,8 +48,12 @@ which you would keep and why. Proposing is all you do unprompted.
 - Transcripts: never without the person. `huginn-cleanup transcripts --older-than <days>
   --compress` gzips them beside themselves (`<id>.jsonl.gz`; Huginn puts one back on its own
   before resuming it, or `huginn-cleanup restore <file.jsonl.gz>`); `--delete` removes them for
-  good. Prefer compress when they are worth keeping; live sessions are always skipped. Claude
-  Code also deletes its own transcripts after `cleanupPeriodDays` (in `~/.claude/settings.json`).
+  good. Prefer compress when they are worth keeping; live sessions are always skipped, and so is
+  every conversation that a chat, a round's run, a project or an archived session still needs.
+  When it says that a record cannot be read, nothing was touched: do what the sentence says (a
+  chat like that is in the app's list as "Damaged chat"), after asking the person, and do not work
+  around it. Claude Code also deletes its own transcripts after `cleanupPeriodDays` (in
+  `~/.claude/settings.json`), those of chats included.
 
 ## Never deleted, whatever is asked
 
@@ -57,6 +61,7 @@ The cleanup refuses, on the real path after links: anything holding credentials 
 `.ssh`, `.gnupg`, `.aws` and the like); system folders (`/etc`, `/usr`, `/boot`, `/bin`, `/sbin`,
 `/lib*`, `/proc`, `/sys`, `/dev`, `/run`, `/var/lib` except crash dumps); the daemon's own state;
 Claude Code's settings, state and project memory; a live session's transcript or working folder;
+a conversation that a chat, a round's run, a project or an archived session still needs;
 a git tree with uncommitted changes; anything outside the home, `/tmp`, `/var/tmp`, `/var/log`
 and the crash-dump folder; and anything on the person's own keep list,
 `<DATA_DIR>/cleanup/keep` (one path per line). Do not try to work around a refusal; say it.

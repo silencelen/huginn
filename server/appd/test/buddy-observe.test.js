@@ -96,7 +96,7 @@ test('a permission prompt is a pause in a turn, not its end, and waiting is not 
   assert.strictEqual(of('turn.finished').length, 0);
 });
 
-test('context, compaction and the running model come out as kinds and numbers', () => {
+test('the running model comes out as kinds, and how full its context is does not come out at all', () => {
   const a = O.sessionEvents(null, [row('alpha', 'running', { compacting: false })], T0);
   const rows = [
     row('alpha', 'running', { compacting: true, context: { percent: 91.6 }, model: 'Opus 5.5', effort: 'xhigh', fast: { on: true }, activityAt: 5 }),
@@ -104,8 +104,7 @@ test('context, compaction and the running model come out as kinds and numbers', 
   ];
   const b = O.sessionEvents(a.look, rows, T0 + MIN);
   const by = Object.fromEntries(b.events.map((e) => [e.kind, e]));
-  assert.ok(by['context.compacted']);
-  assert.strictEqual(by['context.used'].percent, 92);
+  assert.deepStrictEqual(b.events.filter((e) => /context|compact/.test(JSON.stringify(e))), []);
   assert.deepStrictEqual([by['model.running'].model, by['model.running'].effort, by['model.running'].fast], ['opus', 'xhigh', true]);
   assert.strictEqual(O.modelFamily('claude-haiku-5-5'), 'haiku');
   assert.strictEqual(O.modelFamily('Fable 5.2'), 'fable');

@@ -16,7 +16,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
 
-const { matchFamily, priceTokens, bucketKey, cardFor, RATES, ERA_RATES, CARD_RATES } = require('../lib/pricing');
+const { matchFamily, priceTokens, bucketKey, ofPrompt, cardFor, RATES, ERA_RATES, CARD_RATES } = require('../lib/pricing');
 
 /** One model's counted tokens, with everything the accumulator would have set. */
 function tokens(t = {}) {
@@ -337,4 +337,42 @@ test('a card changes the dollars and nothing a client reads: family, row, key', 
   assert.deepEqual(res.byModel, [{ model: 'claude-opus-5', usd: 25 }, { model: 'claude-opus-5-5', usd: 20 }]);
   assert.equal(res.usd, 45);
   assert.equal(res.unpricedTokens, 0);
+});
+
+test('Opus 5.6, Sonnet 5.5 and Sonnet 5.6 bill at their own cards', () => {
+  for (const [model, input, output, read] of [['claude-opus-5-6', 4, 20, 0.2], ['claude-sonnet-5-5', 2, 10, 0.1], ['claude-sonnet-5-6', 2, 10, 0.1]]) {
+    for (const id of [model, `${model}[1m]`, `${model}-20261201`, `us.anthropic.${model}`]) {
+      assert.equal(priceTokens({ [id]: tokens({ input: MILLION }) }).usd, input, id);
+      assert.equal(priceTokens({ [id]: tokens({ output: MILLION }) }).usd, output, id);
+      assert.equal(priceTokens({ [id]: tokens({ cacheRead: MILLION }) }).usd, read, id);
+      assert.equal(priceTokens({ [id]: tokens({ cacheCreation1h: MILLION }) }).usd, input * 2, id);
+    }
+    assert.equal(cardFor(`${model}-fast`), null);
+  }
+  assert.equal(priceTokens({ 'claude-sonnet-4-6': tokens({ input: MILLION }) }).usd, 3, 'its older sister keeps the family card');
+});
+
+/** One request with [prompt] tokens of input, priced as the walks price it. */
+const request = (model, prompt, t) => priceTokens({ [bucketKey(ofPrompt(model, prompt), IN_WINDOW)]: tokens(t) }).usd;
+
+test('Haiku 5.5 has two rates, by the length of the prompt, and each by the family rule', () => {
+  for (const id of ['claude-haiku-5-5', 'claude-haiku-5-5[1m]', 'claude-haiku-5-5-20261007', 'claude-haiku-5-5@20261007', 'us.anthropic.claude-haiku-5-5']) {
+    for (const [prompt, input, output] of [[1, 0.1, 0.5], [100_000, 0.1, 0.5], [100_001, 0.5, 2.5], [900_000, 0.5, 2.5]]) {
+      const costs = { input, output, cacheRead: input / 10, cacheCreation5m: input * 1.25, cacheCreation1h: input * 2, cacheCreationUnsplit: input * 1.25 };
+      for (const [what, usd] of Object.entries(costs)) assert.equal(request(id, prompt, { [what]: MILLION }), usd, `${id}, a prompt of ${prompt}: ${what}`);
+    }
+  }
+  // Tokens added up before the prompts were looked at: the lower rate.
+  assert.equal(priceTokens({ 'claude-haiku-5-5': tokens({ output: MILLION }) }).usd, 0.5);
+  const both = priceTokens({ 'claude-haiku-5-5': tokens({ output: MILLION }), [ofPrompt('claude-haiku-5-5', 200_000)]: tokens({ output: MILLION }) });
+  assert.deepEqual(both, { usd: 3, byModel: [{ model: 'claude-haiku-5-5', usd: 3 }], unpricedTokens: 0 }, 'one row, by the model\'s name');
+});
+
+test('a long prompt changes nothing for any other model, the older Haiku among them', () => {
+  for (const [id, input] of [['claude-haiku-4-5', 1], ['claude-haiku-4-5-20251001', 1], ['claude-3-5-haiku-20241022', 1], ['claude-opus-5-5', 4], ['claude-fable-5-2', 8]]) {
+    assert.equal(ofPrompt(id, 900_000), id);
+    assert.equal(request(id, 900_000, { input: MILLION }), input, id);
+  }
+  assert.equal(request('claude-sonnet-5', 900_000, { input: MILLION }), 2, 'and an era stays one');
+  for (const id of [null, undefined, '', 'some-new-model-9', '__proto__', 'constructor']) assert.equal(ofPrompt(id, 900_000), id);
 });

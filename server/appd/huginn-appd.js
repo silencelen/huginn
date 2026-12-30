@@ -43,7 +43,7 @@ const {
 const { parseAskSidecar, fuseAskPrompt, askGoesOn, degradedAskCard, parsePlanSidecar } = require('./lib/ask');
 const {
   readTranscript, liveActivity, unwrapPasted, lastWorkAt, lastWorkAtAsync, sentMessageSinceAsync, transcriptHead,
-  transcriptHeadAsync, readTranscriptTailAsync, accountStopAt, lastTurnAt,
+  transcriptHeadAsync, readTranscriptTailAsync, accountStopAt, lastTurnAt, withToolIds,
 } = require('./lib/transcript');
 const accountStop = require('./lib/accountstop');
 const { PreviewMemo, paneKey } = require('./lib/previewmemo');
@@ -52,6 +52,8 @@ const { createTranscriptPool } = require('./lib/transcript-pool');
 const tlsLib = require('./lib/tls');
 const pairLib = require('./lib/paircodes');
 const usageLedgerLib = require('./lib/usageledger');
+const weekShareLib = require('./lib/weekshare');
+const needsLib = require('./lib/needs');
 const hostGuard = require('./lib/hostguard');
 const childrenLib = require('./lib/children');
 const { normalizePlan } = require('./lib/plan');
@@ -94,15 +96,20 @@ const clientsLib = require('./lib/clients');
 const roundsLib = require('./lib/rounds');
 const scratchpadsLib = require('./lib/scratchpads');
 const archiveLib = require('./lib/archive');
+const archivingLib = require('./lib/archiving');
+const archiveCopyLib = require('./lib/archive-copy');
 const cleanupLib = require('./lib/cleanup');
+const packLib = require('./lib/pack');
 const cleanupNoticeLib = require('./lib/cleanupnotice');
 const devicesLib = require('./lib/devices');
+const downtimeLib = require('./lib/downtime.js');
+const resumestart = require('./lib/resumestart.js');
 const appsLib = require('./lib/apps');           // next to devices on purpose: it is the registry devices is NOT (lib/apps.js)
 const { taskDirFor, parsePs, scanTasks, extractBgIds } = require('./lib/tasks');
 const walksLib = require('./lib/walks');        // the request-path folder walks, off the loop (Train L, L3)
 const { agentsDirFor, listAgentsAsync, listAgentFiles } = require('./lib/agents');
 const {
-  sessionGraphAsync, sessionOverviewAsync, sessionCursorAsync, agentBytesOf, CACHE_MAX: GRAPH_CACHE_MAX,
+  sessionMapAsync, sessionOverviewAsync, sessionReadyAsync, sessionCursorAsync, agentBytesOf, keepMapsIn, forgetGoneMaps, needsFrom, CACHE_MAX: GRAPH_CACHE_MAX,
 } = require('./lib/sessiongraph');
 // Projects: the name grammars, the manifest contract and its parser, the
 // membership join across three registries, and the dashboard rollup. Pure, so
@@ -113,6 +120,8 @@ const projectsLib = require('./lib/projects');
 const { suggestionContext, buildPrompt, parseSuggestions } = require('./lib/suggest');
 const { createApiLane } = require('./lib/apilane');
 const permhook = require('./lib/permhook');
+const requestEnd = require('./lib/requestend');
+const askWords = require('./lib/askwords');
 // The request registry: every parked PermissionRequest (lib/questions.js), the
 // list behind GET/POST /v1/sessions/:name/questions and the notification buttons.
 const questionsLib = require('./lib/questions');
@@ -122,6 +131,7 @@ const compactwindow = require('./lib/compactwindow');
 const contextusage = require('./lib/contextusage');
 const ccqueue = require('./lib/ccqueue');
 const queueEdit = require('./lib/queueedit');
+const heldSendsLib = require('./lib/heldsends');
 // A side question (`/btw`): Claude Code's overlay read off the pane, and its Dismiss.
 const sideLib = require('./lib/sidequestion');
 const { FIELDS: POLISH_FIELDS, buildPolishPrompt, parsePolish } = require('./lib/polish');
@@ -746,6 +756,7 @@ function sendJson(res, code, obj) {
   // A route that changed the session registry answers once it landed (registryHold).
   if (res.registryHeld && code >= 200 && code < 300 && registryAnswerHeld(res, code, obj)) return;
   const body = JSON.stringify(obj);
+  if (res.req) return void packLib.sendText(res, code, body);   // packed for whoever unpacks it
   res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(body) });
   res.end(body);
 }
@@ -1029,9 +1040,9 @@ function resolveLocalModel(rawId) {
   if (hits.length) {
     const [, d] = hits[0];
     const slug = modelId.slice(`local-${d.llmSlug}-`.length);
-    return { error: `${devicesLib.machineDisplayName(deviceState, d)} does not serve "${slug}" — it advertises: ${(d.models || []).map((x) => x.slug).join(', ') || '(nothing)'}` };
+    return { error: `${devicesLib.machineDisplayName(deviceState, d)} does not serve "${slug}". It offers: ${(d.models || []).map((x) => x.slug).join(', ') || '(nothing)'}` };
   }
-  return { error: 'no enrolled machine serves this model — its machine may have been unenrolled' };
+  return { error: devicesLib.canServe(null).reason };
 }
 
 /** Same matrix as modelDecision: absent or empty clears, unknown non-empty refuses. */
@@ -1043,7 +1054,7 @@ function resolveLocalModel(rawId) {
 function fastDecision(v) {
   if (v === undefined) return { fast: undefined };
   if (v === null || typeof v === 'boolean') return { fast: v };
-  return { error: 'fast must be true, false or null (the host default)' };
+  return { error: 'fast must be true, false or null (the server\'s default)' };
 }
 
 /**
@@ -1571,20 +1582,99 @@ function readSessionState(name) {
       // carries and what `ofThisIncarnation` compares against tmux's
       // `#{session_created}`.
       const stamp = typing.stateStampMs({ stateSince: o.ts }) ?? mtimeMs;
-      return withPendingQuestion(name, ofThisIncarnation(name, {
+      return withPendingQuestion(name, withQuestionOver(name, ofThisIncarnation(name, {
         state: o.state || null,
         sessionId: o.sessionId || null,
-        transcript: o.transcript || null,
+        transcript: resumedFile(name, o),
         cwd: o.cwd || null,
         stateSince: stamp == null ? null : Math.floor(stamp / 1000),
         stateSinceMs: stamp == null ? null : stamp,
-      }));
+      })));
     } catch { /* fall through to the bare-word path */ }
   }
   return withPendingQuestion(name, ofThisIncarnation(name,
     { state: raw, sessionId: null, transcript: null, cwd: null,
       stateSince: mtimeMs == null ? null : Math.floor(mtimeMs / 1000),
       stateSinceMs: mtimeMs }));
+}
+
+/**
+ * Sessions whose hook names a transcript that is not there, while their
+ * conversation's file is somewhere else: name -> `{ id, said, file }` (#93).
+ *
+ * A session relaunched in another folder than it was first started in (the
+ * folder is gone, or an older daemon brought it back where it last worked) goes
+ * on writing the file it was resumed from, and its hook names one under the new
+ * folder. Looked for by the registry reconcile (checkResumedFile), only for a
+ * session this daemon relaunched; readSessionState just looks here.
+ */
+const resumedFiles = new Map();
+const RESUMED_LOOK_MS = 10 * 60_000;
+
+/** The transcript a state file's record [o] stands for: the one it names, or the one that is really there. */
+function resumedFile(name, o) {
+  const r = resumedFiles.get(name);
+  return r && r.file && r.id === o.sessionId && r.said === o.transcript ? r.file : o.transcript || null;
+}
+
+/** Look, off the loop, whether [name]'s named transcript is there; one that is not is looked for by its id. */
+function checkResumedFile(name, st) {
+  const was = resumedFiles.get(name);
+  if (was && was.busy) return;
+  const same = was && was.id === st.sessionId && (was.said === st.transcript || was.file === st.transcript);
+  const said = same ? was.said : st.transcript;
+  if (!st.sessionId || !said) { resumedFiles.delete(name); return; }
+  if (same && !was.file && Date.now() - was.at < RESUMED_LOOK_MS) return;
+  const rec = { id: st.sessionId, said, file: same ? was.file : null, at: Date.now(), busy: true };
+  resumedFiles.set(name, rec);
+  fs.promises.access(said).then(() => { resumedFiles.delete(name); }, (e) => {
+    if (e.code === 'ENOENT' && !rec.file) {
+      rec.file = findTranscriptFile(rec.id);
+      if (rec.file) log(`state: ${name}: its hook names a transcript that is not there; reading ${rec.file}`);
+    }
+  }).finally(() => { rec.busy = false; });
+}
+
+/** checkResumedFile over the [live] sessions this daemon relaunched. */
+function checkResumedFiles(live) {
+  const reg = registryCached();
+  for (const name of live) if (reg[name] && reg[name].restoredAt) checkResumedFile(name, readSessionState(name) || {});
+}
+
+/** Is there a folder at [dir]? */
+function isDirectory(dir) {
+  try { return fs.statSync(dir).isDirectory(); } catch { return false; }
+}
+
+/** The first [bytes] of a file as text, '' when it cannot be read. */
+async function fileHead(file, bytes = 256 * 1024) {
+  let fh = null;
+  try {
+    fh = await fs.promises.open(file, 'r');
+    const { buffer, bytesRead } = await fh.read(Buffer.alloc(bytes), 0, bytes, 0);
+    return buffer.toString('utf8', 0, bytesRead);
+  } catch { return ''; } finally { if (fh) await fh.close().catch(() => { }); }
+}
+
+/**
+ * The folder a relaunch of [entry] (a registry row) starts in: the one its
+ * Claude was STARTED in (lib/seedstate launchFolder), read off where its
+ * [transcript] lives; without one, the folder recorded at its launch, else the
+ * last it worked in, as before the launch folder was recorded. None of them
+ * there any more: the server's own, said in the log — tmux would start it in
+ * the home folder without a word.
+ */
+async function launchFolderFor(entry, transcript, say) {
+  const recorded = entry.launchCwd || null;
+  const at = { transcript, recorded, cwd: entry.cwd || null, isDir: isDirectory };
+  const found = seedstate.launchFolder(at)
+    || (transcript ? seedstate.launchFolder({ ...at, seen: seedstate.cwdsIn(await fileHead(transcript)) }) : null);
+  if (found) return found;
+  const left = [recorded, entry.cwd].filter(Boolean);
+  const there = left.find(isDirectory);
+  if (there) return there;
+  if (left.length) log(`${say}: ${entry.name}: the folder it was started in is gone (${left[0]}) — starting it in ${WORKDIR}`);
+  return WORKDIR;
 }
 
 /**
@@ -1700,6 +1790,7 @@ function clearSessionState(name) {
   permhook.clearRequests(STATE_DIR, name);
   modelswitch.clearSwitch(STATE_DIR, name);
   sessionBorn.delete(name);
+  resumedFiles.delete(name);
   // And what this daemon remembers about the previous holder in memory.
   forgetSessionMemory(name);
 }
@@ -2034,8 +2125,8 @@ function listArchives() {
  * libuv's pool inside the walks' bound (lib/walks), the directory read too. It was a
  * synchronous read per record on every GET /v1/archive and after every save. [present]:
  * each row's transcriptPresent as GET /v1/archive says it, in the same walk, keyed by the
- * row: its copy, else Claude Code's own transcript (findTranscriptFile's lookup, the
- * projects folder read once a walk rather than once a row).
+ * row: its copy, else Claude Code's own transcript, packed or not (findTranscriptFile's
+ * lookup, the projects folder read once a walk rather than once a row).
  */
 async function listArchivesOffLoop({ present = false } = {}) {
   const fsp = fs.promises;
@@ -2056,9 +2147,10 @@ async function listArchivesOffLoop({ present = false } = {}) {
   for (const rec of out.recs) {
     let found = await exists(archiveTranscriptPath(rec.id));
     if (!found && /^[0-9a-f-]{36}$/.test(rec.id)) {
-      found = await exists(path.join(root, WORKDIR.replace(/\//g, '-'), `${rec.id}.jsonl`));
+      const inDir = async (d) => await exists(path.join(root, d, `${rec.id}.jsonl`)) || exists(path.join(root, d, `${rec.id}.jsonl.gz`));
+      found = await inDir(WORKDIR.replace(/\//g, '-'));
       if (!found && storeDirs === null) storeDirs = await place(() => fsp.readdir(root)).catch(() => []);
-      for (const d of found ? [] : storeDirs) if ((found = await exists(path.join(root, d, `${rec.id}.jsonl`)))) break;
+      for (const d of found ? [] : storeDirs) if ((found = await inDir(d))) break;
     }
     out.present.set(rec, found);
   }
@@ -2150,54 +2242,63 @@ function refreshArchivedIds(change = null) {
   }, () => { });
 }
 
+/** The copy being made for an archived session, by id: the next one for it waits for this. */
+const archiveCopies = new Map();
+
 /**
- * Copies a transcript into the archive, tail-first when it is over the cap.
- *
- * ⚠ THE TAIL IS SNAPPED FORWARD TO A RECORD BOUNDARY. A jsonl file opened at an
- * arbitrary byte begins with half a record, and readTranscript's own boundary
- * guard would then drop a real message off the top of the window — so the copy
- * starts after the first newline in it, and the archive holds whole records only.
+ * Copies a transcript into the archive, its last records only when it is over the cap (lib/archive-copy: checked and on
+ * the disk before it takes the place of one that is there, which stays where this one fails or would hold less).
+ * [packed]: [src] is what the storage cleanup made of it. [again]: for an archive that is there; one deleted meanwhile
+ * is not made anew.
  *
  * Best effort: a transcript that cannot be copied costs the revive its memory
  * later, never the archive itself now. Said out loud in the log and on the row.
  */
-function copyTranscriptForArchive(id, src) {
-  let sfd, dfd;
+async function copyTranscriptForArchive(id, src, { packed = false, again = false } = {}) {
+  const make = async () => {
+    if (!again) fs.mkdirSync(archiveDirFor(id), { recursive: true });
+    return archiveCopyLib.keepCopy(src, archiveTranscriptPath(id), { cap: ARCHIVE_TRANSCRIPT_CAP, packed });
+  };
+  const mine = (archiveCopies.get(id) || Promise.resolve()).then(make);
+  const over = mine.then(() => { }, () => { });
+  archiveCopies.set(id, over);
+  over.then(() => { if (archiveCopies.get(id) === over) archiveCopies.delete(id); });
   try {
-    const size = fs.statSync(src).size;
-    const w = archiveLib.transcriptWindow(size, ARCHIVE_TRANSCRIPT_CAP);
-    fs.mkdirSync(archiveDirFor(id), { recursive: true });
-    const dst = archiveTranscriptPath(id);
-    const tmp = `${dst}.tmp`;
-    sfd = fs.openSync(src, 'r');
-    let start = w.start;
-    if (w.truncated && start > 0) {
-      const probe = Buffer.alloc(Math.min(1 << 20, size - start));
-      const n = fs.readSync(sfd, probe, 0, probe.length, start);
-      const nl = probe.subarray(0, n).indexOf(0x0a);
-      if (nl >= 0) start += nl + 1;
-    }
-    dfd = fs.openSync(tmp, 'w', 0o600);
-    const buf = Buffer.alloc(1 << 20);
-    let pos = start;
-    let written = 0;
-    for (;;) {
-      const n = fs.readSync(sfd, buf, 0, buf.length, pos);
-      if (n <= 0) break;
-      fs.writeSync(dfd, buf, 0, n);
-      pos += n;
-      written += n;
-    }
-    fs.closeSync(dfd); dfd = undefined;
-    fs.renameSync(tmp, dst);
-    return { bytes: written, truncated: w.truncated };
+    const made = await mine;
+    // The one from before stays: so does what its card says of it.
+    return made.kept ? { ...made, truncated: !!(loadArchive(id) || {}).transcriptTruncated } : made;
   } catch (e) {
     log(`archive: could not copy the transcript for ${id}: ${e.message}`);
-    return { bytes: 0, truncated: false };
-  } finally {
-    if (sfd !== undefined) { try { fs.closeSync(sfd); } catch { } }
-    if (dfd !== undefined) { try { fs.closeSync(dfd); } catch { } }
+    return { bytes: 0, truncated: false, failed: true };
   }
+}
+
+/** Writes on the card [rec] what its copy is now, unless the card is another one's by now, or its session is back. */
+function noteArchiveCopy(rec, copied) {
+  const now = loadArchive(rec.id);
+  if (!now || now.archivedAt !== rec.archivedAt || now.revivedAt) return;
+  if (now.transcriptBytes === copied.bytes && now.transcriptTruncated === copied.truncated) return;
+  updateArchive(rec.id, (r) => { r.transcriptBytes = copied.bytes; r.transcriptTruncated = copied.truncated; });
+}
+
+/**
+ * The conversation of the archived session [rec], to be read → a file, or `{code, error}`. The kept copy first: it
+ * cannot be swept away, and after a revive the two are the same file anyway. Without one, or where the last one could
+ * not be made, Claude Code's own; and where that was packed, the archive's copy is made from it.
+ */
+async function archivedConversation(rec) {
+  const { id } = rec;
+  const kept = archiveTranscriptPath(id);
+  const has = fs.existsSync(kept);
+  if (has && rec.transcriptBytes > 0) return { file: kept };
+  const own = findTranscriptFile(id);
+  if (own || has) return { file: own || kept };
+  const gz = findCompressedTranscript(id);
+  if (!gz) return { code: 409, error: 'this conversation is gone: no copy of it was kept when the session was archived, and Claude Code no longer has its own' };
+  const copied = await copyTranscriptForArchive(id, gz, { packed: true, again: true });
+  if (copied.failed) return { code: 500, error: `this conversation is packed (${gz}) and could not be unpacked: the file is damaged, or the server's disk is full` };
+  noteArchiveCopy(rec, copied);
+  return { file: kept };
 }
 
 /**
@@ -2211,14 +2312,14 @@ function copyTranscriptForArchive(id, src) {
  * case this handles, and absent is the only case that needs handling: the reason
  * this function exists is the 21-day sweep, which removes the file outright.
  */
-function restoreArchivedTranscript(id, cwd) {
+function restoreArchivedTranscript(id, cwd, { packedIsBroken = false } = {}) {
   const copy = archiveTranscriptPath(id);
   if (!fs.existsSync(copy)) return { restored: false, reason: 'no transcript was kept for this archive' };
   const existing = findTranscriptFile(id);
   if (existing) return { restored: false, reason: 'Claude Code still has its own copy' };
   // Compressed by the storage cleanup: the .gz is the full conversation, and a
   // copy written beside it would make restoring it impossible (never clobbers).
-  if (findCompressedTranscript(id)) return { restored: false, reason: 'a compressed copy is there; restore that instead' };
+  if (!packedIsBroken && findCompressedTranscript(id)) return { restored: false, reason: 'a compressed copy is there; restore that instead' };
   // ⚠ UNDER CLAUDE_DIR, NOT os.homedir(). See archiveLib.transcriptTarget: this
   // wrote into the owner's real ~/.claude/projects/ even with
   // HUGINN_APPD_CLAUDE_DIR set, so any archive test contaminated the live
@@ -2459,7 +2560,23 @@ async function cleanupLiveFacts() {
     if (st && typeof st.sessionId === 'string' && st.sessionId) ids.add(st.sessionId);
     if (st && typeof st.transcript === 'string' && st.transcript.startsWith('/')) trs.add(st.transcript);
   }
-  return { sessionIds: [...ids], cwds: [...cwds], transcripts: [...trs] };
+  return { daemon: true, sessionIds: [...ids], cwds: [...cwds], transcripts: [...trs] };
+}
+
+/** What the cleanup that runs now was told about the live sessions, or null when none runs. */
+let handedOver = null;
+
+/** Conversation [id] is about to be opened again: the cleanup that runs, which looks right before each step, hears of it first. */
+function cleanupHandsOff(id) {
+  if (!handedOver || !id || handedOver.sessionIds.includes(id)) return;
+  handedOver = { ...handedOver, sessionIds: [...handedOver.sessionIds, id] };
+  try { writeCleanupJson('live.json', handedOver); } catch (e) { log(`cleanup: could not add ${id} to the live list: ${e.message}`); }
+}
+
+function noLiveList(e) {
+  const full = e && (e.code === 'ENOSPC' || e.code === 'EDQUOT');
+  return `Nothing was deleted: the server could not write down which sessions are running (${(e && e.code) || (e && e.message)}). `
+    + (full ? 'Its disk is full. Delete an archived session first, which works without that, then try again' : `Look on the server whether this folder can be written to: ${CLEANUP_DIR}`);
 }
 
 /**
@@ -2475,8 +2592,15 @@ async function cleanupLiveFacts() {
  */
 function cleanupCli(args, { live = null, timeoutMs = 10 * 60_000 } = {}) {
   let liveFile = '';
+  const job = crypto.randomBytes(8).toString('hex');
   if (live) {
-    try { writeCleanupJson('live.json', live); liveFile = path.join(CLEANUP_DIR, 'live.json'); } catch (e) { log(`cleanup: could not write the live list: ${e.message}`); }
+    handedOver = { sessionIds: [], ...live, job };
+    try { writeCleanupJson('live.json', handedOver); liveFile = path.join(CLEANUP_DIR, 'live.json'); } catch (e) {
+      log(`cleanup: could not write the live list: ${e.message}`);
+      handedOver = null;
+      // A scan may show sizes without it; nothing is deleted or packed.
+      if (args[0] !== 'scan') return Promise.resolve({ code: -1, out: '', json: null, err: e.message, refused: noLiveList(e) });
+    }
   }
   const ms = CLEANUP_TIMEOUT_CAP_MS ? Math.min(timeoutMs, CLEANUP_TIMEOUT_CAP_MS) : timeoutMs;
   return new Promise((resolve) => {
@@ -2490,6 +2614,7 @@ function cleanupCli(args, { live = null, timeoutMs = 10 * 60_000 } = {}) {
         HUGINN_APPD_STATE_DIR: STATE_DIR,
         HUGINN_APPD_CLAUDE_DIR: CLAUDE_DIR,
         HUGINN_CLEANUP_LIVE_FILE: liveFile,
+        HUGINN_CLEANUP_LIVE_JOB: liveFile ? job : '',
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -2501,9 +2626,10 @@ function cleanupCli(args, { live = null, timeoutMs = 10 * 60_000 } = {}) {
       timedOut = true;
       kids.stop(child, `timed out after ${Math.round(ms / 1000)} s`).catch(() => { });
     }, ms);
-    child.on('error', (e) => { clearTimeout(timer); resolve({ code: -1, out: '', json: null, err: e.message }); });
+    child.on('error', (e) => { clearTimeout(timer); handedOver = null; resolve({ code: -1, out: '', json: null, err: e.message }); });
     child.on('close', (code) => {
       clearTimeout(timer);
+      handedOver = null;
       let json = null;
       try { json = JSON.parse(out); } catch { }
       const why = String(err).trim().split('\n')[0] || (timedOut ? `it ran past its ${Math.round(ms / 1000)} s limit` : '');
@@ -2519,7 +2645,7 @@ function startCleanupScan() {
   cleanupJob = { kind: 'scan', startedAt };
   (async () => {
     try {
-      const live = await cleanupLiveFacts();
+      const live = await cleanupLiveFacts() || { daemon: true };
       const r = await cleanupCli(['scan', '--budget', String(CLEANUP_SCAN_BUDGET_S)],
         { live, timeoutMs: (CLEANUP_SCAN_BUDGET_S + 300) * 1000 });
       if (r.code !== 0 || !r.json) {
@@ -2560,6 +2686,7 @@ async function cleanupDelete(ids, live) {
   const got = new Map();
   if (otherIds.length) {
     const r = await cleanupCli(['delete', ...otherIds], { live, timeoutMs: 40 * 60_000 });
+    if (r.refused && !archiveIds.length) return { refused: r.refused };
     const results = r.json && Array.isArray(r.json.results) ? r.json.results : null;
     for (const id of otherIds) {
       const hit = results && results.find((x) => x.id === id);
@@ -2567,7 +2694,7 @@ async function cleanupDelete(ids, live) {
       // these may be gone already, so nothing is claimed either way.
       got.set(id, hit || (kids.closing
         ? { id, ok: false, unknown: true, freedBytes: 0, error: 'the daemon stopped during the delete; the next scan shows whether it went' }
-        : { id, ok: false, freedBytes: 0, error: `the cleanup could not run: ${r.err || `exit ${r.code}`}` }));
+        : { id, ok: false, freedBytes: 0, error: r.refused || `the cleanup could not run: ${r.err || `exit ${r.code}`}` }));
     }
   }
   if (archiveIds.length) {
@@ -2640,21 +2767,36 @@ function findCompressedTranscript(sessionId) {
  * The transcript of [sessionId], gunzipped back first when the storage cleanup
  * compressed it — every path that hands a conversation to `claude --resume`
  * calls this, because a resume with only the .gz on disk silently opens a BLANK
- * conversation. → {path, restored} or null.
+ * conversation. Unpacked in a thread of its own, once however many ask: 400 MB
+ * held every other request up for seconds. → {path, restored}, `{why, full}` when it is
+ * packed and cannot be unpacked, or null when there is none.
  */
-async function ensureTranscriptFile(sessionId) {
+async function unpackedTranscript(sessionId) {
+  cleanupHandsOff(sessionId);
   const have = findTranscriptFile(sessionId);
   if (have) return { path: have, restored: false };
   const gz = findCompressedTranscript(sessionId);
   if (!gz) return null;
-  const r = await cleanupLib.restore(gz, cleanupCtx());
-  if (!r.ok) { log(`cleanup: could not restore the compressed transcript of ${sessionId}: ${r.error}`); return null; }
+  const r = await cleanupLib.restoreAside(gz, cleanupCtx());
+  if (!r.ok) {
+    const there = findTranscriptFile(sessionId);   // somebody else brought it back meanwhile
+    if (there) return { path: there, restored: false };
+    if (!r.known) log(`cleanup: could not restore the compressed transcript of ${sessionId}: ${r.error}`);
+    return { why: r.damaged ? `this conversation is packed, and the packed file is damaged (${gz})` : `this conversation is packed and could not be unpacked: ${r.error}`, full: !!r.full };
+  }
   log(`cleanup: restored the compressed transcript of ${sessionId} before resuming it`);
   return { path: r.path, restored: true };
 }
 
+/** [unpackedTranscript] for who only wants the file: → {path, restored} or null. */
+async function ensureTranscriptFile(sessionId) {
+  const t = await unpackedTranscript(sessionId);
+  return t && t.path ? t : null;
+}
+
 /** ensureTranscriptFile for a caller that cannot await (a chat run's start). */
 function ensureTranscriptFileSync(sessionId) {
+  cleanupHandsOff(sessionId);
   const have = findTranscriptFile(sessionId);
   if (have) return have;
   const gz = findCompressedTranscript(sessionId);
@@ -2831,14 +2973,14 @@ async function createSession({ name: rawName, cwd: rawCwd } = {}) {
   const { err, stderr, stdout } = await run('tmux',
     ['new-session', '-d', '-P', '-F', '#S', '-s', name, '-c', tmuxDir(cwd),
       `claude${sessionNames.nameFlag(launchNameFor(name, launchHit(name)))}; exec "$SHELL" -l`]);
-  if (err) return { ok: false, status: 500, error: `tmux: ${stderr.trim() || err.message}` };
+  if (err) return { ok: false, status: 500, error: `the session could not be started: ${stderr.trim() || err.message}` };
   const created = await tmuxNameReadback(name, stdout);
-  if (!created) return { ok: false, status: 500, error: 'tmux made the session but will not say what it called it' };
+  if (!created) return { ok: false, status: 500, error: 'the session was started, but its name could not be read. Look in the list' };
   // On the restore list from birth. The claudeSessionId is not known yet — the
   // title hook writes it once Claude boots — so the reconcile timer fills it in;
   // until then a reboot would bring this session back as a fresh `claude`, which
   // is still the create route's own default and better than losing the name.
-  registryAdd(created, { cwd, ...launchGenFields() });
+  registryAdd(created, { cwd, launchCwd: cwd, ...launchGenFields() });
   // ⚠ AND MARKED AS STILL COMING UP. This 201 is the client's cue to show a
   // composer, and a message typed into it arrives while the pane is still
   // empty — `claude` needs about two more seconds to paint anything that
@@ -3053,6 +3195,7 @@ function registryAddressWish(name, wish) {
 }
 
 function registryRemove(name) {
+  sessreg.noteRemoved(name);
   const s = loadRegistry();
   if (s[name]) { delete s[name]; saveRegistry(s); }
 }
@@ -3299,7 +3442,7 @@ async function tmuxListSessions({ fresh = false } = {}) {
 // The preview list's pane text per row, until the row changes (lib/previewmemo; Train F, F-b).
 const previewMemo = new PreviewMemo();
 
-async function listSessions({ preview = false, shared = false, queue = 'items', noted = null } = {}) {
+async function listSessions({ preview = false, shared = false, queue = 'items', noted = null, asks = false } = {}) {
   // noted (GET /v1/sessions's): its `description` is set when this list saved one.
   // Fresh unless the caller can live with an answer up to TMUX_LIST_TTL_MS old:
   // the list routes are a live view; the watch digests and the ticks share.
@@ -3470,6 +3613,7 @@ async function listSessions({ preview = false, shared = false, queue = 'items', 
   for (const name of [...sessionBorn.keys()]) if (!seen.has(name)) sessionBorn.delete(name);
   for (const name of [...panePids.keys()]) if (!seen.has(name)) { panePids.delete(name); derivedStates.delete(name); }
   previewMemo.prune(seen);
+  if (asks) for (const name of [...rowAsks.keys()]) if (!seen.has(name)) rowAsks.delete(name);
 
   // ⚠ THE TRANSCRIPTS ARE READ OFF THE EVENT LOOP (Train F, F-b). Every row's last work and
   // Claude Code's queue come from its transcript, and a moved transcript is one Claude is
@@ -3559,12 +3703,18 @@ async function listSessions({ preview = false, shared = false, queue = 'items', 
     const wait = asked == null ? waits.get(r.name) : null;
     if (wait && wait.stop) { r.needs = 'account'; listedStops.set(r.name, { ...wait.stop, word: r.state }); }
     if (wait) { r.state = 'attention'; r.stateSince = Math.floor(wait.since / 1000); }
+    // A session that a refused question of a helper stopped (standsStill), and one in which a helper's question is asked now
+    // because nobody answered it from the apps: what the notice says of them is not what is on their screen.
+    const stop = asked == null && !wait && r.state !== 'idle' ? helperStops.get(r.name) : null;
+    if (stop) { r.state = 'attention'; r.stateSince = Math.floor(stop.at / 1000); r.helperStopped = true; }
+    if (r.state === 'attention' && permhook.ofSession(permhook.handedBack(STATE_DIR, r.name), r.claudeSessionId).length) r.helperAsks = true;
     // A background agent waiting on an approval: a mark of its own, never the
     // session's attention (see agentReqTick). Absent when there is none.
     const waiting = agentRequestsOf(r.name).length;
     if (waiting) r.agentRequests = waiting;
   }
 
+  const panes = new Map();
   if (preview) {
     // Background work rides along so the LIST can say a session is not stalled:
     // that complaint came from exactly this surface. One ps snapshot serves all
@@ -3577,7 +3727,6 @@ async function listSessions({ preview = false, shared = false, queue = 'items', 
     // what moves whenever it can have changed (lib/previewmemo: the pane, its last activity, the
     // window's size, the state word, the pane's own size, cursor and death); every poll used to
     // capture every pane.
-    const panes = new Map();
     const paneKeys = new Map();
     for (const r of rows) {
       paneKeys.set(r.name, paneKey(r, r.state, paneLooks.get(r.name)));
@@ -3663,6 +3812,16 @@ async function listSessions({ preview = false, shared = false, queue = 'items', 
     }));
   } else {
     for (const r of rows) if (r.context) r.contextPercent = r.context.percent;
+  }
+
+  // What each of those that wait asks: for the one who asked for the list (GET /v1/sessions) and nobody else. It is somebody's
+  // private text, and the watch digests, the ticks and the buddy have no use for it.
+  if (asks) {
+    for (const r of rows) {
+      let a = null;
+      try { a = asksOf(r, panes.get(r.name) || null); } catch (e) { log(`sessions: ${r.name}: could not say what it asks: ${e.message}`); }
+      if (a) r.asks = a;
+    }
   }
 
   rows.sort((a, b) => b.activityAt - a.activityAt);
@@ -4423,15 +4582,16 @@ async function sessionExists(name, seen = null, { fresh = true } = {}) {
   // transcript route needs it for every poll, and asking for it separately was
   // a second tmux process per request.
   const { err, stdout, stderr } = await run('tmux',
-    ['display-message', '-p', '-t', `=${name}:`, '#{session_name}\t#{session_created}\t#{pane_pid}']);
+    ['display-message', '-p', '-t', `=${name}:`, '#{session_name}\t#{session_created}\t#{pane_pid}\t#{pid}#{session_id}']);
   // A failure tmux did not explain is a failure to observe, not an absence; and
   // "no server" is an absence only on an empty host (tmuxProvesAbsent).
   if (err && !(await tmuxProvesAbsent(stderr, 'session check'))) return null;
-  const [found, created, panePid] = (err ? '' : (stdout || '')).trim().split('\t');
+  const [found, created, panePid, id] = (err ? '' : (stdout || '')).trim().split('\t');
   if (found !== name) { sessionBorn.delete(name); panePids.delete(name); derivedStates.delete(name); return false; }
   rememberBorn(name, created);
   rememberPane(name, panePid);
-  if (seen) seen.panePid = Number(panePid) || null;
+  // tmux's own number of the session, behind that of its server (`812$7`): two born in one second have two, and a rename keeps it.
+  if (seen) { seen.panePid = Number(panePid) || null; seen.tmuxId = id || null; seen.born = Number(created) || null; }
   return true;
 }
 
@@ -4445,6 +4605,27 @@ async function requireSession(res, name, seen = null, { shared = false } = {}) {
   if (found === false) { sendErr(res, 404, 'no such session'); return false; }
   sendErr(res, 503, 'tmux is not answering right now');
   return false;
+}
+
+/**
+ * A NAME IS NOT A SESSION. Somebody is asked "Kill session orchard?", it ends by itself meanwhile, and another one that is called the same
+ * begins: the yes was for the first. So whoever does something to a session may say which one is meant, by the `createdAt` its row had
+ * (`?createdAt=<seconds>`), and where the one that has the name now began at another time nothing is done and the answer is a 409.
+ *
+ * Asked before the route itself. Without it, or from a client that does not know it, everything is as it was.
+ * @returns {} for "go on", with tmux's own number of that session where one was meant; null once it has answered
+ */
+async function meantSession(req, res, u, name) {
+  if (!name || req.method === 'GET' || !u.searchParams.has('createdAt')) return {};
+  const born = Number(u.searchParams.get('createdAt'));
+  if (!Number.isSafeInteger(born) || born <= 0) { sendErr(res, 400, 'createdAt is when the session began, in seconds, as its row has it'); return null; }
+  const seen = {};
+  if (!(await requireSession(res, name, seen))) return null;
+  if (seen.born !== born) {
+    sendJson(res, 409, { reason: 'replaced', error: `'${name}' has ended, and another session is called that now. Nothing was done to that one.` });
+    return null;
+  }
+  return { id: String(seen.tmuxId || '').replace(/^\d+/, '') || null };
 }
 
 /**
@@ -4503,7 +4684,7 @@ async function dialogRefusal(name) {
  */
 async function queueSlashCommand(name, text, origin) {
   const st = readSessionState(name);
-  if (!st) return { reason: 'shell', error: 'no Claude state recorded for this session — it may be a plain shell' };
+  if (!st) return { reason: 'shell', error: 'Claude Code does not seem to run in this session' };
   if (st.state === 'attention') return { reason: 'dialog', error: `answer the waiting question first, then ${text}` };
   const lines = await capturePaneLines(name);
   if (lines) {
@@ -4512,14 +4693,14 @@ async function queueSlashCommand(name, text, origin) {
       return { reason: 'dialog', error: await dialogRefusal(name) || 'a question is on screen in this session — answer it first' };
     }
     if (typing.composerShellMode(lines)) {
-      return { reason: 'shell', error: 'the prompt is in shell mode (!), where Enter runs it as a command' };
+      return { reason: 'shell', error: 'the message box on the Screen tab is in shell mode (!), where Enter would run it as a command. Clear it first' };
     }
     if (!typing.composerDrawn(lines) && typing.shellPrompt(lines)) {
-      return { reason: 'shell', error: 'claude is no longer running in the pane (a shell prompt is on its last row)' };
+      return { reason: 'shell', error: 'Claude Code has ended in this session. The Screen tab shows a plain shell' };
     }
   }
   if (pendingEntries(name).some((e) => e.origin === origin && e.text === text)) {
-    return { reason: 'busy', error: `${text} is already waiting for this session's next turn boundary` };
+    return { reason: 'busy', error: `${text} is waiting already, until Claude has finished` };
   }
   const out = await enqueueSend(name, text, { origin, submit: true, bareCaret: true });
   if (out.result && !out.result.ok) return { reason: 'busy', error: out.result.message || `${text} was not queued` };
@@ -4720,7 +4901,7 @@ const QUEUE_EDIT_WAIT_MS = (() => {
  */
 async function editCcQueueFor(name, targetId, action, newText) {
   const st0 = readSessionState(name);
-  if (!st0 || !st0.transcript) return { ok: false, result: 'unknown', error: 'no Claude Code transcript for this session' };
+  if (!st0 || !st0.transcript) return { ok: false, result: 'unknown', error: 'this session has no conversation yet' };
   const born = sessionBorn.get(name) || null;
   const file = st0.transcript;
   const io = {
@@ -4791,7 +4972,7 @@ async function editCcQueueFor(name, targetId, action, newText) {
       if (!q.entries.length) q.blockedBy = null;
       draftHeld.delete(name);
       e.settle({ delivered: false, dropped: 'timeout' });
-      return { ok: false, result: 'busy', blockedBy, error: 'the session would not take the edit yet' };
+      return { ok: false, result: 'busy', blockedBy, error: 'the session cannot take the change yet. Try again when Claude has finished' };
     }
     v = await done;
   }
@@ -5058,6 +5239,7 @@ const SOFT_END_PHRASE = process.env.HUGINN_APPD_SOFT_END_PHRASE ||
 const SOFT_END_AUTO = process.env.HUGINN_APPD_SOFT_END_AUTO !== '0';
 
 const softEnds = new Map(); // session name -> pending record (lib/softend)
+softEnds.clock = heldSendsLib.upMs;   // its times: the time of day may be set back or forward meanwhile
 
 /**
  * Arm the auto-end — but ONLY from the send's real outcome (#9).
@@ -5077,7 +5259,7 @@ const softEnds = new Map(); // session name -> pending record (lib/softend)
 function armSoftEndFromSettle(name, v, what = 'soft-end') {
   const r = (v && v.result) || {};
   if (v && v.delivered && r.ok && r.submitted !== false) {
-    softEnds.set(name, createPending(Date.now()));
+    softEnds.set(name, createPending(softEnds.clock(), Date.now()));
     return true;
   }
   log(`${what}: ${name}: the wrap-up phrase did not land `
@@ -5229,7 +5411,7 @@ async function confirmSubmitted(name, text, boundMs = typing.SUBMIT_CONFIRM_MS) 
  * In memory, pruned on write, and it never holds more than the sessions pasted
  * into within the last hold window.
  */
-const lastPasted = new Map();   // session name -> { text, at, submitted }
+const lastPasted = new Map();   // session name -> { text, at, up, submitted }; `up`: the same as `at`, by the clock that nobody sets
 
 function rememberPaste(name, text) {
   const now = Date.now();
@@ -5237,7 +5419,7 @@ function rememberPaste(name, text) {
     if (now - v.at > typing.DRAFT_HOLD_MAX_MS) lastPasted.delete(k);
   }
   // `submitted` is unknown (undefined) until the delivery says how it ended.
-  lastPasted.set(name, { text: String(text || ''), at: now, submitted: undefined });
+  lastPasted.set(name, { text: String(text || ''), at: now, up: heldSendsLib.upMs(), submitted: undefined });
 }
 
 /**
@@ -5520,7 +5702,7 @@ function refusedByShell(name) {
   return { ok: false, code: 409, message: typing.submitRefusal({ shell: true }), reason: 'shell' };
 }
 
-async function sendTextToPane(name, text, { submit = true, boxHolds = null, typed = false, shell = false, requireBare = false } = {}) {
+async function sendTextToPane(name, text, { submit = true, boxHolds = null, typed = false, shell = false, requireBare = false, strict = false } = {}) {
   const target = `=${name}:`;
   let pane = null;
   for (const last of submit ? [false, true] : []) {
@@ -5542,7 +5724,11 @@ async function sendTextToPane(name, text, { submit = true, boxHolds = null, type
     await sleep(PASTE_BEAT_MS);
   }
   const toShell = () => !!pane && onlyShell(pane.pid);
-  const refuse = () => (toShell() ? SHELL_READS : null);
+  // `strict` (a message that waited over a restart, or one behind such a one of which nobody knows whether it went): what else
+  // comes into the box with it, a paste that was on its way there, would be sent with it as one. A command has its own rules.
+  strict = strict && submit && !shell;
+  const refuse = (lines) => (toShell() ? SHELL_READS
+    : strict && lines && typing.boxHasMore(typing.composerText(lines), text) ? { blockedBy: 'draft', why: 'the box holds more than this message' } : null);
   /**
    * A SHELL-MODE COMMAND, ON PURPOSE (`shell`, the route's `shell: true`).
    *
@@ -5671,7 +5857,7 @@ async function sendTextToPane(name, text, { submit = true, boxHolds = null, type
   let shellLeft = false;
   const gate = submit ? async () => {
     shellLeft = toShell();
-    if (shellLeft || !requireBare) return !shellLeft;
+    if (shellLeft || !(requireBare || strict)) return !shellLeft;
     const look = await capturePaneLines(name, { escapes: true });
     const holds = look && !typing.paneBlocks(typing.paneReadyForInput(look).why)
       ? typing.composerText(look, { dropGhost: true }) : null;
@@ -5681,6 +5867,7 @@ async function sendTextToPane(name, text, { submit = true, boxHolds = null, type
   // and writing it down as ours is what welded a draft to the next message (H1).
   const first = await pasteOnce(name, text, gate ? { remember: submit, gate } : { remember: submit });
   if (shellLeft) return refusedByShell(name);
+  if (strict && !first.ok && (first.refused || first.fallback)) return { ok: false, code: 409, refused: true, message: 'the message box is not empty, so the message was not typed' };
   if (requireBare && !first.ok) {
     log(`typing: ${name}: a retyped queued message was not typed: ${first.refused ? 'the prompt is not bare, or a dialog is open' : 'the paste buffer could not be loaded'}`);
     return first.refused
@@ -5820,6 +6007,103 @@ const STARTUP_GRACE_MS = (() => {
 })();
 
 /**
+ * The sessions this daemon relaunched with `--resume` and whose first prompt box it has not seen (lib/resumestart.js, #90).
+ *
+ * ⚠ THE ONE CASE IN WHICH THE GRACE ABOVE IS NOT THE END OF IT. A conversation of hundreds of megabytes takes minutes to be
+ * read on a busy disk, and nothing is drawn meanwhile. While Claude Code is what reads that pane, what has an Enter waits in
+ * the queue for the box (startupGate), as within the grace, and its sender's request is answered at once with that; after
+ * the time its size gives it, the sender is told that it was not typed. A restart somebody asks for does not wait: it is
+ * the way out for a session that never gets there. Any other pane, and this one from its first box on, or once it is
+ * certain that its box is one no reading knows, goes by the rules it always had. TEST-ONLY knobs.
+ */
+const resumeStarts = resumestart.starts({ cap: Number(process.env.HUGINN_APPD_RESUME_CAP_MS) || null });
+const RESUME_LOOK_MS = Math.max(100, Math.min(60_000, Number(process.env.HUGINN_APPD_RESUME_LOOK_MS) || 3_000));
+let resumeLookTimer = null;
+
+/** [name] has just been relaunched with `--resume` on [transcript]: its prompt box is looked for from now on. */
+function markResuming(name, transcript, ago = 0) {
+  let bytes = 0;
+  try { bytes = fs.statSync(transcript).size; } catch { /* the least time then */ }
+  resumeStarts.add(name, bytes, ago);
+  armResumeLook();
+}
+
+/**
+ * At the daemon's start: those that the one before it relaunched a short while ago (`restoredAt`). Whether it had seen their
+ * box is not known, and the first look tells; one whose time is over goes by the old rules, as after a refusal.
+ */
+function markResumingAgain() {
+  for (const [name, row] of Object.entries(registryCached())) {
+    const ago = Date.now() - Number(row && row.restoredAt) * 1000;
+    if (!(Number(row && row.restoredAt) > 0) || !row.claudeSessionId || ago >= resumestart.MAX_MS || resumeStarts.get(name)) continue;
+    const transcript = findTranscriptFile(row.claudeSessionId);
+    if (!transcript) continue;   // it was started with nothing to read
+    markResuming(name, transcript, Math.max(0, ago));
+    if (resumeStarts.state(name) === 'over') resumeStarts.drop(name);
+  }
+}
+
+function armResumeLook() {
+  if (resumeLookTimer || !resumeStarts.size) return;
+  resumeLookTimer = setTimeout(() => {
+    resumeLook().catch((e) => log(`typing: the look for first prompt boxes failed: ${e.message}`))
+      .finally(() => { resumeLookTimer = null; armResumeLook(); });
+  }, RESUME_LOOK_MS);
+  resumeLookTimer.unref();
+}
+
+/**
+ * One look at each of them. Not left to the next message: a box that came and is covered by a dialog when that message
+ * comes would read as one that never came.
+ */
+async function resumeLook() {
+  for (const name of resumeStarts.names()) {
+    const rec = resumeStarts.get(name);
+    // Told, and nobody left who waited then: it goes by the old rules from here on.
+    if (rec && rec.told && !pendingEntries(name).some((e) => e.at <= rec.told)) { resumeStarts.drop(name); continue; }
+    const lines = await capturePaneLines(name);
+    if (!rec || resumeStarts.get(name) !== rec) continue;
+    if (lines) await resumeHold(name, lines);
+    else if (await sessionExists(name) === false && resumeStarts.get(name) === rec) resumeStarts.drop(name);
+  }
+}
+
+/**
+ * What a message for [name] waits for: 'loading' (its first prompt box, not drawn yet), 'over' (the same, for longer than
+ * its conversation can take), or null: it is no such session, or not any more. Null within the startup grace too, where
+ * that holds a message by itself: a daemon that was started since has none.
+ */
+async function resumeHold(name, lines) {
+  const rec = resumeStarts.get(name);
+  if (!rec) return null;
+  const secs = Math.round(resumeStarts.ageMs(name) / 1000);
+  if (resumeStarts.look(name, resumestart.shows(lines))) {
+    resumeStarts.drop(name);
+    if (rec.shows !== 'box') log(`typing: ${name}: no prompt box that is known ${secs}s after the relaunch, but its pane is drawn; messages are no longer held for that`);
+    else if (rec.said) log(`typing: ${name}: its prompt box is there, ${secs}s after the relaunch`);
+    return null;
+  }
+  // No grace, no hold: whoever turned that off wants each pane as it is.
+  if (!STARTUP_GRACE_MS || (launchAgeMs(name) !== null && resumeStarts.ageMs(name) < STARTUP_GRACE_MS)) return null;
+  // Asked twice: for a moment there may be nobody in front. Tmux saying nothing says nothing: it stays as it was.
+  for (const last of [false, true]) {
+    if (rec.reader && stillReads(rec.reader)) break;
+    const pane = await paneNow(name);
+    if (!pane) break;
+    const reader = paneReader(pane.pid, procParents());
+    rec.reader = reader && reader.claude ? reader : null;
+    if (rec.reader) break;
+    if (last) { if (resumeStarts.get(name) === rec) resumeStarts.drop(name); return null; }
+    await sleep(PASTE_BEAT_MS);
+  }
+  return resumeStarts.state(name);
+}
+
+/** What the sender of a message is told when that box has not come in all that time. */
+const STILL_READING = { ok: false, code: 409, message: 'claude is still reading this session\'s conversation and has not shown its prompt, '
+  + 'so the message was not typed. Look at the session in the Screen tab, then send it again.' };
+
+/**
  * How long after a live-view keypress the composer still belongs to the person,
  * with the same shape of override for the same kind of reader.
  *
@@ -5908,7 +6192,7 @@ function exitQuestionUp(lines) {
 function noteExitAsked(name, question = null) {
   const last = exitAsked.get(name);
   const noted = last && last.question === question ? last.noted : 0;
-  exitAsked.set(name, { alt: false, by: null, ended: false, born: 0, ...last, question, noted, at: Date.now(), since: 0, told: 0, open: false });
+  exitAsked.set(name, { alt: false, by: null, ended: false, born: 0, ...last, question, noted, at: Date.now(), since: 0, told: 0, open: false, ...(last && last.restored ? { restored: false } : {}) });
   return exitAsked.get(name);
 }
 
@@ -5965,6 +6249,8 @@ async function promptSettling(name, lines) {
   if (ending && !shell && !exitAsked.has(name)) noteExitAsked(name);
   const asked = exitAsked.get(name);
   if (!asked) return null;
+  // One that only stands for a restart of the daemon (restoreHeldSends) is for the messages that waited over it.
+  if (asked.restored && !waitsSinceRestart(name)) { exitAsked.delete(name); return null; }
   if (ending) asked.ended = true;
   const born = sessionBorn.get(name);
   const another = !!(asked.born && born) && asked.born !== born;
@@ -5989,13 +6275,19 @@ async function promptSettling(name, lines) {
     // Behind such a program (`ssh`) there may be a shell too. The box that stood above the question already says nothing
     // of what was answered, and what has come under it may be that shell's prompt.
     const under = reader && !reader.claude ? typing.rowsUnderOldBox(lines, asked.over) : null;
-    const may = !!reader && (reader.claude || (needs !== null && !under && (asked.ended || (itself && !left))));
+    // ⚠ And while the daemon was away such a one may have ended Claude Code with nobody to see it, and stand under its last box:
+    // for a message that waited over that, the cursor is to be in the box, too. That is all there is where the reader is not known.
+    const unseen = !!asked.unseen && waitsSinceRestart(name);
+    const live = !unseen || (!!pane && typing.liveBox(lines, pane.cursor));
+    const again = asked.restored && !asked.by;
+    const may = !!reader && (reader.claude || (needs !== null && !under && live && (asked.ended || (itself && !left) || again)));
     asked.open = may && !!asked.told && !ending && typing.composerDrawn(lines) && !typing.codeFieldUp(lines);
     // And so may something strange under a box that has come since.
     const its = may && (reader.claude ? !(left && itself) : needs === typing.PROMPT_BACK_MS);
     if (needs === null || !its) { asked.since = 0; return asked; }
     const now = Date.now();
     asked.since = asked.since || now;
+    if (unseen && asked.since > now) asked.since = now;                     // the clock may have been set back
     if (now - asked.since < (left || under === 0 ? typing.PROMPT_BACK_UNSURE_MS : needs)) return asked;
   }
   if (exitAsked.get(name) === asked) exitAsked.delete(name);
@@ -6363,17 +6655,20 @@ function forgetSessionMemory(name) {
   liveKeysAt.delete(name);
   draftHeld.delete(name);
   unmarkedHeld.delete(name);
+  resumeStarts.drop(name);
   exitAsked.delete(name);
   arrowOwed.delete(name);
   // A pending auto-end, and the archive that may ride on it, were asked of the
   // previous holder. Kept, the new session's first stable idle ended it.
   softEnds.delete(name);
   archiveIntents.delete(name);
+  archivings.drop(name);
   // The `/context` breakdown cached for the previous holder's transcript.
   contextCache.delete(name);
   // And Claude Code's own queue as replayed from that transcript.
   ccQueueTracker.forget(name);
   typedSends.delete(name);
+  takenSends.delete(name);
 }
 
 function markLaunching(name) {
@@ -6458,12 +6753,365 @@ function queueFor(name) {
  * name's memory.
  */
 const typedSends = new Map();   // name -> Set of entry ids
-const TYPED_SENDS_MAX = 100;
-function noteTypedSend(name, id) {
-  let set = typedSends.get(name);
-  if (!set) { set = new Set(); typedSends.set(name, set); }
+/** And of those that somebody took back: whoever asks for one of them again hears that (another device, or the same after a lost answer). */
+const takenSends = new Map();
+const TYPED_SENDS_MAX = 300;
+function noteIn(map, name, id) {
+  let set = map.get(name);
+  if (!set) { set = new Set(); map.set(name, set); }
   set.add(id);
   while (set.size > TYPED_SENDS_MAX) set.delete(set.values().next().value);
+}
+const noteTypedSend = (name, id) => noteIn(typedSends, name, id);
+
+// ---- the waiting messages, kept over a restart of the daemon (lib/heldsends.js) ----
+//
+// A person's message (`keep`, set by who enqueues it) is in the session's file from when its sender is told that it waits (`waits`)
+// until it has left the queue, however it does. Every change of the queue that such a one is part of ends in saveHeld.
+//
+// ⚠ AFTER A RESTART IT IS TYPED INTO CLAUDE CODE'S OWN PROMPT BOX, OF THE CONVERSATION IT WAS SENT TO, ONCE, OR NOT AT ALL. Nobody
+// has seen what became of the session meanwhile. So one that waited over it (`restored`) goes in once that box is known (promptSettling),
+// empty, and in the same conversation. Where that is not so, or it may have been sent already, it is `unsure`: it stays in the list,
+// says why, and is typed by nobody but the person.
+//
+// ⚠ AND ALL OF THAT IS FOR WHAT WAITED OVER A RESTART (`restored`, and `unsure` of the queue). Within the life of one daemon a person's
+// message has no other reason to wait than it had before any of this: one that was typed and did not go, or was refused, is told and
+// stays in the list (`unsent` of the queue, keepUnsent), and what comes behind it goes as if that list were not there.
+const heldStore = heldSendsLib.store({ stateDir: STATE_DIR, spare: path.join(DATA_DIR, 'held'), valid: (n) => NAME_RE.test(n), log });
+const UNSURE = 'huginn was restarted while it typed a message, and does not know whether it arrived. Look at the session.';
+const WHY = {
+  typed: UNSURE,
+  said: 'The session was sent these very words after this message, so huginn did not send it after its restart.',
+  old: 'huginn was away for a while, so it did not send this message by itself.',
+  moved: 'Another conversation is open in this session than when this message was sent to it, so it was not typed.',
+  unread: 'huginn could not read the conversation after its restart, so it did not send this message.',
+  ended: 'Claude Code is not running in this session any more, so this message was not sent.',
+  noPrompt: 'Claude Code has not come back to its prompt since huginn was restarted, so this message was not sent.',
+  boxFull: 'Other words have stood in the session\'s message box all the time since huginn was restarted, so this message was not sent.',
+  left: 'huginn typed this message after its restart, and does not know whether it was sent. Look at the session.',
+  failed: 'huginn could not type this message into the session after its restart, so it was not sent.',
+  disk: 'huginn cannot write down here what it has sent, so after its restart it did not send this message by itself.',
+};
+const OTHER_VERSION = 'Messages that waited for this session were kept by another version of huginn, which this one cannot read. They were not sent.';
+
+/** With no daemon there for longer than this, an older version may have run, and a message that waited is not sent by itself. */
+const HELD_AWAY_MAX_MS = Number(process.env.HUGINN_APPD_HELD_AWAY_MS) || 15 * 60_000;
+/** For so long after the start the box is looked at for one that stood in it at the end of the last daemon. */
+const BOX_LOOK_MS = 60_000;
+
+/** Those that are not typed any more by themselves (`unsure` and `unsent` of the queue): shown, with why. Of the session that has the name now. */
+const notTypedAgain = (q) => [...((q && q.unsure) || []), ...((q && q.unsent) || [])];
+function unsureOf(name) {
+  return notTypedAgain(sendQueues.get(name)).filter((m) => !m.born || !sessionBorn.get(name) || sessionBorn.get(name) === m.born);
+}
+const nameOfQueue = (q) => { for (const [name, held] of sendQueues) if (held === q) return name; return null; };
+
+/** So much text of one session is written at every change of its queue, on the loop. What is more waits in memory alone (`kept` false). */
+const HELD_KEEP_MAX = 4_000_000;
+
+/** ⚠ The one on its way into the session (`typing`, set by pumpQueue) is in no queue, and stays in the file whoever writes it: another
+ *  device may send or take back one while it is typed, and a kill then would lose it with nobody told. */
+function saveHeld(name) {
+  const q = sendQueues.get(name);
+  const now = q && q.inFlight && q.inFlight.waits ? [q.inFlight] : [];
+  const plain = (e) => ({
+    id: e.id, text: e.text, at: e.at, born: e.born, tmuxId: e.tmuxId, transcript: e.transcript, transcriptAt: e.transcriptAt,
+    ...(e.shell ? { shell: true } : {}), ...(e.typedInBox ? { typedInBox: true, boxFrom: e.boxFrom } : {}), ...(e.waited ? { waited: true } : {}),
+    ...(e.unsure ? { unsure: true, why: e.why, ...(e.told ? { told: true } : {}) } : {}), ...(e.typing ? { typing: e.typing } : {}),
+  });
+  let size = 0;
+  const [over, wait] = [unsureOf(name), [...now, ...((q && q.entries) || []).filter((e) => e.waits)]];
+  const all = [...over, ...wait];
+  // Room is for what waits first, and then for the latest of those that are only there to be read.
+  const room = new Set([...wait, ...[...over].reverse()].filter((e) => { if (size + e.text.length > HELD_KEEP_MAX) return false; size += e.text.length; return true; }));
+  const fits = all.filter((e) => room.has(e));
+  const asked = exitAsked.get(name);
+  const by = q && (q.before || q.reader);
+  const saved = heldStore.save(name, fits.map(plain), {
+    ...(by ? { by } : {}), ...(asked && !asked.restored ? { asked: { ...asked, since: 0, open: false } } : {}) });
+  const there = new Set(saved ? fits : []);
+  for (const e of all) e.kept = there.has(e);
+  if (!q) return saved;
+  if (wait.some((e) => !room.has(e)) && !q.fullSaid) { q.fullSaid = true; log(`typing: ${name}: more waits than is kept for a restart; the rest of it waits in memory`); }
+  q.askedKey = askedKey(asked);
+  q.onDisk = all.length > 0 || !saved;   // who lets go of the queue takes the file away
+  return saved;
+}
+/** The same for a queue, under whatever name it is by now. */
+function saveHeldOf(q) { const name = nameOfQueue(q); if (name) saveHeld(name); }
+/** [entry]'s sender is about to be told that it waits. */
+function keepHeld(q, entry) { entry.waits = true; saveHeldOf(q); }
+
+const askedKey = (a) => (a && !a.restored ? JSON.stringify([a.question, a.alt, a.by && a.by.id, a.ended, a.born, !!a.over]) : '');
+/** What of paneReader's says that it is that very one. */
+const readerOf = (r, pane) => ({ id: r.id, claude: r.claude, alt: pane.alt, holds: r.holds.map(({ pid, id, tty }) => ({ pid, id, tty })) });
+
+/**
+ * What the next daemon has to know of a session whose messages wait: who reads its pane, in which conversation, and what it was
+ * asked last (exitAsked). Looked at with each look at the queue, beside it (nothing waits for this), and written down when it has changed.
+ */
+async function noteHold(q, gate) {
+  const name = nameOfQueue(q);
+  if (!name) return;
+  let changed = askedKey(exitAsked.get(name)) !== (q.askedKey || '');
+  for (const e of q.entries) {
+    if (!e.keep || e.transcript || !gate.transcript) continue;
+    Object.assign(e, { transcript: gate.transcript, transcriptAt: transcriptSize(gate.transcript) });
+    changed = true;
+  }
+  if (!q.entries.some((e) => e.restored)) {
+    q.before = null;
+    if (!q.noting && !stillReads(q.reader) && !(heldSendsLib.upMs() - (q.readerAt || -1e9) < (q.readerIn || 0))) {
+      q.noting = true;
+      try {
+        q.readerAt = heldSendsLib.upMs();
+        // Where that is a shell, or nothing to be named, it is so for long: looked at again after 2 s, 4 s, … a minute.
+        q.readerIn = Math.min(60_000, 2 * (q.readerIn || 1_000));
+        const pane = await paneNow(name);
+        const reader = pane && paneReader(pane.pid, parentsLately());
+        if (reader) { q.reader = readerOf(reader, pane); q.readerIn = 2_000; changed = true; }
+      } finally { q.noting = false; }
+    }
+  }
+  if (changed && q.entries.some((e) => e.waits)) saveHeldOf(q);
+}
+
+/**
+ * [entry] is not typed any more by itself, and says [why]. [typing]: something of it may be in the pane or the conversation, which
+ * is looked through from there.
+ */
+function toUnsure(name, q, entry, why, typing = null) {
+  const at = q.entries.indexOf(entry);
+  if (at >= 0) q.entries.splice(at, 1);
+  draftHeld.delete(name);
+  const { id, text, at: sent, born, tmuxId, transcript, transcriptAt, shell } = entry;
+  q.unsure = [...(q.unsure || []), { id, text, at: sent, born, tmuxId, transcript, transcriptAt, shell, unsure: true, waits: true, why, typing, stay: true }];
+  q.lastError = why;
+  log(`typing: ${name}: a message that waited over a restart is not typed: ${why}`);
+  entry.waits = false;
+  entry.settle({ delivered: false, submitted: null, result: { ok: false, code: 409, message: why } });
+  saveHeldOf(q);
+}
+/** So many of those that were not sent are kept, the latest. */
+const UNSENT_MAX = 50;
+/**
+ * ⚠ WHO WAS TOLD THAT IT WAITS IS NOT THERE ANY MORE WHEN IT CANNOT BE SENT. `lastError` says that to whoever looks before the next
+ * message goes, and a restart forgets it, with the text. So one that waited and is let go of as not sent ([v]: enqueueSend's
+ * outcome) stays in the list and says why, until the person takes it back or the conversation has it (a later Enter took it along).
+ * Not one that was taken back, nor one whose session ended. ⚠ It is there to be read, and holds nobody back: no gate asks for `unsent`.
+ */
+function keepUnsent(q, entry, v) {
+  const r = v.result;
+  if (v.delivered || !r || r.code === 410) return;
+  const why = r.ok ? q.lastError : r.message;
+  const { id, text, at, born, tmuxId, transcript, transcriptAt, shell } = entry;
+  const typed = r.ok || r.typed || entry.typedInBox;
+  q.unsent = [...(q.unsent || []), { id, text, at, born, tmuxId, transcript, transcriptAt, shell, unsure: true, waits: true, why, told: true,
+    typing: typed ? entry.typing || { from: entry.boxFrom ?? null } : null, boxUnseen: true }].slice(-UNSENT_MAX);
+}
+function letGoUnsure(name, id) {
+  const q = sendQueues.get(name);
+  const m = notTypedAgain(q).find((u) => u.id === id);
+  if (!m) return;
+  // Where the box cannot be seen now it may be in there all the same, and nothing is to be typed behind it.
+  if (!m.told && m.typing && m.boxUnseen) q.tookBack = [...(q.tookBack || []), m].slice(-20);
+  const rest = (list) => { const left = (list || []).filter((u) => u !== m); return left.length ? left : null; };
+  q.unsure = rest(q.unsure);
+  q.unsent = rest(q.unsent);
+  if ((q.lastError === m.why && !notTypedAgain(q).some((u) => u.why === m.why)) || (!q.unsure && Object.values(WHY).includes(q.lastError))) q.lastError = null;
+}
+
+/**
+ * Looks again for those of which nobody knows whether they went: Claude Code writes a message down when it takes it, and that may be
+ * after the start. One that its conversation has is let go, as sent; and it is seen whether one stands in the box. At each list and
+ * each take-back, that with one of its own ([anew]).
+ */
+async function lookAtUnsure(name, { anew = false } = {}) {
+  const q = sendQueues.get(name);
+  if (!q || !(q.unsure || q.unsent)) return;
+  if (anew) while (q.looking) await q.looking;
+  if (!q.looking) q.looking = lookOnce(name, q).catch((e) => log(`typing: ${name}: could not look for a message: ${e.message}`)).finally(() => { q.looking = null; });
+  await q.looking;
+}
+async function lookOnce(name, q) {
+  const byFile = new Map();
+  for (const m of notTypedAgain(q)) if (m.typing && m.typing.from !== null && m.transcript) byFile.set(m.transcript, [...(byFile.get(m.transcript) || []), { ...m, from: m.typing.from }]);
+  q.said = q.said || new Map();
+  for (const [file, list] of byFile) {
+    const from = Math.min(...list.map((m) => m.from));
+    if (!q.said.has(file) || q.said.get(file).from > from) q.said.set(file, heldSendsLib.conversation(file, from));
+    const c = q.said.get(file);
+    await c.more();
+    // What was sent since has its own record there.
+    const found = c.has([...(q.sent || []).filter((s) => s.transcript === file), ...list]);
+    const there = notTypedAgain(q).filter((m) => found.get(m.id) === true);
+    for (const m of notTypedAgain(q)) if (found.has(m.id)) m.missing = found.get(m.id) === false;
+    if (!there.length) continue;
+    const now = nameOfQueue(q);
+    for (const m of there) { letGoUnsure(now, m.id); noteTypedSend(now, m.id); }
+    log(`typing: ${now}: ${there.length} message(s) of which it was not known whether they had arrived are in the conversation`);
+    saveHeldOf(q);
+  }
+  const some = notTypedAgain(q).filter((m) => m.typing);
+  if (!some.length) return;
+  const lines = await capturePaneLines(name, { escapes: true });
+  const box = lines && typing.composerText(lines, { dropGhost: true, drawnOnly: true });
+  // Claude Code has ended there (one that is only stopped, by Ctrl+Z, keeps its state file): its box is gone with what stood in it,
+  // though its last picture may still be on the screen.
+  const ended = some.some((m) => m.told) && !(readSessionState(name) || {}).state;
+  const pane = ended ? await paneNow(name) : null;
+  const gone = !!pane && !!processNow(pane.pid) && !paneReader(pane.pid, parentsLately());
+  for (const m of some) {
+    if (gone && m.told) { m.boxUnseen = m.inBox = false; continue; }
+    m.boxUnseen = typeof box !== 'string';
+    if (!m.boxUnseen) m.inBox = typing.boxHasText(box, m.text);
+  }
+}
+
+/** Whether one of those of [q], or one that was taken back unseen, stands in the box: nothing is typed behind it. */
+function unsureInBox(q, holds) {
+  if (typeof holds !== 'string') return false;
+  if (!holds.trim()) q.tookBack = null;
+  return [...(q.unsure || []), ...(q.tookBack || [])].some((m) => m.typing && typing.boxHasText(holds, m.text));
+}
+
+/** Whether session [name] has the conversation open that [e] was sent to; [now] is the present one's file. */
+async function sameConversation(name, q, e, now) {
+  if (e.transcript && now) return path.basename(e.transcript) === path.basename(now);
+  if (!q.before || stillReads(q.before)) return true;
+  const pane = await paneNow(name);
+  const reader = pane && paneReader(pane.pid, parentsLately());
+  return !reader || reader.id === q.before.id;           // a shell, or nobody: what is typed there is judged by itself
+}
+
+/**
+ * ⚠ ONE THAT WAS PASTED, AND THE DAEMON KILLED BEFORE ITS ENTER, STANDS IN THE BOX: just that, letter by letter, and not in the
+ * conversation. Then it is known what became of it, and what is missing is the Enter: it goes back to the head of the queue as one
+ * that is in the box already (`typedInBox`), and nothing is pasted. True when that was done.
+ */
+async function unsureToBox(name, q, gate = null) {
+  if (!q.unsure.some((m) => m.typing && !m.stay && !m.shell)) return false;
+  gate = gate || await checkGates(name);
+  if (gate.settling || gate.starting || !gate.composer || gate.shellMode || typing.paneBlocks(gate.paneWhy)) return false;
+  const inBox = (m) => m.typing && !m.stay && !m.shell && typing.boxHoldsExactly(gate.composerHolds, m.text);
+  const m = q.unsure.find(inBox);
+  if (!m) return false;
+  await lookAtUnsure(name, { anew: true });
+  const known = m.missing || m.typing.from === null || !m.transcript;
+  if (!known || !(q.unsure || []).includes(m) || !(await sameConversation(name, q, m, gate.transcript)) || !(q.unsure || []).includes(m)) return false;
+  letGoUnsure(name, m.id);
+  const { id, text, at, born, tmuxId, transcript, transcriptAt } = m;
+  q.entries.unshift(sendEntry({ id, text, at, born, tmuxId, transcript, transcriptAt }, q, {
+    keep: true, waits: true, kept: true, waited: true, restored: heldSendsLib.upMs(), typedInBox: true, boxFrom: m.typing.from }));
+  saveHeld(name);
+  log(`typing: ${name}: a message was in the box when the daemon ended; its Enter is all that is owed`);
+  return true;
+}
+
+/** tmux's number of each session -> its name; null when tmux does not say. */
+async function sessionNumbers() {
+  for (let i = 0; i < 6; i++) {
+    const { err, stdout, stderr } = await run('tmux', ['list-sessions', '-F', '#{pid}#{session_id}\t#{session_name}']);
+    if (!err) return new Map(String(stdout || '').split('\n').filter(Boolean).map((l) => l.split('\t')));
+    if (await tmuxProvesAbsent(stderr, 'the messages that waited')) return new Map();
+    await sleep(500);
+  }
+  return null;
+}
+
+/** At the start: what the daemon before this one held waits again, in its order, before anybody can send anything. */
+async function restoreHeldSends() {
+  const files = heldStore.read();
+  if (!files.size && !files.foreign.length) return;
+  const nameOf = await sessionNumbers();
+  const names = nameOf && new Set(nameOf.values());
+  for (const name of files.foreign) if (!names || names.has(name)) queueFor(name).lastError = OTHER_VERSION;
+
+  // ⚠ EACH TO ITS SESSION, WHATEVER THAT IS CALLED BY NOW. One may have got another name at a terminal meanwhile, or in the moment
+  // of the kill, and that name may have been another's: tmux's number of it stays. Nothing is sent to one that has ended.
+  const by = new Map();
+  let ended = 0;
+  let moved = false;
+  for (const [file, was] of files) {
+    for (const m of was.list) {
+      const name = nameOf && m.tmuxId ? nameOf.get(m.tmuxId) : !names || names.has(file) ? file : null;
+      if (!name || !NAME_RE.test(name)) { ended++; log(`typing: ${file} has ended while the daemon was away; a message that waited for it is let go`); continue; }
+      if (name !== file) moved = true;
+      if (!by.has(name)) by.set(name, { was, list: [] });
+      const to = by.get(name).list;
+      if (!to.some((x) => x.id === m.id)) to.push(m);
+    }
+  }
+  // With names that have changed places each file is written over with another's: until all are, none may be missing.
+  if (moved) {
+    for (const [name, { was, list }] of by) {
+      const here = files.has(name) ? files.get(name).list : [];
+      heldStore.save(name, [...list, ...here.filter((m) => !list.some((x) => x.id === m.id))], { ...(was.by ? { by: was.by } : {}), ...(was.asked ? { asked: was.asked } : {}) });
+    }
+  }
+  let [waiting, unsure] = [0, 0];
+  for (const [name, { was, list }] of by) {
+    const n = await restoreInto(name, was, list);
+    waiting += n.waiting;
+    unsure += n.unsure;
+  }
+  for (const file of files.keys()) if (!by.has(file)) heldStore.drop(file);
+  log(`typing: ${waiting} message(s) that waited when the daemon ended wait again${unsure ? `; ${unsure} are not sent by themselves any more` : ''}${ended ? `; ${ended} were for sessions that have ended` : ''}`);
+}
+
+async function restoreInto(name, was, list) {
+  const q = queueFor(name);
+  const now = heldSendsLib.upMs();
+  const open = (readSessionState(name) || {}).transcript || null;
+  const old = (m) => (was.awayMs ?? Date.now() - m.at) > HELD_AWAY_MAX_MS;
+  // Where each one's conversation ended when it was sent, or typed: it is looked for behind that.
+  const fromOf = (m) => (m.typing ? m.typing.from : m.typedInBox && m.boxFrom !== null ? m.boxFrom : m.transcriptAt ?? 0);
+  const found = new Map();
+  for (const file of new Set(list.map((m) => m.transcript).filter(Boolean))) {
+    const those = list.filter((m) => m.transcript === file && fromOf(m) !== null && !m.unsure).map((m) => ({ ...m, from: fromOf(m) }));
+    if (!those.length) continue;
+    const c = heldSendsLib.conversation(file, Math.min(...those.map((m) => m.from)));
+    await c.more();
+    for (const [id, yes] of c.has(those)) found.set(id, yes);
+  }
+  let went = 0;
+  for (const m of list) {
+    if (m.told) { q.unsent = [...(q.unsent || []), { ...m, waits: true, boxUnseen: true }].slice(-UNSENT_MAX); continue; }       // that was over before the restart
+    const typed = !!m.typing || m.typedInBox;
+    const said = found.get(m.id);
+    if (typed && said === true) { noteTypedSend(name, m.id); went++; continue; }
+    const why = m.unsure ? m.why || UNSURE
+      : m.typing ? WHY.typed
+        : old(m) ? WHY.old
+          : said === true ? WHY.said
+            : said === null ? WHY.unread
+              : m.transcript && open && path.basename(m.transcript) !== path.basename(open) ? WHY.moved : null;
+    if (why) {
+      q.unsure = [...(q.unsure || []), { ...m, unsure: true, waits: true, why, stay: (m.unsure && m.why !== UNSURE) || old(m), typing: m.typing || (m.typedInBox ? { from: fromOf(m) } : null), typedInBox: false }];
+      q.lastError = why;
+      log(`typing: ${name}: a message that waited when the daemon ended is not typed by itself: ${why}`);
+    } else q.entries.push(sendEntry({ ...m, typing: null, unsure: false, why: null }, q, { keep: true, waits: true, kept: true, waited: true, restored: now }));
+  }
+  if (went) log(`typing: ${name}: ${went} message(s) that were being typed when the daemon ended are in the conversation`);
+  q.before = was.by;
+  q.lookUntil = now + BOX_LOOK_MS;
+  // ⚠ WHAT WAS ASKED LAST IS NOT FORGOTTEN WITH THE DAEMON: a sign-in that waits for its code is no dialog to any reading, and a shell
+  // behind a program (`ssh`) has a prompt of its own. And where nothing was, that box is waited for all the same (promptSettling).
+  if (was.asked && list.some((m) => !m.told)) exitAsked.set(name, { ...was.asked, noted: 0, at: Date.now(), since: 0, told: 0, open: false, unseen: true });
+  else if (q.entries.length || q.unsure) {
+    exitAsked.set(name, { question: null, over: null, noted: 0, at: Date.now(), alt: !!was.by && was.by.alt, by: was.by, ended: false, born: 0, since: 0, told: 0, open: false, restored: true, unseen: true });
+  }
+  const saved = saveHeld(name);
+  // ⚠ WHAT STANDS IN A FILE THAT CANNOT BE CHANGED STANDS THERE FOR THE NEXT DAEMON, TOO: typed now, it would be typed again.
+  if (!saved && heldStore.stuck(name)) for (const e of [...q.entries]) toUnsure(name, q, e, WHY.disk);
+  if (q.entries.length || q.unsure) armQueueTimer(name); else if (!q.lastError && !q.unsent) sendQueues.delete(name);
+  return { waiting: q.entries.length, unsure: notTypedAgain(q).length };
+}
+
+/** Whether the mark of a restart (promptSettling) still has somebody to hold back. */
+function waitsSinceRestart(name) {
+  const q = sendQueues.get(name);
+  return !!q && (q.entries.some((e) => e.restored) || (heldSendsLib.upMs() < (q.lookUntil || 0) && (q.unsure || []).some((m) => m.typing && !m.stay)));
 }
 
 /** For the session list's `pendingSends` badge. Declaration, not const: listSessions is above. */
@@ -6840,6 +7488,9 @@ async function checkGates(name) {
  * it is an error) and the reader deserves to know what its pane was like.
  */
 async function startupGate(name, lines) {
+  // A conversation this daemon is bringing back, longer than the grace below (resumeHold). A test that lifts this has none.
+  const reading = typeof resumeHold === 'function' ? await resumeHold(name, lines) : null;
+  if (reading) return reading;
   const composer = typing.composerDrawn(lines);
   const ageMs = launchAgeMs(name);
   if (ageMs != null) {
@@ -7043,7 +7694,7 @@ function deliveryShownUp(name, file, st) {
 
 function armQueueTimer(name) {
   const q = queueFor(name);
-  if (q.timer || !q.entries.length) return;
+  if (q.timer || !(q.entries.length || q.unsure)) return;
   q.timer = setTimeout(() => {
     q.timer = null;
     pumpQueue(name).catch((e) => log(`typing: pump failed for ${name}: ${e.message}`));
@@ -7103,6 +7754,7 @@ function failQueued(name, why) {
   if (!q) return;
   if (q.timer) { clearTimeout(q.timer); q.timer = null; }
   sendQueues.delete(name);
+  if (q.onDisk) heldStore.drop(name);
   for (const entry of q.entries.splice(0)) failSend(name, entry, why);
 }
 
@@ -7132,7 +7784,14 @@ async function pumpQueue(name) {
     // A send that has waited for the box of a Claude Code that is starting goes round once more
     // in this call when that is there (below the send); twice, it is an error.
     let boxed = null;
+    // With nothing else that waits there is still the one that was in the box when the daemon before this one ended.
+    if (!q.entries.length && q.unsure) await unsureToBox(name, q);
+    // What has gone ahead of the head in this call, each once: a restart that is held itself lets the message it
+    // passed go first again, and the two would change places without end.
+    const wentAhead = new Set();
     while (q.entries.length) {
+      if (sendQueues.stopping && q.entries[0].keep) return;     // the daemon ends (sendsOver): the next one types what is kept
+      if (sendQueues.holds && sendQueues.holds(name)) return;   // on its way into the archive: nothing starts it again by itself
       const entry = q.entries[0];
       const rechecked = recheck === entry;
       recheck = null;
@@ -7145,7 +7804,8 @@ async function pumpQueue(name) {
       // there and whether it is still the one this entry was queued for (tmux's
       // birth time, which a rename keeps). Gone or replaced, the send is an
       // error. Null is tmux not answering, which says nothing (#14).
-      const here = await sessionExists(name);
+      const seen = {};
+      const here = await sessionExists(name, seen);
       if (here === false) {
         // Its own queue only: one let go of at a hand-over while tmux answered
         // has been failed already, and another under the name is not this pass's.
@@ -7165,7 +7825,11 @@ async function pumpQueue(name) {
       // the shift would drop the next message unsent and type the deleted one.
       if (q.entries[0] !== entry) continue;
       if (here && entry.born == null) entry.born = sessionBorn.get(name) || null;
-      if (here && entry.born && sessionBorn.get(name) !== entry.born) {
+      if (here && !entry.tmuxId && seen.tmuxId) { entry.tmuxId = seen.tmuxId; if (entry.waits) saveHeld(name); }
+      // One that was ended and made again within the second it was born in has the same birth, but not the same number. Asked for
+      // what waited over a restart; without one it goes by the birth alone, as it always did.
+      const another = !!entry.restored && !!entry.tmuxId && !!seen.tmuxId && seen.tmuxId !== entry.tmuxId;
+      if (here && ((entry.born && sessionBorn.get(name) !== entry.born) || another)) {
         q.entries.shift();
         q.lastError = SEND_SESSION_REPLACED;
         failSend(name, entry, SEND_SESSION_REPLACED);
@@ -7194,7 +7858,16 @@ async function pumpQueue(name) {
       }
       const heldBefore = q.blockedBy;
       const gate = await checkGates(name);
+      // 'loading' and 'over' are resumeHold's; every other `starting` is the startup grace's, true or false.
+      const reading = gate.starting === 'loading' || gate.starting === 'over' ? resumeStarts.get(name) : null;
       if (q.entries[0] !== entry) continue;   // taken out while the gate was read (above)
+      // One that was in the box when the daemon before this one ended goes first, and the pass from the top.
+      if (q.unsure && await unsureToBox(name, q, gate)) continue;
+      if (q.entries[0] !== entry) continue;
+      if (entry.restored && !(await sameConversation(name, q, entry, gate.transcript))) {
+        if (q.entries[0] === entry) toUnsure(name, q, entry, WHY.moved);
+        continue;
+      }
       // ⚠ AND REPLACED WHILE THE GATE WAS READ (P10b): its transcript read waits on the disk,
       // and a session ended and made again under the name in that wait is not the one this entry
       // was queued for: failed as above, never typed. A send with a birth time is typed ONLY when
@@ -7291,6 +7964,8 @@ async function pumpQueue(name) {
         } else entry.registryUnread = false;
       }
       const now = Date.now();
+      // One that waited over a restart waits anew from there: `at` is by a clock that may have been set, and by another daemon's looks.
+      const waitedMs = entry.restored ? heldSendsLib.upMs() - entry.restored : now - entry.at;
       const reason = typing.dropReason(entry, {
         humanSpoke: humanSaid === true,
         family: entry.automated && familyProbe ? familyProbe(name) : null,
@@ -7366,7 +8041,7 @@ async function pumpQueue(name) {
       // holding a human send. Pane-BACKED, so a state file nobody will refresh
       // cannot hold it forever; see typing.humanAttentionHold.
       const holdForQuestion = personLane && typing.humanAttentionHold({
-        state: stateSays, composerEmpty: gate.composerEmpty, waitedMs: now - entry.at,
+        state: stateSays, composerEmpty: gate.composerEmpty, waitedMs,
       });
       // #10: an entry marked below waits for a REAL boundary. The 10-minute
       // backstop is the same ceiling the automated lane drops at — except this
@@ -7398,9 +8073,48 @@ async function pumpQueue(name) {
       // the keys pressed since. One that waited for a dialog to go keeps its place in the queue.
       const screenKeys = (e) => typeof e.run !== 'function' && !e.automated && e.submit === false;
       const theirKeys = (e) => screenKeys(e) && (gate.paneSide || (!!gate.settling && e.at >= gate.settling.at));
-      const goesIn = (e) => theirKeys(e) || (!!gate.settling && gate.settling.open && e.at > gate.settling.told);
-      const paneWhy = goesIn(entry) ? null : gate.settling ? 'modal' : gate.paneWhy;
-      if (gate.settling && !goesIn(entry) && now - Math.max(gate.settling.at, entry.at || 0) >= PROMPT_BACK_MAX_MS) {
+      // ⚠ A RESTART SOMEBODY ASKED FOR DOES NOT WAIT FOR THAT BOX, nor behind a message that does: it is the way out for a
+      // session that never draws one (quitClaude ends a Claude Code with no box by a signal). The sweep's own waits: it would
+      // only have the same conversation read from the start again. Any other job types into the box, so it waits for it, and
+      // once the time is over it runs as ever and looks for that box itself.
+      const restartAsked = (e) => e.kind === 'restart' && typeof e.run === 'function' && (restarts.get(name) || {}).by !== 'sweep';
+      // Whoever was told once has looked, and what is sent after that goes in as it always did. Never what waited already.
+      const oldRules = (e) => screenKeys(e) || restartAsked(e) || (gate.starting === 'over' && typeof e.run === 'function')
+        || (!!reading && reading.told > 0 && e.at > reading.told);
+      if (reading && !oldRules(entry) && !typing.paneBlocks(gate.paneWhy)) {
+        const secs = Math.round((resumeStarts.ageMs(name) || 0) / 1000);
+        if (gate.starting === 'over' && entry.restored) { toUnsure(name, q, entry, WHY.noPrompt); continue; }
+        if (gate.starting === 'over') {
+          q.entries.shift();
+          draftHeld.delete(name);
+          if (!entry.automated && !reading.told) reading.told = now;
+          q.lastError = STILL_READING.message;
+          log(`typing: ${name}: no prompt box ${secs}s after the relaunch, and claude still reads the pane; the message was not typed`);
+          entry.settle({ delivered: false, submitted: null, result: STILL_READING });
+          continue;
+        }
+        if (!reading.said) {
+          reading.said = true;
+          log(`typing: ${name}: claude is still reading its conversation ${secs}s after the relaunch; `
+            + `messages wait for its prompt box, up to ${Math.round(reading.capMs / 60_000)} min`);
+        }
+      }
+      // Nor does such a session keep the Screen tab's own keys: as after the grace, they are the person's at that terminal.
+      const starting = reading && oldRules(entry) ? false : gate.starting;
+      const goesIn = (e) => theirKeys(e) || (!e.restored && !!gate.settling && gate.settling.open && e.at > gate.settling.told);
+      // A sign-in is no dialog to the readings of the pane, but it is what such a session waits for, and a person has to answer it.
+      const asksCode = !!reading && !oldRules(entry) && reading.shows === 'question';
+      // Of a message that waited over a restart nobody has seen what became of the session meanwhile: it goes into a prompt box
+      // that is there, with no shell's prompt under it, and nowhere else.
+      const noBox = !!entry.restored && !!gate.lines && !typing.paneBlocks(gate.paneWhy) && typing.promptBackAfterMs(gate.lines) === null;
+      if (noBox && await shellAlone(name)) {
+        if (q.entries[0] === entry) toUnsure(name, q, entry, WHY.ended);
+        continue;
+      }
+      if (entry.restored && (noBox || gate.settling) && waitedMs >= PROMPT_BACK_MAX_MS
+        && (!gate.settling || now - gate.settling.at >= PROMPT_BACK_MAX_MS)) { toUnsure(name, q, entry, WHY.noPrompt); continue; }
+      const paneWhy = goesIn(entry) ? null : gate.settling || noBox || (asksCode && !typing.paneBlocks(gate.paneWhy)) ? 'modal' : gate.paneWhy;
+      if (gate.settling && !entry.restored && !goesIn(entry) && now - Math.max(gate.settling.at, entry.at || 0) >= PROMPT_BACK_MAX_MS) {
         q.entries.shift();
         draftHeld.delete(name);
         q.lastError = PROMPT_GAVE_UP;
@@ -7421,7 +8135,7 @@ async function pumpQueue(name) {
       const holdForDraft = typing.draftHold({
         draft: draftSeen,
         keysAgoMs: guarded ? liveKeysAgoMs(name) : null,
-        waitedMs: now - entry.at,
+        waitedMs,
         keysWindowMs: LIVE_KEYS_WINDOW_MS,
       });
       // ⚠ A JOB WAITS FOR A BARE CARET (typing.jobHold). It used to be exempt here
@@ -7438,12 +8152,14 @@ async function pumpQueue(name) {
       // ends a session that was the draft submitted with it, carried out in the
       // wrap-up turn, and the session ended behind it. So /soft-end, a graceful
       // archive and a project's graceful delete wait while the box holds anything.
-      const needsEmptyBox = !textEntry || entry.bareCaret === true;
+      // ⚠ AND ONE THAT WAITED OVER A RESTART. Whose words are in the box, and when they were typed, is known to nobody any more.
+      const needsEmptyBox = !textEntry || entry.bareCaret === true || (!!entry.restored && !entry.typedInBox);
       // A message that is asked about (`still`) and that a dialog kept from its Enter waits for that, not for an empty
       // box: what is in there is itself, and nothing else.
       const inBox = !!entry.still && !!entry.typedInBox && typing.boxIsOurs(gate.composerHolds, entry.text);
       const boxBusy = needsEmptyBox && !inBox && typing.jobHold({ composerHolds: gate.composerHolds });
-      const boxOverdue = boxBusy && now - entry.at >= EMPTY_BOX_WAIT_MS;
+      const boxOverdue = boxBusy && waitedMs >= EMPTY_BOX_WAIT_MS;
+      if (boxOverdue && entry.restored) { toUnsure(name, q, entry, WHY.boxFull); continue; }
       if (boxOverdue && textEntry) {
         // ⚠ THE WAIT RAN OUT AND THE BOX STILL HOLDS SOMEBODY'S TEXT. A wrap-up
         // phrase is not typed after it: the send is an error, said in the journal
@@ -7457,13 +8173,16 @@ async function pumpQueue(name) {
         entry.settle({ delivered: false, submitted: null, result: { ok: false, code: 409, message: gaveUp } });
         continue;
       }
-      const holdForBox = boxBusy && !boxOverdue;
+      // Nor is anything typed behind one that stands in there since a restart, not sent (unsureToBox): the two would go as one.
+      const behind = guarded && !entry.typedInBox && !!(q.unsure || q.tookBack) && unsureInBox(q, gate.composerHolds);
+      const holdForBox = (boxBusy && !boxOverdue) || behind;
       // The automated lane's view of the last delivery (deliveryShownUp), read on
       // every pass, not only when the tail looks idle.
       const shownUp = humanText || deliveryShownUp(name, gate.transcript, gate.sessionState);
       const d = typing.releaseDecision(personLane
         ? {
           ...gate,
+          starting,
           paneWhy,
           draft: holdForDraft || holdForBox,
           // A person's message never waits for CLAUDE (3.0.3) — but one they
@@ -7481,9 +8200,11 @@ async function pumpQueue(name) {
         // (deliveryShownUp): before that it is the boundary that released it.
         : {
           ...gate,
+          starting,
           paneWhy,
           idle: gate.idle && shownUp,
-          state: stateSays,
+          // Nor does a turn that the last run left unfinished hold that restart: nothing has been drawn since, so none runs.
+          state: reading && reading.shows === 'nothing' && restartAsked(entry) ? 'release' : stateSays,
           draft: holdForDraft || holdForBox,
         });
       // ⚠ A QUESTION THAT NOBODY ASKS ANY MORE HOLDS NOTHING BACK. A Claude Code that was killed leaves its last frame on the
@@ -7507,7 +8228,7 @@ async function pumpQueue(name) {
       if (d.blockedBy === 'draft' && !alone) {
         if (!draftHeld.has(name)) {
           draftHeld.add(name);
-          log(holdForBox && textEntry && !entry.still
+          log(holdForBox && entry.bareCaret && !entry.still
             ? typing.emptyBoxHeldLogLine(name, gate.composerHolds)
             : typing.draftHeldLogLine(name, gate.composerHolds));
         }
@@ -7536,15 +8257,19 @@ async function pumpQueue(name) {
           ? q.entries.findIndex((e) => !e.automated && typeof e.run !== 'function')
           : d.blockedBy === 'modal'
             ? q.entries.findIndex((e) => !e.automated && typeof e.run !== 'function' && goesIn(e))
-            : -1;
+            : reading && d.blockedBy === 'starting' ? q.entries.findIndex((e) => screenKeys(e) || (restartAsked(e) && !wentAhead.has(e)))
+              // What stands in the box is cleared or sent with these very keys.
+              : d.blockedBy === 'draft' && (entry.restored || behind) ? q.entries.findIndex(screenKeys) : -1;
         if (ahead > 0) {
           const [first] = q.entries.splice(ahead, 1);
+          wentAhead.add(first);
           q.entries.unshift(first);
           continue;
         }
         q.blockedBy = d.blockedBy;
         for (const e of q.entries) e.waited = true;
         armQueueTimer(name);
+        if (q.entries.some((e) => e.keep)) noteHold(q, gate).catch((e) => log(`typing: ${name}: could not note who reads the pane: ${e.message}`));
         return;
       }
       // Its registry check said "type it" with this gate read before the
@@ -7601,6 +8326,16 @@ async function pumpQueue(name) {
       // a few awaits earlier — the last records of the turn that just ended can
       // land in between, and one of them would pass for this delivery's turn.
       const markAt = textEntry && gate.transcript ? transcriptSize(gate.transcript) : null;
+      // From here on a daemon that ends does not know whether it went (lib/heldsends.js).
+      if (entry.waits) {
+        if (gate.transcript) entry.transcript = gate.transcript;
+        entry.typing = { from: entry.typedInBox && entry.boxFrom != null ? entry.boxFrom : markAt };
+        saveHeld(name);
+      }
+      // Its record in the conversation is its own, and not that of one that says the same and is in doubt (lookAtUnsure).
+      if ((q.unsure || q.unsent) && textEntry && markAt != null && !entry.typedInBox) q.sent = [...(q.sent || []), { ...entry, transcript: gate.transcript, from: markAt }].slice(-300);
+      // After a restart, or right after it with one in doubt: only into an empty box, and no Enter where more than this is in it.
+      const strict = !!entry.restored || (!!q.unsure && heldSendsLib.upMs() < (q.lookUntil || 0));
       let r;
       try {
         // A JOB rather than a message: the ladder's `/model` picker script is
@@ -7624,7 +8359,7 @@ async function pumpQueue(name) {
         } else if (typeof entry.run === 'function') r = await entry.run();
         else {
           r = await (entry.send || sendTextToPane)(name, entry.text, {
-            submit: entry.submit, boxHolds: gate.composerHolds, typed: !!entry.typedInBox, shell: !!entry.shell,
+            submit: entry.submit, boxHolds: gate.composerHolds, typed: !!entry.typedInBox, shell: !!entry.shell, ...(strict ? { strict } : {}),
           });
         }
       } catch (e) {
@@ -7636,9 +8371,21 @@ async function pumpQueue(name) {
       // or a question may be up by now. Nor does it stay in a queue that was let go of meanwhile (failQueued): nobody would
       // come back to it there.
       const waited = !!(r && r.start);
+      // Nor is it where the box was not empty any more (`strict`): it waits for that.
+      if (strict && r && r.refused) {
+        q.entries.unshift(entry);
+        q.blockedBy = 'draft';
+        entry.waited = true;
+        entry.typing = null;
+        if (entry.waits) saveHeld(name);
+        armQueueTimer(name);
+        return;
+      }
       if (waited) {
         q.entries.unshift(entry);
         q.blockedBy = 'starting';
+        entry.typing = null;              // nothing of it is typed
+        if (entry.waits) saveHeld(name);
         const none = await r.start();
         const here = q.entries[0] === entry;
         if (!none && (!here || (boxed !== entry && sendQueues.get(name) === q))) { boxed = entry; continue; }
@@ -7648,6 +8395,19 @@ async function pumpQueue(name) {
       }
       // What has waited for a start was meant for that, and not for the shell that is left when it is over: no `reason`.
       if (r && r.reason === 'shell' && !r.typed && boxed === entry) r = START_OVER;
+      // ⚠ ONE THAT WAITED OVER A RESTART IS SENT, OR IT STAYS IN THE LIST. Nobody waits for its answer any more.
+      if (entry.restored && !(r && r.ok && (r.held || r.submitted === true))) {
+        // Nothing of it is typed, and Claude Code is there still: it starts, or asks something.
+        if (waited && r !== START_OVER) {
+          q.entries.unshift(entry);
+          armQueueTimer(name);
+          return;
+        }
+        const typed = !!r && (r.ok || !!r.typed);
+        toUnsure(name, q, entry, typed ? WHY.left : r && (r.reason === 'shell' || r === START_OVER) ? WHY.ended : WHY.failed, typed ? (entry.typing || { from: markAt }) : null);
+        if (waited) return;
+        continue;
+      }
       // Handed to the pane: from here an edit of it is `already_delivered`.
       if (r && r.ok && !r.held && textEntry) noteTypedSend(name, entry.id);
       // ⚠ A DIALOG TOOK THE PANE BETWEEN THE PASTE AND ITS ENTER (enterAfterLook).
@@ -7674,6 +8434,9 @@ async function pumpQueue(name) {
           }
         } else {
           entry.typedInBox = true;
+          if (entry.typing) entry.boxFrom = entry.typing.from;
+          entry.typing = null;
+          if (entry.waits) saveHeld(name);
           if (guarded && draftSeen === true) noteIntoDraft(name, now - entry.at, gate.composerHolds);
           log(`typing: ${name}: holding the send until the dialog is answered; it will be `
             + 'submitted from the box, never pasted again');
@@ -7735,7 +8498,9 @@ async function pumpQueue(name) {
           + 'the box, or it would not let go. Check the Screen tab.';
         log(`typing: ${name}: ${q.lastError}`);
       } else if (q.entries.length === 0) {
-        q.lastError = null;
+        // What a restart has left is said until it is taken back.
+        const last = (q.unsure || []).at(-1);
+        q.lastError = last ? last.why || UNSURE : null;
       }
       entry.settle({
         delivered: !!r.ok && !unsent,
@@ -7754,7 +8519,7 @@ async function pumpQueue(name) {
     // session ended (failQueued) must not be re-armed, and deleting the name's
     // row after it would take the queue of a session made under the name since.
     if (sendQueues.get(name) !== q) { /* let go of: nothing to arm or reap */ }
-    else if (q.entries.length) armQueueTimer(name);
+    else if (q.entries.length || (q.unsure && heldSendsLib.upMs() < (q.lookUntil || 0))) armQueueTimer(name);
     // ⚠ AND A QUEUE WHOSE SESSION IS GONE. `lastError` kept the map entry alive
     // so `GET /typing` could still report the failure — but nothing ever removed
     // it afterwards, so a long-lived daemon accumulated one row per session that
@@ -7762,12 +8527,23 @@ async function pumpQueue(name) {
     // ⚠ `=== false`, NOT falsy. A tmux that did not answer says nothing about
     // whether this session is gone, and dropping the queue on it would throw
     // away a message that is merely waiting for a busy host (#14).
-    else if ((!q.lastError || (await sessionExists(name)) === false) && sendQueues.get(name) === q) {
+    else if (((!q.lastError && !q.unsure && !q.unsent && !q.tookBack) || (await sessionExists(name)) === false) && sendQueues.get(name) === q) {
+      if (q.onDisk) heldStore.drop(name);
       sendQueues.delete(name);
       unmarkedHeld.delete(name);
       draftHeld.delete(name);
     }
   }
+}
+
+/** The entry of a kept message (lib/heldsends.js) in the queue `q`: what enqueueSend makes, with nobody left who waits for its answer. */
+function sendEntry(m, q, more = {}) {
+  const entry = {
+    run: null, prompt: null, bareCaret: false, automated: false, origin: 'client', kind: null, family: null, midTurn: false, localCommand: false,
+    renameFrom: null, renameWish: false, maxWaitMs: null, still: null, send: null, submit: true, ...m, ...more,
+  };
+  entry.settle = () => { if (entry.waits) { entry.waits = entry.kept = false; saveHeldOf(q); } };
+  return entry;
 }
 
 /**
@@ -7784,6 +8560,15 @@ async function pumpQueue(name) {
  * four so the drop rules can tell an owner's message from appd's own.
  */
 function enqueueSend(name, text, opts = {}) {
+  // To a session on its way into the archive: it goes on then, or the message is refused and not taken (sendToArchived).
+  const refused = sendQueues.refuses ? sendQueues.refuses(name, opts) : null;
+  if (refused) {
+    const v = { delivered: false, submitted: null, result: refused };
+    if (typeof opts.onSettle === 'function') {
+      try { opts.onSettle(v); } catch (e) { log(`typing: ${name}: settle hook failed: ${e.message}`); }
+    }
+    return Promise.resolve({ id: null, position: 0, dropped: null, queued: 0, blockedBy: null, ...v });
+  }
   const q = queueFor(name);
   const file = transcriptPath(name);
   const at = file ? transcriptSize(file) : null;
@@ -7837,6 +8622,9 @@ function enqueueSend(name, text, opts = {}) {
     // the name now. The pump fails the entry if the name comes to belong to
     // another one (see pumpQueue). Unknown here, it is taken on the first pass.
     born: sessionBorn.get(name) || null,
+    // A person's message, which a restart of the daemon must not lose (saveHeld); `waits`: its sender was told that it waits;
+    // `kept`: it is on disk.
+    keep: opts.keep === true, waits: false, kept: false,
     settle: () => { },
   };
   const done = new Promise((resolve) => {
@@ -7844,6 +8632,7 @@ function enqueueSend(name, text, opts = {}) {
     entry.settle = (v) => {
       if (fired) return;
       fired = true;
+      if (entry.waits) { keepUnsent(q, entry, v); entry.waits = entry.kept = false; saveHeldOf(q); }
       // ⚠ THE CALLER'S RECONCILIATION POINT. enqueueSend resolves after ONE pump
       // pass, so a caller that waits on it learns only "delivered" or "still
       // queued" — and a send that waits ten minutes for a turn boundary and is
@@ -7873,6 +8662,8 @@ function enqueueSend(name, text, opts = {}) {
         result: v.result || null, queued: q.entries.length, blockedBy: q.entries.length ? (q.blockedBy || null) : null,
       }));
     }
+    // On disk before its sender is told that it waits.
+    if (entry.keep) keepHeld(q, entry);
     // `blockedBy` is what the pump just decided about the HEAD of this queue —
     // the same word `GET /typing` will report — so a caller that seeds its wait
     // line from this answer says the same sentence the first poll will.
@@ -7927,20 +8718,162 @@ function enqueueJob(name, fn, opts = {}) {
 const archiveIntents = new Map();   // tmux name -> { note }
 
 /**
- * Writes the card for a live session. Must run BEFORE the kill: everything it
- * reads (the /run state file, the transcript path, the pane's session id) is
- * removed by hardEndSession.
+ * Those on their way into the archive (lib/archiving.js), from when the copy of the conversation is begun until the
+ * session has ended.
+ *
+ * ⚠ THE COPY TAKES AS LONG AS THE DISK DOES, AND THE DAEMON GOES ON MEANWHILE. When a session had settled, it stayed among
+ * those that wind down, with its intent gone: the next state file that anybody wrote had it ended as a plain wind-down,
+ * with no card and before its copy was made. So whoever ends one, sends to one, renames one or stops the daemon asks here.
+ */
+const archivings = archivingLib.book();
+
+// What the wind-down's tick asks: is it begun, and is there a message to be answered first?
+softEnds.begun = (name) => !!archivings.of(name);
+softEnds.waits = (name, pending) => personsSendWaits(name) || typedSince(name, pending.idleSince);
+// What the send queue asks. Nothing the daemon has to say by itself starts such a session again.
+sendQueues.holds = (name) => !!archivings.of(name);
+sendQueues.refuses = sendToArchived;
+
+/** Is a message for [name] waiting or being typed that somebody wrote, and not the daemon by itself? */
+function personsSendWaits(name) {
+  const q = sendQueues.get(name);
+  return !!q && (!!q.inFlight || q.entries.some(isPersonsSend));
+}
+const isPersonsSend = (e) => !e.automated || e.kind === 'peerMessage';
+
+/** For so long after a message was typed the state file may not say yet that the session runs again. */
+const TYPED_STARTS_MS = 15_000;
+/** Was something typed into [name] since [ms], so lately that nobody can say yet what comes of it? By the wind-down's clock (`softEnds.clock`). */
+function typedSince(name, ms) {
+  const p = lastPasted.get(name);
+  return !!p && p.up >= (ms || 0) && softEnds.clock() - p.up < TYPED_STARTS_MS;
+}
+
+/**
+ * Somebody sends to a session on its way into the archive → null, or what the message is refused with.
+ *
+ * One that wrapped up and was idle goes on with it, and is not archived. To one that is to be archived at once, or is
+ * being ended this moment, nothing is taken that nobody would answer; and a second wrap-up phrase is no message.
+ */
+function sendToArchived(name, opts) {
+  const job = archivings.of(name);
+  if (!job || !isPersonsSend(opts)) return null;
+  const again = opts.origin === 'archive' || opts.origin === 'soft-end';
+  if (job.now || job.ending || again) {
+    return { ok: false, code: 409, reason: 'archiving',
+      message: again ? 'this session is being archived already' : 'this session is being archived, so nothing was sent to it' };
+  }
+  callOffArchive(job, 'message');
+  return null;
+}
+
+/**
+ * The session of [job] goes on after all, and its person is told [why] (lib/archiving WORDS), unless the answer says it ([tell] false).
+ *
+ * ⚠ NOTHING ENDS IT ANY MORE, HOWEVER IT WAS ASKED FOR. One that is archived `now` may have begun as a wind-down, or may be winding
+ * down still: left among those, it was ended at the next look, with no card, right after somebody had read that it goes on.
+ */
+function callOffArchive(job, why, { tell = true } = {}) {
+  if (job.off) return;
+  job.off = why;
+  if (archivings.of(job.name) === job) {
+    softEnds.delete(job.name);
+    archiveIntents.delete(job.name);
+  }
+  archivings.over(job);
+  log(`archive: ${job.name} is not archived, it goes on (${why})`);
+  if (why === 'stop') return;   // the next start says it (cutOff)
+  noteArchiving(job.id, null);
+  if (tell) sayNotArchived(job.name, archivingLib.WORDS[why], job.called);
+}
+
+/** Whoever asked for it is not there any more when it shows. [now]: what the session is called by now, if that is another name. */
+function sayNotArchived(name, text, now = null) {
+  if (!text) return;
+  const title = `${name} was not archived`;
+  deliverPush({ kind: 'not_archived', title, text, subject: now || name })
+    .then((push) => push.sent || deliverTelegram(`${GLYPH.info} ${title}\n${text}`))
+    .catch((e) => log(`archive: ${name}: the notice failed: ${e.message}`));
+}
+
+/**
+ * Which conversations are being archived, on disk: a file for each, with its session's name. A daemon that ends in the middle of a
+ * copy leaves nothing else that says so, and the session's person would wait for an archive that does not come.
+ */
+const ARCHIVING_DIR = path.join(DATA_DIR, 'archiving');
+/** [name]'s conversation [id] is being archived; null: that is over. */
+function noteArchiving(id, name) {
+  if (!id || (name === null && archivings.ofId(id))) return;   // one more is on its way
+  cutOff.delete(id);
+  const file = path.join(ARCHIVING_DIR, id);
+  try {
+    if (name === null) { fs.rmSync(file, { force: true }); return; }
+    fs.mkdirSync(ARCHIVING_DIR, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(file, name, { mode: 0o600 });
+  } catch (e) { log(`archive: ${name || id}: ${e.message}`); }
+}
+
+/** With every change of a state file: one that wrapped up and runs again, or asks something, is not archived. */
+function archivingsLook() {
+  for (const job of archivings.all()) {
+    if (job.now || job.ending) continue;
+    const why = archivingLib.goesOn(job, readSessionState(job.name));
+    if (why === 'running' || why === 'attention') callOffArchive(job, why);
+  }
+}
+
+/**
+ * Archives the session [name]: at once ([now]), or once it has wrapped up and settled (softEndTick). The one way into the
+ * archive → `{rec}`, or `{err, code}`, and then the session goes on. Never rejects.
+ */
+function archiveSession(name, { note = null, now = false } = {}) {
+  const st = readSessionState(name);
+  const job = archivings.begin(name, { id: (st && st.sessionId) || null, now });
+  job.done = archiveAndEnd(name, { note, job }).catch((e) => {
+    log(`archive: ${name}: ${(e && e.stack) || e}`);
+    return { err: archivingLib.WORDS.card, why: 'card' };
+  }).then((r) => {
+    if (r.err) {
+      log(`archive: ${job.name} could not be archived${job.now ? '' : ' on settle'}: ${r.err}`);
+      callOffArchive(job, r.why, { tell: !job.now });
+    }
+    archivings.over(job);
+    if (r.why !== 'stop') noteArchiving(job.id, null);
+    if (r.err && !r.rec && r.why !== 'stop') dropLooseCopy(job.id).catch((e) => log(`archive: ${job.id}: ${e.message}`));
+    return r;
+  });
+  return job.done;
+}
+
+/** The session at tmux's [target]: `{server, id, name}`, `{}` when there is none, null when tmux does not say. */
+async function tmuxSessionAt(target) {
+  const { err, stdout, stderr } = await run('tmux', ['display-message', '-p', '-t', target, '#{pid}\t#{session_id}\t#{session_name}']);
+  if (err) return (await tmuxProvesAbsent(stderr, 'archive')) ? {} : null;
+  const [server, id, name] = String(stdout).replace(/\n$/, '').split('\t');
+  return /^\$\d+$/.test(id || '') && name ? { server, id, name } : {};
+}
+
+/**
+ * Writes the card for a live session, for archiveAndEnd, which ends it right after. Must run BEFORE the kill: everything
+ * it reads (the /run state file, the transcript path, the pane's session id) is removed by hardEndSession.
  *
  * Returns `{err}` for a session with nothing to archive — a pane that has never
  * run Claude has no session id, and a row whose resume command cannot work is
- * worse than being told no.
+ * worse than being told no — and `{err, why}` for one that goes on (lib/archiving). Then there is no card either.
  */
-function captureArchive(name, { note = null } = {}) {
-  const st = readSessionState(name);
-  const id = st && st.sessionId;
+async function captureArchive(name, { note = null, job } = {}) {
+  const no = (why) => ({ err: archivingLib.WORDS[why] || 'it has a question for you', why });
+  // Exactly this session is ended below, whoever has its name when the copy is made.
+  const here = await tmuxSessionAt(`=${name}:`);
+  if (!here || !here.id) return no('tmux');
+  const st = readSessionState(name) || {};
+  const id = job.id || st.sessionId;
   if (!id || !sessreg.UUID_RE.test(id)) {
-    return { err: 'no Claude session recorded here yet — there is nothing to bring back, so this can only be ended' };
+    return { err: 'no Claude session recorded here yet — there is nothing to bring back, so this can only be ended', why: 'closed' };
   }
+  job.id = id;
+  if (st.sessionId && st.sessionId !== id) return no('other');
+  noteArchiving(id, name);
   // The transcript the hook recorded, or wherever it moved to. Both are checked
   // because a session resumed after a cwd change sits under a different project
   // slug, and findTranscriptFile is the one that knows how to look.
@@ -7954,30 +8887,68 @@ function captureArchive(name, { note = null } = {}) {
   if (tpath) { try { t = readTranscript(tpath, { limit: 60 }); } catch { /* unreadable: not fatal */ } }
 
   const entry = loadRegistry()[name] || {};
-  const copied = tpath ? copyTranscriptForArchive(id, tpath) : { bytes: 0, truncated: false };
-  const rec = archiveLib.buildRecord({
-    claudeSessionId: id,
-    tmuxName: name,
-    // The card's command names the session as a huginn launch would.
-    launchName: launchNameFor(name, launchHit(name)),
-    title: (t && t.title) || null,
-    cwd: st.cwd || (t && t.cwd) || entry.cwd || WORKDIR,
-    model: (t && t.model) || null,
-    effort: (t && t.effort) || null,
-    permissionMode: (t && t.permissionMode) || null,
-    gitBranch: (t && t.gitBranch) || null,
-    archivedAt: Math.floor(Date.now() / 1000),
-    lastMessage: t ? archiveLib.lastMessageOf(t.events) : '',
-    transcriptPath: tpath,
-    transcriptBytes: copied.bytes,
-    transcriptTruncated: copied.truncated,
-    note,
-  });
-  saveArchive(rec);
-  if (copied.truncated) {
-    log(`archive: ${name} transcript was over the ${ARCHIVE_TRANSCRIPT_CAP} byte cap; kept the last ${copied.bytes}`);
+  let copied = tpath ? await copyTranscriptForArchive(id, tpath) : { bytes: 0, truncated: false };
+
+  // ⚠ THAT MAY HAVE TAKEN A SECOND, OR MINUTES. The session is looked at once more, and from here to the kill nothing is
+  // waited for: not between the look and the card, nor between the card and the kill (hardEndSession begins with it).
+  const at = await tmuxSessionAt(`${here.id}:`);
+  // It has ended by itself meanwhile, or the whole server has: what was asked for is a card of it, and that is written.
+  const gone = !!at && (!at.id || at.server !== here.server);
+  const called = !at || gone ? job.name : at.name;
+  if (called !== job.name) job.called = called;
+  const goesOn = () => job.off || (archivings.stopping ? 'stop' : !at ? 'tmux' : gone ? null
+    : archivingLib.goesOn(job, readSessionState(called), called !== job.name) || (!job.now && personsSendWaits(called) ? 'message' : null));
+  let why = goesOn();
+  if (why) return no(why);
+  // A card that says of no end is of a try before this one that came to nothing, and is still to be taken back (openCards).
+  const there = loadArchive(id);
+  const before = there && !there.endedAt && 'before' in there ? there.before : there;
+  if (before) delete before.before;
+  const rec = {
+    ...archiveLib.buildRecord({
+      claudeSessionId: id,
+      tmuxName: called,
+      // The card's command names the session as a huginn launch would.
+      launchName: launchNameFor(called, launchHit(called)),
+      title: (t && t.title) || null,
+      cwd: st.cwd || (t && t.cwd) || entry.cwd || WORKDIR,
+      model: (t && t.model) || null,
+      effort: (t && t.effort) || null,
+      permissionMode: (t && t.permissionMode) || null,
+      gitBranch: (t && t.gitBranch) || null,
+      archivedAt: Math.floor(Date.now() / 1000),
+      lastMessage: t ? archiveLib.lastMessageOf(t.events) : '',
+      transcriptPath: tpath,
+      transcriptBytes: copied.bytes,
+      transcriptTruncated: copied.truncated,
+      note,
+    }),
+    // What the archive had of this conversation until now, for as long as its end is not written down (takeCardBack).
+    before,
+  };
+  try { saveArchive(rec); } catch (e) {
+    log(`archive: the card of ${called} could not be written: ${e.message}`);
+    fs.rmSync(`${archiveRecordPath(id)}.tmp`, { force: true });
+    return no(archivingLib.wordOf(e));
   }
-  return { rec };
+  // A disk that hangs has held all of this up in writing the card, and the session went on.
+  why = goesOn();
+  if (why) { takeCardBack(rec); return no(why); }
+  job.ending = true;
+  if (copied.truncated) {
+    log(`archive: ${called} transcript was over the ${ARCHIVE_TRANSCRIPT_CAP} byte cap; kept the last ${copied.bytes}`);
+  }
+  // What the session wrote after that, up to its last words when it was ended: the copy is made again when there is more.
+  const topUp = async () => {
+    const size = tpath ? (await fs.promises.stat(tpath).catch(() => ({}))).size : undefined;
+    const row = loadArchive(id);
+    if (size === undefined || size === copied.srcSize || !row || row.archivedAt !== rec.archivedAt || row.revivedAt) return;
+    const more = await copyTranscriptForArchive(id, tpath, { again: true });
+    if (more.failed) return;
+    copied = more;
+    noteArchiveCopy(rec, more);
+  };
+  return { rec, tmuxId: here.id, topUp, called, gone };
 }
 
 /**
@@ -7989,16 +8960,162 @@ function captureArchive(name, { note = null } = {}) {
  * before the session it names has actually gone.
  */
 async function archiveAndEnd(name, opts = {}) {
-  const cap = captureArchive(name, opts);
-  if (cap.err) return { err: cap.err };
-  const { err, stderr } = await hardEndSession(name);
-  if (err) return { err: `tmux: ${(stderr || err.message || '').trim() || 'could not end the session'}`, rec: cap.rec };
-  const rec = updateArchive(cap.rec.id, (r) => { r.endedAt = Math.floor(Date.now() / 1000); }) || cap.rec;
-  log(`archive: ${name} archived as ${rec.id}`);
+  const cap = await captureArchive(name, opts);
+  if (cap.err) return { err: cap.err, why: cap.why };
+  const called = cap.called || name;
+  const { err, stderr } = cap.gone ? { err: null } : await hardEndSession(called, cap.tmuxId || null);
+  if (err) {
+    openCards.add(cap.rec.id);   // whether it has ended is seen later (settleCards)
+    return { err: `tmux: ${(stderr || err.message || '').trim() || 'could not end the session'}`, why: 'tmux', rec: cap.rec };
+  }
+  // A rename may have been half way, or it ended by itself: nothing of it stays under the name it has here.
+  if (opts.job && (cap.gone || opts.job.name !== called) && await sessionExists(opts.job.name) === false) {
+    clearSessionState(opts.job.name);
+    registryRemove(opts.job.name);
+  }
+  // ⚠ IT HAS ENDED, AND HAS A CARD. A disk that is full only now keeps nothing of that back: the end is written on the card later.
+  if (cap.topUp) {
+    const topUp = () => cap.topUp().catch((e) => log(`archive: ${called}: ${e.message}`));
+    await topUp();
+    // A program that was ended may write for a moment longer. What it says later than this keeps the original (lib/cleanup.js).
+    for (const ms of [1000, 5000, 30_000]) setTimeout(topUp, ms).unref();
+  }
+  let { rec } = cap;
+  try { rec = updateArchive(rec.id, (r) => { r.endedAt = Math.floor(Date.now() / 1000); delete r.before; }) || rec; } catch (e) {
+    log(`archive: ${called} has ended, and its card could not say so yet: ${e.message}`);
+    openCards.add(rec.id);
+  }
+  log(`archive: ${called} archived as ${rec.id}`);
   // The cap after the answer, never on it (Train L, L3b): its walk waits however long the disk
   // takes, and a disk that hangs held this answer with it. One pass at a time, every rule kept.
   enforceArchiveCap();   // never rejects
-  return { rec };
+  const { before, ...card } = rec;   // eslint-disable-line no-unused-vars
+  return { rec: card };
+}
+
+/** The card [rec] is taken back, for its session goes on: what the archive had before of that conversation is there again, or nothing. */
+function takeCardBack(rec) {
+  const { before, transcriptBytes, transcriptTruncated } = rec;
+  try {
+    if (!before) { if (removeArchive(rec.id)) return true; } else {
+      saveArchive({ ...before, ...(transcriptBytes ? { transcriptBytes, transcriptTruncated } : {}) });
+      return true;
+    }
+  } catch (e) { log(`archive: ${rec.id}: its card could not be taken back: ${e.message}`); }
+  openCards.add(rec.id);
+  return false;
+}
+
+/** The copy made for a conversation whose session goes on goes again where no card has it, and Claude Code's own has as much. */
+async function dropLooseCopy(id) {
+  if (!id) return;
+  await archiveCopies.get(id);
+  if (archiveCopies.has(id) || archivings.ofId(id)) return;   // one more is being made: it has the folder now
+  try { fs.lstatSync(archiveRecordPath(id)); return; } catch (e) { if (e.code !== 'ENOENT') return; }
+  const size = (f) => { try { return fs.statSync(f).size; } catch { return -1; } };
+  const own = findTranscriptFile(id);
+  if (own ? size(own) < size(archiveTranscriptPath(id)) : fs.existsSync(archiveTranscriptPath(id))) return;
+  fs.rmSync(archiveDirFor(id), { recursive: true, force: true });
+}
+
+/**
+ * The cards that say of no end, by id: from before this start, and where tmux did not end what it was told to. Looked at
+ * until it is known whether their session has ended.
+ */
+const openCards = new Set();
+
+/** The conversations whose archiving the daemon before this one did not finish, until their person is told: id -> { name: its session's then, at: when it began }. */
+const cutOff = new Map();
+/** So long after that nobody waits for it any more. An older version, which knows nothing of these files, may have run in between. */
+const CUT_OFF_TOLD_MS = 24 * 3600_000;
+/** At the start, before anything new can be archived. */
+function readCutOff() {
+  let ids = [];
+  try { ids = fs.readdirSync(ARCHIVING_DIR).filter((id) => sessreg.UUID_RE.test(id)); } catch { return; }
+  for (const id of ids) try {
+    const file = path.join(ARCHIVING_DIR, id);
+    const at = fs.statSync(file).mtimeMs;
+    if (Date.now() - at > CUT_OFF_TOLD_MS) fs.rmSync(file, { force: true });
+    else cutOff.set(id, { name: fs.readFileSync(file, 'utf8'), at });
+  } catch (e) { log(`archive: ${id}: ${e.message}`); }
+}
+
+/** Whether archivesAfterStart has been through what was left: it finds the same ones by that, and nobody is told twice. */
+let leftoversGone = false;
+/** Whoever's archive was cut off is told once that the session goes on, as soon as it is known that it does. */
+async function sayCutOff() {
+  if (!cutOff.size || !leftoversGone) return;
+  const live = await liveSessionIds();
+  if (live === null) return;
+  for (const [id, { name, at: begun }] of [...cutOff]) {
+    // Not one whose card is looked at still (settleCards), nor where it is not known yet what runs under its name.
+    if (!cutOff.has(id) || openCards.has(id) || archivings.ofId(id) || (live.has(name) && !live.get(name))) continue;
+    const at = [...live.keys()].find((n) => live.get(n) === id);
+    const rec = loadArchive(id);
+    noteArchiving(id, null);
+    log(`archive: ${at || name || id} was being archived when the daemon ended${at ? ': it goes on' : ''}`);
+    const done = !!rec && rec.endedAt * 1000 > begun - 2000;   // it was archived all the same, and is open again
+    if (at && !done) sayNotArchived(at, archivingLib.WORDS.stop);
+  }
+}
+
+/**
+ * ⚠ AN ARCHIVE THAT WAS CUT OFF IS FINISHED, OR IT IS GONE. A card is written right before its session is ended, and a
+ * daemon that was killed between the two leaves a card of a session that may live. Where that has ended, the card is
+ * finished, and it is taken off the list of those that a start brings back. Where it lives, the card goes: nobody waits
+ * for that end any more, and its person may work in it. At the start itself ([start]) none goes: its kill may still be on its way.
+ */
+async function settleCards({ start = false } = {}) {
+  if (!openCards.size) return;
+  const live = await liveSessionIds();
+  if (live === null) return;
+  for (const id of [...openCards]) try {
+    if (archivings.ofId(id)) continue;
+    const rec = loadArchive(id);
+    const at = rec && archiveLiveName(rec, live);
+    if (at ? start : rec && live.has(rec.tmuxName) && !live.get(rec.tmuxName)) continue;   // or it is not known what runs there
+    const recorded = Object.values(loadRegistry()).filter((r) => r.claudeSessionId === id);
+    const todo = archivingLib.unfinished(rec, at, recorded.length > 0);
+    if (todo === 'end') {
+      updateArchive(id, (r) => { r.endedAt = Math.floor(Date.now() / 1000); delete r.before; });
+      for (const r of recorded) registryRemove(r.name);
+      log(`archive: ${rec.tmuxName} had ended when its archive was cut off: archived as ${id}`);
+    } else if (todo === 'mark') updateArchive(id, (r) => { r.revivedAt = Math.floor(Date.now() / 1000); r.revivedAs = at; });
+    else if (todo === 'back') {
+      // Its person knows: from when it was asked for, or from sayCutOff.
+      if (!takeCardBack(rec)) continue;
+      log(`archive: ${at} lives, though its card was written: it is not archived`);
+    }
+    openCards.delete(id);
+  } catch (e) { log(`archive: ${id}: ${e.message}`); }
+}
+
+/** Once after a start: what is left of copies that were being made when the daemon before this one ended. */
+async function archivesAfterStart() {
+  await settleCards();
+  const dirs = (await fs.promises.readdir(ARCHIVE_DIR).catch(() => [])).filter((d) => sessreg.UUID_RE.test(d));
+  for (const id of dirs) {
+    const there = (f) => fs.promises.lstat(f).then(() => true, (e) => e.code !== 'ENOENT');
+    const parts = [`${archiveTranscriptPath(id)}.tmp`, `${archiveTranscriptPath(id)}.unpacked`];
+    const cut = (await Promise.all(parts.map(there))).some(Boolean);
+    if (!cut && await there(archiveRecordPath(id))) continue;
+    if (archiveCopies.has(id) || archivings.ofId(id)) continue;
+    for (const f of parts) fs.rmSync(f, { force: true });
+    await dropLooseCopy(id);
+    // That it was cut off could not be written down, then: what is cleared away here says it, once. Half a copy beside a card that
+    // has its end is of what was added to it afterwards.
+    const rec = loadArchive(id);
+    if (!cutOff.has(id) && !(rec && rec.endedAt) && (cut || !await there(archiveDirFor(id)))) cutOff.set(id, { name: '', at: 0 });
+  }
+}
+
+/** At a stop: those that are nearly done are waited for, for [ms], and no other session is ended after that. */
+async function archivesOver(ms) {
+  const now = heldSendsLib.upMs;
+  const until = now() + ms;
+  while (archivings.all().length && now() < until) await sleep(50);
+  archivings.stopping = true;
+  while (archivings.all().some((j) => j.ending) && now() < until + 10_000) await sleep(25);
 }
 
 /**
@@ -8006,13 +9123,15 @@ async function archiveAndEnd(name, opts = {}) {
  * `tmux kill-session` used to leak: the /run state file (Claude's SessionEnd
  * hook never fires on a kill, so nothing else removes it) and the pane-size
  * lease. Used by the DELETE route and by the auto-end.
+ *
+ * @param id tmux's own number of the session (`$7`), where exactly that one is meant and no other that may have its name by now
  */
-async function hardEndSession(name) {
+async function hardEndSession(name, id = null) {
   // The row's server, read before the kill (registryRemove drops the row below).
   const row = loadRegistry()[name] || null;
   // `#{pid}\t#{start_time}` first, in the SAME invocation: the server the kill ran in.
   const { err, stdout, stderr } = await run('tmux',
-    ['display-message', '-p', '#{pid}\t#{start_time}', ';', 'kill-session', '-t', `=${name}`]);
+    ['display-message', '-p', '#{pid}\t#{start_time}', ';', 'kill-session', '-t', id || `=${name}`]);
   // ⚠ TWO FAILURES, ONE OF WHICH IS NOT A FAILURE (#14). tmux saying "no such
   // session" means this name is already dead, which is the end state this
   // function exists to reach — so the bookkeeping below MUST still run. Skipping
@@ -8027,6 +9146,8 @@ async function hardEndSession(name) {
   // restore at the next reboot (tmuxProvesAbsent).
   if (err && !(await tmuxProvesAbsent(stderr, 'kill-session'))) return { err, stderr, absent: false };
   const absent = !!err;
+  // That one has gone. What is kept under its name is another one's by now, or may be.
+  if (absent && id && await sessionExists(name) !== false) return { err: null, absent };
   clearSessionState(name);
   // Off the restore list: a session ended on purpose (a DELETE, or an auto
   // wind-down settling here) must not be resurrected by the next reboot. This is
@@ -8114,6 +9235,7 @@ async function reconcileSessionRegistry() {
   registryReconcileBusy = true;
   try {
     const live = await reconcileSessionRegistryPass();
+    if (live) checkResumedFiles(live);
     if (live) await reconcileAddresses(live).catch((e) => log(`rename: address reconcile failed: ${e.message}`));
   } finally { registryReconcileBusy = false; }
 }
@@ -8153,6 +9275,7 @@ async function reconcileSessionRegistryPass() {
       createdAt: Number(created) || now,
       claudeSessionId: st.sessionId || null,
       cwd: st.cwd || null,
+      transcript: st.transcript || null,
       serverPid,
       serverStart,
     });
@@ -8196,6 +9319,8 @@ async function reconcileSessionRegistryPass() {
   }
   registryAbsence.retain(new Set(recorded));
   const current = loadRegistry();
+  // Taken off since the listing was asked for, which still has them (sessreg.noteRemoved). With a row again it was launched meanwhile.
+  for (const name of sessreg.removedSince(askedMono)) if (!current[name]) liveNames.delete(name);
   // A lost name in the listing again (restored, or made again): mergeLive does
   // not carry the marks, so this pass is where they go. And an end remembered
   // for the name (recentEnds) was another session's: forgotten.
@@ -8203,7 +9328,7 @@ async function reconcileSessionRegistryPass() {
     recentEnds.forget(name);
     if (sessreg.isLost(current[name])) log(`session registry: ${name} is in the session list again — no longer marked lost`);
   }
-  let merged = sessreg.mergeLive(current, live, now, nowMs, nowMono);
+  let merged = sessreg.mergeLive(current, live.filter((l) => liveNames.has(l.name)), now, nowMs, nowMono);
   // A session nobody recorded a runtime generation for — one `cc` made, or one
   // that was running when this daemon first learned generations — gets the one
   // its birth time puts it under (lib/runtime assignGen), or stays unrecorded
@@ -8406,7 +9531,9 @@ async function rebootRestore(frozen = null, settled = () => { }) {
   saveRegistry(reg);
   // An automatic run (the storm guard counts it), with no incident: no start
   // push; one at the end only when it leaves sessions down (restoreRunBody).
-  startRestoreRun({ reason: 'reboot', auto: true, names: plan.map((e) => e.name), server: look.here, reboot: true });
+  const untold = untoldCuts();
+  startRestoreRun({ reason: 'reboot', auto: true, names: plan.map((e) => e.name), server: look.here, reboot: true, more: { untold } });
+  saveLostRestoreState({ notice: null });   // this run's own notice says it
   // Marked and recorded: a restart from here is of this boot — its run goes on
   // (resumePendingRestore), or the loss of the run's own server is judged as one.
   settled();
@@ -8526,11 +9653,12 @@ async function restoreEntries(entries, { reason = 'reboot', gate = null } = {}) 
       }
       if (runs) { hold(entry, runs, membership); continue; }
     }
-    const cwd = entry.cwd || WORKDIR;
     // A transcript the storage cleanup compressed while the box was down goes
     // back first: resuming with only the .gz opens a blank conversation.
     if (entry.claudeSessionId) await ensureTranscriptFile(entry.claudeSessionId);
     const transcript = entry.claudeSessionId ? findTranscriptFile(entry.claudeSessionId) : null;
+    // Where it was started, never where it last worked (#93).
+    const cwd = await launchFolderFor(entry, transcript, say);
     const hit = membership.get(entry.name);
     const { canResume, command, ceiling = null } = projectRestoreCommand(hit, entry, !!transcript)
       || plainRestoreCommand(hit, entry, !!transcript);
@@ -8562,8 +9690,9 @@ async function restoreEntries(entries, { reason = 'reboot', gate = null } = {}) 
     // Without this mark appd would see an interactive session, believe the
     // native wait was armed, and sit out its 90-second grace waiting for a
     // continuation that can never come — every time, on every restored session.
-    registryAdd(entry.name, { restoredAt: Math.floor(Date.now() / 1000), ...launchGenFields() });
+    registryAdd(entry.name, { launchCwd: cwd, restoredAt: Math.floor(Date.now() / 1000), ...launchGenFields() });
     if (canResume) {
+      markResuming(entry.name, transcript);
       log(`${say}: ${entry.name} resumed (${entry.claudeSessionId})`);
       openedAgain(entry.claudeSessionId, transcript);
     } else { out.fresh.push(entry.name); log(`${say}: ${entry.name} restarted fresh (nothing resumable on disk)`); }
@@ -8746,6 +9875,20 @@ const RESTORE_GAP_MS = restoreKnob('HUGINN_APPD_RESTORE_GAP_MS', 50, 600_000, 8_
 const RESTORE_MEM_CHECK_MS = restoreKnob('HUGINN_APPD_RESTORE_MEM_CHECK_MS', 50, 600_000, 15_000);
 const RESTORE_MEM_WAIT_MS = restoreKnob('HUGINN_APPD_RESTORE_MEM_WAIT_MS', 100, 4 * 3_600_000, 30 * 60_000);
 const RESTORE_STORM_MS = restoreKnob('HUGINN_APPD_RESTORE_STORM_MS', 100, 24 * 3_600_000, 30 * 60_000);
+/** The disks' limit (`io.pressure`, some avg10, %), how often it is read, the waits for one session and for a run, and for what follows a restore (#92). TEST-ONLY knobs, as above. */
+const RESTORE_IO_MAX = restoreKnob('HUGINN_APPD_RESTORE_IO_MAX', 1, 100, 40);
+const RESTORE_IO_CHECK_MS = restoreKnob('HUGINN_APPD_RESTORE_IO_CHECK_MS', 50, 600_000, 3_000);
+const RESTORE_IO_WAIT_MS = restoreKnob('HUGINN_APPD_RESTORE_IO_WAIT_MS', 100, 600_000, 60_000);
+const RESTORE_IO_TOTAL_MS = restoreKnob('HUGINN_APPD_RESTORE_IO_TOTAL_MS', 100, 4 * 3_600_000, 15 * 60_000);
+const RESTORE_REST_MS = restoreKnob('HUGINN_APPD_RESTORE_REST_MS', 100, 4 * 3_600_000, 30 * 60_000);
+/**
+ * TEST-ONLY override: production reads the container's own. A private test
+ * socket's daemon reads none unless the suite hands it one: how busy the machine
+ * is that runs the tests is nothing they are about.
+ */
+const IO_PRESSURE_FILE = process.env.HUGINN_APPD_IO_PRESSURE_FILE || (TMUX_SOCKET ? '' : '/sys/fs/cgroup/io.pressure');
+/** Whether this start has looked for sessions to bring back yet (restoreSessionsAfterReboot). */
+let startRestoreAsked = false;
 /** How far before the last sighting the journal is read. */
 const RESTORE_JOURNAL_BACK_S = 15 * 60;
 /** TEST-ONLY override: production reads /proc/meminfo. */
@@ -9415,6 +10558,56 @@ async function pushLost(title, text) {
   try { await deliverPush({ kind: 'sessions_lost', title, text }); } catch (e) { log(`session restore: the push failed (${e.message})`); }
 }
 
+/**
+ * The one notice after a restart of the machine (#94), in the background: Telegram
+ * where no push landed, and once a minute again for ten minutes while neither
+ * did — after a power cut the way out may be there later than this server.
+ * Until it is out it is kept in LOST_RESTORE_FILE: a restart of this daemon
+ * goes on with it, and after another power cut its [cut] is named again.
+ */
+async function announceRestart({ kind, title, text, cut = [], at = Date.now() }) {
+  log(`session restore: push: ${text}`);
+  saveLostRestoreState({ notice: { kind, title, text, cut, at } });
+  for (let left = 10; left > 0; left--) {
+    try {
+      const push = await deliverPush({ kind, title, text });
+      if (push.sent || await deliverTelegram(`${GLYPH.info} ${title}\n${text}`)) break;
+      if (!push.failed && !fs.existsSync(TELEGRAM_SCRIPT)) break;   // nobody to tell: no phone, no Telegram
+    } catch (e) { log(`session restore: the notice failed (${e.message})`); }
+    if (left > 1) await sleep(60_000);
+    if (shuttingDown) return;
+  }
+  saveLostRestoreState({ notice: null });
+}
+
+/** The names of the cut turns that nobody has been told of yet: of a run that did not end, or of a notice that did not get out. */
+function untoldCuts({ run, notice } = loadLostRestoreState()) {
+  const of = (x) => (Array.isArray(x) ? x.filter((n) => typeof n === 'string') : []);
+  return [...new Set([...(run && run.reboot === true ? [...of(run.cut), ...of(run.untold)] : []), ...of(notice && notice.cut)])];
+}
+
+/**
+ * Which of [rows] were in the middle of an answer when the server went: their
+ * conversation's last turn has no end. Read before any of them is resumed. One
+ * that nobody has written to since it was last brought back was cut then, not
+ * now; nor is one that has been silent for a day before the server went. Except
+ * the [untold]: cut then, and the server went again before anybody heard of it.
+ */
+async function cutTurns(rows, from, untold = []) {
+  const cut = [];
+  for (const row of rows) {
+    const file = row.claudeSessionId ? findTranscriptFile(row.claudeSessionId) : null;
+    if (!file) continue;
+    try {
+      const b = await transcriptBoundaryAsync(file);
+      if (!b || b.unknown || b.idle) continue;
+      const at = await lastWorkAtAsync(file);
+      if (at && (untold.includes(row.name) || at > (Number(row.restoredAt) || 0)) && (!from || at > from / 1000 - 86_400)) cut.push(row.name);   // seconds
+    } catch { /* not read: not named */ }
+  }
+  return cut;
+}
+
 /** The transcript's size on disk, or null: the run's order. */
 function transcriptBytes(entry) {
   const id = entry && entry.claudeSessionId;
@@ -9455,6 +10648,67 @@ async function waitForMemory(name) {
   }
 }
 
+/** The container's own disk pressure, or '' where it cannot be read. */
+function ioPressure() {
+  if (!IO_PRESSURE_FILE) return '';
+  try { return fs.readFileSync(IO_PRESSURE_FILE, 'utf8'); } catch { return ''; }
+}
+
+/**
+ * Until the disks are calm enough for one more conversation to be read (#92),
+ * RESTORE_IO_WAIT_MS at most for one session and RESTORE_IO_TOTAL_MS for a whole
+ * run ([runRec]): on a machine whose disks never rest the sessions come back all
+ * the same, a little later. No answer is needed from it: it only waits.
+ */
+async function waitForDisks(name, runRec) {
+  const began = performance.now();
+  const most = Math.min(RESTORE_IO_WAIT_MS, RESTORE_IO_TOTAL_MS - (runRec.diskMs || 0));
+  let text = ioPressure();
+  let said = false;
+  while (!shuttingDown && !runtimeLib.pressureCalm(text, { max: RESTORE_IO_MAX })) {
+    if (performance.now() - began >= most) {
+      if (said) log(`session restore: the disks stayed busy for ${Math.round((performance.now() - began) / 1000)} s — going on with ${name}`);
+      break;
+    }
+    if (!said) {
+      said = true;
+      log(`session restore: waiting before ${name}: the disks are busy (${Math.round(runtimeLib.pressureAvg10(text))} % of the last 10 s, the limit is ${RESTORE_IO_MAX} %)`);
+    }
+    await sleep(RESTORE_IO_CHECK_MS);
+    text = ioPressure();
+  }
+  runRec.diskMs = (runRec.diskMs || 0) + (performance.now() - began);
+}
+
+/** After a session with a very long conversation, until it shows its prompt: extraGapMs at most. */
+async function waitForReading(last) {
+  const by = performance.now() + lostRestoreLib.extraGapMs(last && last.bytes);
+  while (last && !shuttingDown && resumeStarts.reads(last.name) && performance.now() < by) await sleep(Math.min(1_000, by - performance.now()));
+}
+
+/** Whether sessions are still to be brought back: a run, one about to begin, or a loss whose check is still to come. */
+function restoreUnderWay() {
+  return !startRestoreAsked || !!(lostRestore.run || lostRestore.starting || lostRestore.checking || lostRestore.timer);
+}
+
+/**
+ * What reads much and can wait, after a start: until no session is being brought
+ * back any more and the disks have been calm for a minute (#92). RESTORE_REST_MS
+ * after the restore it goes on all the same. False when the daemon is stopping.
+ */
+async function afterRestore() {
+  let since = null;
+  while (!shuttingDown) {
+    if (restoreUnderWay()) since = null;
+    else {
+      since = since ?? performance.now();
+      if (runtimeLib.pressureCalm(ioPressure(), { max: RESTORE_IO_MAX, minute: true }) || performance.now() - since >= RESTORE_REST_MS) return true;
+    }
+    await sleep(RESTORE_IO_CHECK_MS);
+  }
+  return false;
+}
+
 /** Set (or, with on false, clear) `restorePending` on the named lost rows, in one write. */
 function setRestorePending(names, on) {
   if (!names.length) return;
@@ -9484,7 +10738,7 @@ function endRestoreRun() {
  * [reboot]: the run brings back what a reboot left (kept with the run, so a
  * resumed one is still that run): it pushes only when it leaves sessions down.
  */
-function startRestoreRun({ reason, auto, names, todo = names, server, incident = null, resumed = false, since = null, reboot = false }) {
+function startRestoreRun({ reason, auto, names, todo = names, server, incident = null, resumed = false, since = null, reboot = false, more = {} }) {
   lastAutoAt();
   // ⚠ ONE CONVERSATION COMES BACK ONCE. Rows sharing a claudeSessionId (one
   // carried on another's conversation) would put two Claudes on it: only one
@@ -9512,11 +10766,13 @@ function startRestoreRun({ reason, auto, names, todo = names, server, incident =
     reason, auto, names: [...new Set([...names, ...todo])].filter((n) => !dupes.has(n)), todo: [...todo], server, incident, resumed,
     startedAt, since: Number(since) > 0 ? Number(since) : startedAt, reboot: !!reboot,
   };
+  // When the server went and came back, for the notice at the end; a run a restart of this daemon goes on with keeps its own.
+  if (reboot) Object.assign(runRec, resumed ? { from: more.from, to: more.to, cut: more.cut, untold: more.untold } : { from: aliveMark.stoppedAt, to: daemonStartedAt(), untold: more.untold });
   lostRestore.run = runRec;
   if (auto && !resumed) lostRestore.lastAutoAt = runRec.startedAt;
   saveLostRestoreState({
     lastAutoAt: lostRestore.lastAutoAt,
-    run: { reason, auto, names: runRec.names, startedAt: runRec.since, incident, ...(reboot ? { reboot: true } : {}) },
+    run: runRecordOf(runRec),
   });
   setRestorePending(runRec.todo, true);
   (async () => {
@@ -9530,6 +10786,15 @@ function startRestoreRun({ reason, auto, names, todo = names, server, incident =
   return runRec;
 }
 
+/** [runRec] as LOST_RESTORE_FILE keeps it: what the next start of this daemon goes on with. */
+function runRecordOf({ reason, auto, names, since, incident, reboot, from = null, to = null, cut, untold }) {
+  const cuts = cut ? { cut } : untold && untold.length ? { untold } : {};
+  return { reason, auto, names, startedAt: since, incident, ...(reboot ? { reboot: true, from, to, ...cuts } : {}) };
+}
+
+/** When this process began, by the wall clock as it is now: a clock set right since then counts. */
+function daemonStartedAt() { return Math.round(Date.now() - performance.now()); }
+
 async function restoreRunBody(runRec) {
   const { reason } = runRec;
   if (runRec.auto && !runRec.resumed && runRec.incident) {
@@ -9538,9 +10803,14 @@ async function restoreRunBody(runRec) {
       lostRestoreLib.startText({ at: runRec.incident.at, cause: runRec.incident.cause, count: runRec.todo.length }));
   }
   const reg = loadRegistry();
+  if (runRec.reboot && !runRec.cut) {
+    runRec.cut = await cutTurns(runRec.todo.map((n) => reg[n]).filter(Boolean), runRec.from, runRec.untold);
+    if (!shuttingDown) saveLostRestoreState({ run: runRecordOf(runRec) });
+  }
   const entries = lostRestoreLib.restoreOrder(runRec.todo.map((n) => reg[n]).filter(Boolean), transcriptBytes);
   log(`session restore (${reason}): ${entries.length} session(s) to bring back, smallest transcript first,`
     + ` one every ${Math.round(RESTORE_GAP_MS / 100) / 10} s`);
+  let last = null;   // the session before, for the gap its conversation asks for
   const out = await restoreEntries(entries, {
     reason,
     gate: async (entry, i) => {
@@ -9549,10 +10819,14 @@ async function restoreRunBody(runRec) {
       // followed by a look, and the last look comes right before the new-session.
       if (shuttingDown) return 'shutdown';
       if (i > 0) await sleep(RESTORE_GAP_MS);
+      await waitForReading(last);
+      if (shuttingDown) return 'shutdown';
+      await waitForDisks(entry.name, runRec);
       if (shuttingDown) return 'shutdown';
       const memOk = await waitForMemory(entry.name);
       if (shuttingDown) return 'shutdown';
       if (!memOk) return 'memory';
+      last = { name: entry.name, bytes: transcriptBytes(entry) };
       // Never a new-session without the run's own server answering first.
       const look = await tmuxLookNow();
       if (!runRec.server) {
@@ -9598,7 +10872,7 @@ async function restoreRunBody(runRec) {
     // reboot restore had no memory gate and never left anyone behind, so its
     // silence was harmless; the paced one gives up on memory and keeps the rest
     // lost. Kept = the run's sessions still lost now, by either process of it.
-    // One that brought every session back still says nothing.
+    // One that brought every session back has a notice of its own (below).
     //
     // ⚠ AND IT NAMES EVERY SESSION (2026-11-29): back, back without its
     // conversation, kept (can be brought back), and HELD — still lost because
@@ -9615,10 +10889,17 @@ async function restoreRunBody(runRec) {
       const mine = ids ? null : out.held.find((x) => x.name === n);   // tmux would not say: what this run saw
       if (runs || mine) held.push(runs ? { ...heldWhere(runs), name: n } : mine); else kept.push(n);
     }
-    const text = lostRestoreLib.rebootText({
-      total: runRec.names.length, back: backNames, fresh: out.fresh.filter((n) => backNames.includes(n)), kept, held,
-    });
-    if (text) await pushLost('Sessions after the restart', text);
+    const said = {
+      total: runRec.names.length, back: backNames, fresh: out.fresh.filter((n) => backNames.includes(n)),
+      cut: (runRec.cut || []).filter((n) => backNames.includes(n)), from: runRec.from, to: runRec.resumed ? runRec.to : daemonStartedAt(),
+    };
+    const text = lostRestoreLib.rebootText({ ...said, kept, held });
+    // ⚠ ONE NOTICE EITHER WAY (#94). A run that brought every session back said
+    // nothing, and nobody was told that the server had been away, nor which
+    // sessions stand idle in the middle of an answer. Its own kind: nothing is lost.
+    const whole = text ? null : lostRestoreLib.restartText({ ...said, live: out.live });
+    if (text) announceRestart({ kind: 'sessions_lost', title: 'Sessions after the restart', text, cut: said.cut });
+    else if (whole) announceRestart({ kind: 'server_restarted', title: 'The server restarted', text: whole, cut: said.cut });
   }
 }
 
@@ -9628,6 +10909,10 @@ async function restoreRunBody(runRec) {
  * paced, in the background. An automatic run's end push comes from here.
  */
 function resumePendingRestore() {
+  const { notice } = loadLostRestoreState();
+  if (notice && typeof notice.text === 'string') {
+    if (Date.now() - Number(notice.at) < 3_600_000) announceRestart(notice); else saveLostRestoreState({ notice: null });
+  }
   const pending = sessreg.pendingRows(loadRegistry());
   if (!pending.length) { if (loadLostRestoreState().run) saveLostRestoreState({ run: null }); return; }
   const rec = loadLostRestoreState().run || null;
@@ -9643,6 +10928,7 @@ function resumePendingRestore() {
         reason: 'resume', auto: !!(rec && rec.auto), names, todo, server: look.here,
         incident: rec && rec.incident ? rec.incident : null, resumed: true, since: rec && Number(rec.startedAt),
         reboot: !!(rec && (rec.reboot === true || rec.reason === 'reboot')),
+        more: rec ? { from: rec.from, to: rec.to, cut: Array.isArray(rec.cut) ? rec.cut : undefined, untold: untoldCuts({ run: rec }) } : {},
       });
     } catch (e) { log(`session restore (resume): failed: ${e.message}`); } finally { lostRestore.starting = false; }
   })();
@@ -10037,11 +11323,14 @@ async function restartHold(name, { force = false, panePid = null, rec = null } =
   const exitSaid = lookSaid || !!(rec && rec.exitDialogAt && Date.now() - rec.exitDialogAt < EXIT_DIALOG_HOLD_MS);
   const attached = ((await attachedCount(name)) || 0) > 0;
   const stateWord = st ? st.state : null;
+  // One that still reads its conversation and has drawn nothing (resumeHold) runs no turn, whatever its last run left:
+  // somebody may restart it. The sweep leaves it: it would only read all of that again.
+  const blank = (gate.starting === 'loading' || gate.starting === 'over') && (resumeStarts.get(name) || {}).shows === 'nothing';
   const word = runtimeLib.safePointHold({
     // A session that never ran a turn is idle for a send but is held for a
     // restart as before: whether `claude --resume` reopens a file with no
     // message in it is unproven, and a failed relaunch leaves a shell.
-    state: stateWord === 'running' || gate.idle === false || gate.noTurnYet ? 'running' : stateWord,
+    state: blank && !gate.noTurnYet ? (rec && rec.by !== 'sweep' ? 'idle' : 'running') : stateWord === 'running' || gate.idle === false || gate.noTurnYet ? 'running' : stateWord,
     dialog,
     draft,
     bg: bg.total > 0 || !!bg.stale || exitSaid,
@@ -10772,11 +12061,15 @@ function relaunchCommandFor(name, id, argv) {
  * a wait for the composer. A shell prompt with no Claude under the pane is a
  * launch that failed, said at once rather than at the end of the grace.
  */
-async function relaunchInPane(name, { cwd, command, id }) {
+async function relaunchInPane(name, { cwd: worksIn, command, id }) {
+  // Where it was started, never where it works now (#93), as every relaunch.
+  const transcript = findTranscriptFile(id);
+  const cwd = await launchFolderFor({ name, launchCwd: (registryCached()[name] || {}).launchCwd, cwd: worksIn }, transcript, 'restart');
   const r = await run('tmux', ['respawn-pane', '-k', '-t', `=${name}:`, '-c', tmuxDir(cwd), command]);
   if (r.err) return { ok: false, reason: `tmux: ${(r.stderr || r.err.message || '').trim().slice(0, 120)}` };
   markLaunching(name);
-  registryAdd(name, { cwd, claudeSessionId: id, restoredAt: Math.floor(Date.now() / 1000) });
+  markResuming(name, transcript);
+  registryAdd(name, { cwd, launchCwd: cwd, claudeSessionId: id, restoredAt: Math.floor(Date.now() / 1000) });
   const by = Date.now() + STARTUP_GRACE_MS;
   while (Date.now() < by) {
     await sleep(250);
@@ -10786,6 +12079,7 @@ async function relaunchInPane(name, { cwd, command, id }) {
       // Only now is the session ON the current generation: a relaunch that
       // failed leaves the row reading `stale`, as it is.
       registryAdd(name, launchGenFields());
+      if (resumestart.shows(lines) === 'box') resumeStarts.drop(name);   // a question's caret is none
       return { ok: true };
     }
     if (typing.shellPrompt(lines)) {
@@ -11128,32 +12422,42 @@ async function softEndTick() {
     const st = readSessionState(name);
     if (st && st.transcript) looks.set(name, await headroomRead(`end\n${st.transcript}`, () => accountWait(name, st, seen.paneAt), name));
   }));
-  const now = Date.now();
-  for (const [name, pending] of [...softEnds]) {
+  const now = softEnds.clock ? softEnds.clock() : Date.now();   // a test that lifts this has its own
+  // ⚠ AN END IS WAITED FOR IN HERE, and ticks overlap: another one may have been at a name meanwhile. So each is taken as
+  // it stands by now, and one that is being ended (`ending`), or is on its way into the archive (`begun`), is let be.
+  for (const name of [...softEnds.keys()]) {
+    const pending = softEnds.get(name);
+    if (!pending || pending.ending || (softEnds.begun && softEnds.begun(name))) continue;
     const st = readSessionState(name);
     const look = looks.get(name);
     const over = look ? look.value : null;
     // One that had stopped before it was asked to wrap up may go on with just that message. Its stop calls the end off
     // only once it has got no further by the time it would be ended.
-    const asks = over && !(over.stop && over.since < pending.requestedAt);
+    const asks = over && !(over.stop && over.since < pending.askedAt);
     const { pending: next, action: step } = stepSoftEnd(pending, asks ? 'attention' : st ? st.state : null, now,
       { sessionId: (st && st.sessionId) || null, born: sessionBorn.get(name) || null });
     // And nothing is ended on a transcript that could not be read.
-    const action = step !== 'kill' ? step : over ? 'cancel' : st && st.transcript && !look ? 'wait' : 'kill';
+    const action = step !== 'kill' ? step : over ? 'cancel' : st && st.transcript && !look ? 'wait'
+      // Nor while a message for it waits or was typed a moment ago: it is answered first.
+      : softEnds.waits && softEnds.waits(name, next) ? 'wait' : 'kill';
     if (action === 'kill') {
       // THE ONE HOOK ARCHIVE ADDS TO THIS PATH. A session wound down by
-      // POST /archive gets its card written here, in the instant before the
-      // kill, because that is the last moment its state file, its transcript
-      // path and its session id still exist.
+      // POST /archive gets its card written before it is ended, while its state
+      // file, its transcript path and its session id still exist. That takes as
+      // long as the copy of its conversation does, and nothing here waits for it
+      // (archiveSession): the record of the wind-down stays, and no tick acts on it.
       const intent = archiveIntents.get(name);
       if (intent) {
         log(`soft-end: ${name} settled, archiving`);
         archiveIntents.delete(name);
-        const r = await archiveAndEnd(name, intent).catch((e) => ({ err: e.message }));
-        if (r.err) log(`archive: ${name} could not be archived on settle: ${r.err}`);
+        archiveSession(name, intent);
       } else {
+        // Nothing is waited for between the look above and this kill, so there is no moment in which it could go on unseen.
         log(`soft-end: ${name} settled, ending`);
-        await hardEndSession(name).catch((e) => log(`soft-end kill ${name} failed: ${e.message}`));
+        pending.ending = true;
+        const r = await hardEndSession(name).catch((e) => ({ err: e }));
+        if (r.err) log(`soft-end kill ${name} failed: ${(r.stderr || r.err.message || '').trim()}`);
+        pending.ending = false;   // still there: looked at again
       }
     } else if (action === 'cancel') {
       // A wrap-up that turned into a question is not an archive either: the
@@ -11355,12 +12659,34 @@ function askPendingSince(name, sessionId) {
  *
  * Only `running` is promoted. `idle` means Stop or the idle nudge landed — the
  * turn is over and nothing is being asked — which is also the floor under a
- * sidecar whose clear was somehow missed.
+ * sidecar whose clear was somehow missed. But for a helper's question that was
+ * handed back: its turn is not the session's, and it is asked on the screen of
+ * one that has long ended its own (#65).
  */
 function withPendingQuestion(name, st) {
-  if (!st || st.state !== 'running') return st;
-  const since = askPendingSince(name, st.sessionId) || permPendingSince(name, st.sessionId);
+  if (!st || (st.state !== 'running' && st.state !== 'idle')) return st;
+  const since = st.state === 'idle' ? handedBackSince(name, st.sessionId)
+    : askPendingSince(name, st.sessionId) || permPendingSince(name, st.sessionId);
   return since ? { ...st, state: 'attention', stateSince: since, stateSinceMs: since * 1000 } : st;
+}
+
+/**
+ * And a question that is over does not go on in the flat file.
+ *
+ * Its `attention` is written by a Notification while the dialog is up, and taken back by the next hook event of that session.
+ * After a question that ran out that came 84 s later (measured); after a "No" at the keyboard there is none before the next
+ * prompt. requestEndTick reads the end off the transcript and notes it (`.over`): an `attention` from before that is no longer
+ * said. One from after it is another question's, which stands; and so does one that is parked now, whatever ended beside it.
+ */
+const OVER_SLACK_MS = 1500;      // the note Claude Code sends of a dialog may be on its way while the dialog goes; a new dialog's takes six seconds
+function withQuestionOver(name, st) {
+  if (!st || st.state !== 'attention') return st;
+  const over = permhook.note(STATE_DIR, name, 'over');
+  if (!over || (st.sessionId && over.sessionId !== st.sessionId)) return st;
+  if (st.stateSinceMs == null || st.stateSinceMs > over.at + OVER_SLACK_MS) return st;
+  // `running` is what withPendingQuestion looks at for a question that still stands.
+  const state = over.stopped && !permPendingSince(name, st.sessionId) ? 'idle' : 'running';
+  return { ...st, state, stateSince: Math.floor(over.at / 1000), stateSinceMs: over.at };
 }
 
 /**
@@ -11846,7 +13172,18 @@ function permPendingSince(name, sessionId) {
     const s = Math.floor(Number(r.ts) / 1000);
     if (s && (!since || s < since)) since = s;
   }
-  return since;
+  const back = handedBackSince(name, sessionId);
+  return back && (!since || back < since) ? back : since;
+}
+
+/**
+ * Since when a helper's question that was handed back stands, in seconds, or null: Claude Code asks it in this session itself now,
+ * where nothing says so but the pane. The word stayed `running` while one waited there for two hours (#65).
+ */
+function handedBackSince(name, sessionId) {
+  const [first] = permhook.ofSession(permhook.handedBack(STATE_DIR, name), sessionId)
+    .filter((r) => Date.now() - r.at >= AGENT_REQ_SETTLE_MS);     // a Claude Code that declines it by itself has done so by then
+  return first ? Math.floor(first.at / 1000) : null;
 }
 
 // ---- background agents' permission requests ------------------------------
@@ -11911,14 +13248,13 @@ async function agentReqTick() {
   if (agentReqBusy) return;
   agentReqBusy = true;
   try {
-    let names = [];
-    try { names = fs.readdirSync(path.join(STATE_DIR, permhook.PERM_DIRNAME)); } catch { /* none yet */ }
     const seen = new Set();
-    for (const name of names) {
+    for (const name of permhook.names(STATE_DIR)) {
       let reqs;
       try {
         reqs = permhook.liveRequests(STATE_DIR, name)
           .filter((r) => r.agentId && r.tool !== 'AskUserQuestion' && r.tool !== 'ExitPlanMode');
+        if (reqs.length) reqs = permhook.ofSession(reqs, (readSessionState(name) || {}).sessionId);
       } catch { continue; }
       if (!reqs.length) continue;
       seen.add(name);
@@ -11938,6 +13274,9 @@ async function agentReqTick() {
         if (now - r.ts < AGENT_REQ_SETTLE_MS) continue;
         if (now - r.ts >= AGENT_REQ_PASS_MS) {
           const ok = await permhook.pass(STATE_DIR, name, r);
+          // Claude Code asks it in the session itself now, or declines it by itself. The first is a question to a person like
+          // any other, and is said once (#65); of the second the helper's transcript tells within a tick (requestEndTick).
+          if (ok) permhook.keepHandedBack(STATE_DIR, name, r, Date.now());
           log(`agent-requests: ${name}: ${r.agentType || 'agent'} ${r.tool} unanswered for ${Math.round((now - r.ts) / 60000)} min — handed back to Claude Code${ok ? '' : ' (the hook did not take it)'}`);
           continue;
         }
@@ -11956,8 +13295,282 @@ async function agentReqTick() {
     agentReqBusy = false;
   }
 }
+
+// ---- when a question is over ----------------------------------------------
+//
+// Nothing tells the hook of a question that ran out or was refused at the keyboard (lib/requestend.js says what does). So every
+// parked request is looked up in the transcript of whoever asked, two seconds apart while there is one, and taken away once its
+// call has a result: the hook leaves, the registry and the session's word follow, and the alert tick takes the notice down on
+// every device.
+//
+// ⚠ ONE LOOK A SESSION, AND NOBODY WAITS LONGER THAN A SECOND FOR IT. A read may hang (a disk that stopped answering), and all
+// looks in one line held every answer to every session behind that one. So a look that does not come back is left alone: its
+// session has no other meanwhile, and its answers go as they did before there were any looks.
+const looks = new Map();             // name -> { at, done }: the look that is under way there
+const LOOK_WAIT_MS = 1000;
+const LOOKS_HUNG_MAX = 4;            // each holds one of the threads that all file work here is done by
+const askers = new Map();            // name -> Map(file -> what follow() has of it), while a question there needs it
+const helperAsks = new Map();        // name -> Map(id -> { r, goneAt }): helpers' requests, and for a moment those that went by themselves
+const hookAsks = new Map();          // name -> Map(id -> { r, goneAt }): all requests, likewise, for how they ended
+const backQuiet = new Map();         // id of a handed-back request -> ticks in a row in which its session showed no question
+const helperStops = new Map();       // name -> { at } of a session that stands still since a helper's question was refused
+const HELPER_GONE_MS = 10_000;
+const BACK_SETTLE_MS = 10_000;
+const STAND_MS = Number(process.env.HUGINN_STAND_MS) || 15_000;
+const STAND_TICKS = 3;
+const DECLINED_KEEP_MS = 15 * 60_000;
+let requestEndBusy = false;
+let questionsEnded = false;          // since the alerts last looked
+
+/** What the transcript of the agent that made `r` says, up to now; or null. `files`: those of this look. */
+async function askerOf(files, st, r) {
+  const file = requestEnd.fileOf(st.transcript, r);
+  if (!file) return null;
+  const t = await requestEnd.follow(files.now.get(file) || files.had.get(file) || null, file, { since: r.ts });
+  if (t) files.now.set(file, t); else files.now.delete(file);
+  return t;
+}
+/** Has the question ended, by that? endOf's answer, or null. A file that has not changed is asked once, and once its word is final. */
+async function endOfRequest(files, st, r) {
+  const t = await askerOf(files, st, r);
+  if (!t) return null;
+  const key = `${r.id || r.tool}@${r.ts}`;
+  t.asked = t.asked || new Map();
+  if (t.asked.get(key) === t.rev) return null;
+  const end = requestEnd.endOf(t, r);
+  if (end) end.how = requestEnd.howOf(t, r);
+  if (!end && Date.now() - t.readAt > requestEnd.SETTLE_MS + 1000) t.asked.set(key, t.rev);
+  return end;
+}
+
+/**
+ * How the questions that are gone came to their end, for those who still have them on a card or in a notice: `blocked` (Claude Code took
+ * it back by itself: it did not run), `refused` or `answered`. Only what the transcript says, or the answer that was given here; of any
+ * other nothing is said, and after a restart of the daemon neither.
+ */
+const questionsOver = new Map();     // id -> { name, fingerprint, how, at }
+const OVER_KEPT_MS = 10 * 60_000;
+const OVER_MOST = 200;
+const isObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+function questionOver(name, id, fingerprint, how, at = Date.now()) {
+  // The answer that was given here is known first, and is what the transcript then shows the result of.
+  if (!questionsOver.has(id)) questionsOver.set(id, { name, fingerprint, how, at });
+  for (const [k, o] of questionsOver) if (questionsOver.size > OVER_MOST || Date.now() - o.at > OVER_KEPT_MS) questionsOver.delete(k);
+}
+const overOf = (name) => [...questionsOver].filter(([, o]) => o.name === name && Date.now() - o.at <= OVER_KEPT_MS);
+/** `questionsOver` of an answer that has the questions of `name` in it. Empty it is there as well: an app then knows that it can wait for it. */
+const overFor = (name) => ({ questionsOver: overOf(name).map(([id, o]) => ({ id, how: o.how, at: o.at })) });
+const ENDED_WORDS = {
+  blocked: 'Claude Code blocked it by itself, as nobody had answered in time: it did not run', answered: 'that question has already been answered',
+  refused: 'that question has already been answered with No',
+};
+/** How the last question of `name` ended that `is` finds, for the refusal of an answer to it: `{ended}`, or nothing where that is not known. */
+function endedBy(name, is) {
+  const [, o] = overOf(name).reverse().find(([id, one]) => is(id, one)) || [];
+  return o ? { ended: o.how } : {};
+}
+/** The refusal of an answer to a question that is not there any more. */
+function goneAnswer(name, is, error) {
+  const how = endedBy(name, is);
+  return { ok: false, reason: 'gone', error: ENDED_WORDS[how.ended] || error, ...how };
+}
+
+/** The dialogs of the main thread alone leave a second trace; one whose hook is gone has only that. */
+const SIDECAR_OF = { AskUserQuestion: 'ask', ExitPlanMode: 'plan' };
+function sidecarAsks(name, reqs) {
+  return Object.entries(SIDECAR_OF).flatMap(([tool, kind]) => {
+    const s = reqs.some((r) => r.tool === tool) ? null : readSidecar(kind, name);
+    const ts = s && Number(s.ts) * 1000;
+    return ts && s.input && typeof s.input === 'object' && Date.now() - ts < SIDECAR_TTL_MS
+      ? [{ tool, input: s.input, ts, sessionId: s.sessionId || null, agentId: null }] : [];
+  });
+}
+/** Its times are whole seconds: one of the second in which another ended may be the next question's, and waits for a moment. */
+function dropSidecar(name, r, at) {
+  const kind = SIDECAR_OF[r.tool];
+  const s = kind && readSidecar(kind, name);
+  if (!s || Number(s.ts) * 1000 > at) return;
+  if (Number(s.ts) * 1000 + 999 >= at && (Date.now() - at < 3000
+    || permhook.liveRequests(STATE_DIR, name).some((o) => o.tool === r.tool && o.id !== r.id))) return;
+  for (const d of [`.${kind}`, kind]) try { fs.unlinkSync(path.join(STATE_DIR, d, name)); } catch { /* the other spelling */ }
+}
+
+/** What a dialog has and nothing else there: a caret at an answer, or the keys that it takes. */
+const DIALOG_ROW_RE = /^\s*[❯>]\s*\d+\.\s|\besc to \w|\benter to \w|do you want to/i;
+/** Is Claude Code gone from the pane? Only when nothing on it is of a question, and another program than Claude Code reads there. */
+async function claudeIsGone(name, lines) {
+  if (!lines || detectPrompt(lines) || lines.some((l) => DIALOG_ROW_RE.test(l))) return false;
+  const { err, stdout } = await run('tmux', ['display-message', '-p', '-t', `=${name}:`, '#{pane_pid}']);
+  const pid = Number(stdout);
+  if (err || !(pid > 0)) return false;
+  const reader = paneReader(pid, procParents());
+  return !(reader && reader.claude);
+}
+
+/** One session's questions: takes away those that are over. True when one went. */
+async function endQuestions(name, files) {
+  const st = readSessionState(name);
+  if (!st || !st.transcript) return false;
+  const live = permhook.ofSession(permhook.liveRequests(STATE_DIR, name), st.sessionId);
+  const back = permhook.ofSession(permhook.handedBack(STATE_DIR, name), st.sessionId);
+  const helpers = helperAsks.get(name) || new Map();
+  let went = false;
+  let seen = null;
+  // One picture for all of them, but none from before a read that took its time.
+  const pane = async () => { if (!seen || Date.now() - seen.at > LOOK_WAIT_MS) seen = { lines: await paneLines(name), at: Date.now() }; return seen.lines; };
+  const asks = hookAsks.get(name) || new Map();
+  const tell = (r, end) => {
+    if (end.how) questionOver(name, r.id, questionsLib.printOf(r), end.how, end.at);
+    asks.delete(r.id);
+  };
+  const ended = async (r, end) => {
+    if (r.id) { permhook.drop(STATE_DIR, name, r.id); tell(r, end); }
+    dropSidecar(name, r, end.at);
+    helpers.delete(r.id);
+    backQuiet.delete(r.id);
+    const sessionId = r.sessionId || st.sessionId;
+    // A helper's end says nothing of a question of the session's own, which may have no request here at all: only a pane without
+    // any does.
+    if (!r.agentId || end.gone || paneIdleFor(await pane())) {
+      const was = permhook.note(STATE_DIR, name, 'over');
+      if (!was || was.sessionId !== sessionId || was.at < end.at) {
+        permhook.setNote(STATE_DIR, name, 'over', { sessionId, at: end.at, stopped: !r.agentId && end.stopped });
+      }
+    }
+    if (r.agentId && end.denied) permhook.setNote(STATE_DIR, name, 'declined', { sessionId, agentType: r.agentType || null, at: end.at });
+    went = true;
+    log(`questions: ${name}: ${r.agentId ? `${r.agentType || 'agent'} ` : ''}${r.tool} is over${end.denied ? ' (refused)' : ''}`);
+  };
+  const here = new Set();
+  for (const r of [...live, ...back, ...sidecarAsks(name, live)]) {
+    if (r.id) { here.add(r.id); asks.set(r.id, { r, goneAt: null }); }
+    if (r.agentId) helpers.set(r.id, { r, goneAt: null });
+    const end = await endOfRequest(files, st, r);
+    if (end) { await ended(r, end); continue; }
+    if (!r.at) continue;
+    // Handed back, and the session shows its prompt box and no question, or a shell, with Claude Code gone: whatever became of
+    // it, there is nothing to answer.
+    const settled = Date.now() - r.at >= BACK_SETTLE_MS;
+    const idle = settled && paneIdleFor(await pane());
+    const gone = settled && !idle && await claudeIsGone(name, await pane());
+    const quiet = idle || gone ? (backQuiet.get(r.id) || 0) + 1 : 0;
+    backQuiet.set(r.id, quiet);
+    if (quiet >= STAND_TICKS) await ended(r, { at: Date.now(), denied: false, stopped: false, gone });
+  }
+  // One that went by itself was answered here, or its helper is gone. If it was refused, that may have stopped the session.
+  for (const [id, h] of helpers) {
+    if (here.has(id)) continue;
+    h.goneAt = h.goneAt || Date.now();
+    const end = await endOfRequest(files, st, h.r);
+    if (end && end.denied) await ended(h.r, end);
+    else if (end || Date.now() - h.goneAt > HELPER_GONE_MS) helpers.delete(id);
+  }
+  if (helpers.size) helperAsks.set(name, helpers); else helperAsks.delete(name);
+  // Claude Code ends the hook of a dialog that is over, so that its request is gone before anything here has looked: how it ended is still told.
+  for (const [id, h] of asks) {
+    if (here.has(id)) continue;
+    h.goneAt = h.goneAt || Date.now();
+    const end = questionsOver.has(id) ? {} : await endOfRequest(files, st, h.r);
+    if (end) { tell(h.r, end); went = went || !!end.how; } else if (Date.now() - h.goneAt > HELPER_GONE_MS) asks.delete(id);
+  }
+  if (asks.size) hookAsks.set(name, asks); else hookAsks.delete(name);
+  return went;
+}
+
+/**
+ * A helper's question was refused: does the whole session stand still since (#65)? It has the shape of an interrupted turn: the
+ * prompt box and no spinner, no answer in the session's transcript after it, and no word from the hook that the turn is over. So
+ * the word stays `running`, and stayed so for seven hours in a night. Said once, through the list and the alerts alone: nothing
+ * is asked on the pane, so a message is not held (as with startRequestSince).
+ */
+async function standsStill(name, files) {
+  const d = permhook.note(STATE_DIR, name, 'declined');
+  if (!d) return helperStops.delete(name);
+  const done = () => { permhook.setNote(STATE_DIR, name, 'declined', null); return helperStops.delete(name); };
+  const st = readSessionState(name);
+  if (!st || !st.transcript || (d.sessionId && st.sessionId !== d.sessionId) || st.state === 'idle') return done();
+  const t = await askerOf(files, st, { sessionId: st.sessionId, ts: d.at });
+  const lines = await paneLines(name);
+  // Under a turn that is over stands how long it took, with the spinner's own sign.
+  const spins = lines && paneLib.parseSpinner(lines);
+  const rests = !!lines && paneIdleFor(lines) && (!spins || / · done \d/.test(spins));
+  if ((t && t.answers.some((a) => a.at > d.at)) || (d.stands && (st.stateSinceMs > d.stands || (lines && !rests)))) return done();
+  if (d.stands) { const had = helperStops.has(name); helperStops.set(name, { at: d.stands }); return !had; }
+  if (Date.now() - d.at > DECLINED_KEEP_MS) return done();
+  const ticks = rests && Date.now() - d.at >= STAND_MS ? (d.ticks || 0) + 1 : 0;
+  if (ticks < STAND_TICKS) {
+    if (ticks !== (d.ticks || 0)) permhook.setNote(STATE_DIR, name, 'declined', { ...d, ticks });
+    return false;
+  }
+  const at = Date.now();
+  permhook.setNote(STATE_DIR, name, 'declined', { ...d, stands: at });
+  helperStops.set(name, { at });
+  log(`questions: ${name} stands still since a helper's question was refused`);
+  return true;
+}
+
+/** The look at one session: the one that is under way, or a new one. */
+function lookAt(name) {
+  if (looks.has(name)) return looks.get(name).done;
+  const now = Date.now();
+  if ([...looks.values()].filter((l) => now - l.at > LOOK_WAIT_MS).length >= LOOKS_HUNG_MAX) return Promise.resolve();
+  const look = { at: now, done: null };
+  looks.set(name, look);
+  look.done = (async () => {
+    const files = { had: askers.get(name) || new Map(), now: new Map() };
+    try {
+      const went = await endQuestions(name, files);
+      const stood = await standsStill(name, files);
+      if (went || stood) { questionsEnded = true; wakePane(name); }
+    } catch (e) { log(`questions: could not look at ${name}: ${e.message}`); }
+    if (files.now.size) askers.set(name, files.now); else askers.delete(name);
+    looks.delete(name);
+    if (!requestEndBusy) tellOfEnds();
+  })();
+  return look.done;
+}
+/** The notices go now, not with the next tick. Not waited for: an answer may be waiting for the look. */
+function tellOfEnds() {
+  if (!questionsEnded) return;
+  questionsEnded = false;
+  alertTickSoon();
+}
+/** `done`, or that much time. */
+async function atMost(ms, done) {
+  let t;
+  await Promise.race([done, new Promise((ok) => { t = setTimeout(ok, Math.max(0, ms)); })]);
+  clearTimeout(t);
+}
+/** Before an answer: does its question still stand? By a look that begins now, if there is one within a second. */
+async function lookBeforeAnswer(name) {
+  const by = Date.now() + LOOK_WAIT_MS;
+  if (looks.has(name)) await atMost(by - Date.now(), looks.get(name).done);
+  if (!looks.has(name)) await atMost(by - Date.now(), lookAt(name));
+}
+
+async function requestEndTick() {
+  if (requestEndBusy) return;
+  requestEndBusy = true;
+  try {
+    const names = [...new Set([...permhook.names(STATE_DIR), ...sidecarNames()])].filter((n) => NAME_RE.test(n));
+    for (const name of names) if (!looks.has(name)) await atMost(LOOK_WAIT_MS, lookAt(name));
+    for (const m of [helperStops, helperAsks, hookAsks, askers]) for (const name of m.keys()) if (!names.includes(name) && !looks.has(name)) m.delete(name);
+    if (!names.length) backQuiet.clear();
+    permhook.sweepLinks(STATE_DIR, { sessionOf: (name) => (readSessionState(name) || {}).sessionId });
+  } catch (e) {
+    log(`questions: tick failed: ${e.message}`);
+  } finally {
+    requestEndBusy = false;
+    tellOfEnds();
+  }
+}
+/** The sessions with a question or a plan of their own on the screen, by the title hook's notes. */
+function sidecarNames() {
+  return ['.ask', '.plan', 'ask', 'plan'].flatMap((d) => { try { return fs.readdirSync(path.join(STATE_DIR, d)); } catch { return []; } })
+    .filter((n) => fs.existsSync(path.join(STATE_DIR, n)));
+}
 {
-  const t = setInterval(marked('agent requests', () => agentReqTick()), AGENT_REQ_TICK_MS);
+  const t = setInterval(marked('agent requests', async () => { await requestEndTick(); await agentReqTick(); }), AGENT_REQ_TICK_MS);
   if (t.unref) t.unref();
 }
 
@@ -12043,8 +13656,64 @@ function promptFor(name, lines, { body = false } = {}) {
     }
   }
 
+  if (prompt) {
+    const { waitsMs, tail, ...rest } = prompt;   // eslint-disable-line no-unused-vars
+    const waitsUntil = waitsUntilOf(name, prompt);
+    prompt = { ...rest, ...(waitsUntil ? { waitsUntil } : {}) };
+    // The words are read in a notice, and say first what is wanted (lib/askwords.js).
+    if (body && !sidecar) Object.assign(prompt, askWords.bodyWords({ ...prompt, tail }, { command: tail ? commandOnPane(name, tail) : null }));
+  }
+
   const planPending = parsePlanSidecar(readSidecar('plan', name));
   return { prompt, ask, planPending };
+}
+
+/**
+ * Until when the question on the pane waits (ms), where its dialog counts down; or null. The dialog says how long, in whole
+ * seconds: the first reading stands for that question, so that the time does not move with every look.
+ */
+const waitsKnown = new Map();        // name -> { fingerprint, until }
+function waitsUntilOf(name, prompt) {
+  if (!prompt || !Number.isFinite(prompt.waitsMs)) { waitsKnown.delete(name); return null; }
+  const fingerprint = promptFingerprint(prompt);
+  const until = Date.now() + prompt.waitsMs;
+  const k = waitsKnown.get(name);
+  if (k && k.fingerprint === fingerprint && Math.abs(k.until - until) < 5000) return k.until;
+  if (waitsKnown.size > 500) waitsKnown.clear();
+  waitsKnown.set(name, { fingerprint, until });
+  return until;
+}
+
+/** The one command waiting in this session that ends as the pane's does, or null: two that do are told apart by nobody. */
+function commandOnPane(name, tail) {
+  try {
+    const all = [...permhook.liveRequests(STATE_DIR, name), ...permhook.handedBack(STATE_DIR, name)]
+      .map((r) => r.input && r.input.command).filter((c) => askWords.endsWith(c, tail));
+    return new Set(all).size === 1 ? all[0] : null;
+  } catch { return null; }
+}
+
+/**
+ * What only the dialog says of a request: until when it waits (`waitsUntil`), and that Claude Code asks because of what the
+ * command deletes (`removes`). It is said of the one request whose dialog this can be, else of none.
+ */
+function saidOnPane(name, lines, questions) {
+  const asked = questions.filter((q) => q.kind === 'permission' && (!q.agentId || agentReqAttached(name, q.id)));
+  if (!lines || !asked.length) return questions;
+  let prompt = null;
+  try { prompt = detectPrompt(lines, { body: true }); } catch { /* unreadable: nothing is said */ }
+  if (!prompt || !(prompt.removes || Number.isFinite(prompt.waitsMs))) return questions;
+  const region = permhook.dialogRegion(lines);
+  // Also when it is the only one: the dialog may be that of one which has just ended. A command of several rows is drawn beside a
+  // margin, and of a tall one only the end is there.
+  const drawn = prompt.tail || (permhook.dialogCommandBlock(region) || '').replace(/^\s*│ ?/gm, '');
+  const its = asked.filter((q) => permhook.matchesPrompt({ tool: q.toolName, input: q.input }, prompt, region)
+    || askWords.endsWith(q.input.command, drawn));
+  if (its.length !== 1) return questions;
+  const waitsUntil = waitsUntilOf(name, prompt);
+  if (waitsUntil) its[0].waitsUntil = waitsUntil;
+  if (prompt.removes) its[0].removes = true;
+  return questions;
 }
 
 /**
@@ -12080,15 +13749,111 @@ function questionsFor(name, lines = null) {
     && askRaw.input && typeof askRaw.input === 'object';
   const planRaw = readSidecar('plan', name);
   const planOk = planRaw && (!sid || !planRaw.sessionId || planRaw.sessionId === sid);
-  return questionsLib.buildQuestions({
+  return whoAsked(reqs, saidOnPane(name, lines, questionsLib.buildQuestions({
     requests: reqs,
     askInput: askOk ? askRaw.input : null,
-    plan: planOk ? parsePlanSidecar(planRaw) : null,
+    plan: planOk ? parsePlanSidecar(planRaw, { whole: true }) : null,
     paneIdle: paneIdleFor(lines),
     // And what this session's Claude asked huginn for: a new session (kind
     // `session`, lib/sessionreq.js), parked by the start_session tool.
     sessionRequests: sessionreq.liveRequests(STATE_DIR, { kind: 'session', id: name }),
-  });
+  })));
+}
+
+/**
+ * The permissions among `questions` say with their fingerprint who asks as well (lib/questions.js askedBy); `asked` is of what is asked alone.
+ *
+ * `askedPrints`: what was asked with a fingerprint that went out lately, only so that a refusal can say that the same is asked by another.
+ */
+const askedPrints = new Map();       // fingerprint -> { asked, at }
+const ASKED_PRINTS_MS = 10 * 60_000;
+function whoAsked(reqs, questions) {
+  const now = Date.now();
+  for (const q of questions) {
+    if (q.kind !== 'permission') continue;
+    q.asked = q.fingerprint;
+    q.fingerprint = questionsLib.askedBy(q.asked, { agentId: q.agentId, cwd: (reqs.find((r) => r.id === q.hookId) || {}).cwd });
+    askedPrints.delete(q.fingerprint);
+    askedPrints.set(q.fingerprint, { asked: q.asked, at: now });
+  }
+  for (const [f, { at }] of askedPrints) { if (now - at <= ASKED_PRINTS_MS) break; askedPrints.delete(f); }
+  return questions;
+}
+/** Is an answer with `fingerprint` about what `q` asks, whoever asked it? */
+const asksTheSame = (q, fingerprint) => q.fingerprint === fingerprint
+  || (q.kind === 'permission' && q.asked === (askedPrints.get(fingerprint) || { asked: fingerprint }).asked);
+/**
+ * And is it for `q`, and for no other's question that reads the same? The daemon before this one sent fingerprints without the asker:
+ * such an answer counts for what was already asked then, and for nothing newer.
+ */
+const isAnswerTo = (q, fingerprint) => q.fingerprint === fingerprint
+  || (q.asked === fingerprint && q.since < Date.now() - process.uptime() * 1000);
+
+/**
+ * What a session that waits asks, for its row in the list: `{text, since, waitsUntil?}` (ms), or null. The words are the notice's,
+ * in one line (lib/askwords.js), a password hidden as there.
+ *
+ * ⚠ EVERY CLIENT POLLS THAT LIST. So nothing is asked of tmux for this: `lines` is the pane where the list has it, and one look at
+ * its files and rows stands for as long as neither changes, for ROW_ASKS_MS at the most (who asks may be gone without a trace).
+ * What only the pane says, the list that has no panes knows from the one that had.
+ */
+const ROW_ASKS_MS = 5_000;
+const rowAsks = new Map();           // name -> { key, lines, at, it }
+const askFilesOf = (name) => [path.join('.perm', name), path.join('.ask', name), path.join('.plan', name), path.join(sessionreq.START_DIRNAME, 'session', name)];
+function asksOf(r, lines) {
+  if (r.state !== 'attention' || r.needs === 'account') { rowAsks.delete(r.name); return null; }
+  const key = [r.createdAt, r.claudeSessionId, r.stateSince, r.helperStopped, r.helperAsks, ...askFilesOf(r.name).map((f) => {
+    const st = fs.statSync(path.join(STATE_DIR, f), { throwIfNoEntry: false });
+    return st ? st.mtimeMs : 0;
+  })].join();
+  const had = rowAsks.get(r.name);
+  const same = !!had && had.key === key;
+  const now = Date.now();
+  if (!(same && (!lines || lines === had.lines) && now - had.at < ROW_ASKS_MS)) {
+    let it = askedOnRow(r, lines);
+    const kept = !lines && same && had.it && (it ? it.id === had.it.id : had.it.pane) ? had : null;
+    if (kept) it = kept.it;
+    // The hook hands its question back to the terminal after an hour, and the very same dialog goes on standing there: nobody has
+    // answered, and it is asked since then in those words.
+    else if (it && it.pane && had && had.it && had.it.print && had.it.print === it.print && had.at0 === r.stateSince) it = { ...it, text: had.it.text, since: had.it.since };
+    rowAsks.set(r.name, { key, lines: kept ? kept.lines : lines, at: now, it, at0: r.stateSince });
+  }
+  const { it } = rowAsks.get(r.name);
+  return it && { text: it.text, since: it.since, ...(it.waitsUntil ? { waitsUntil: it.waitsUntil } : {}) };
+}
+
+/** The look itself: `{id, text, since, waitsUntil?, pane?, print?}` or null. `pane`: nothing but the pane says it; `print`: of the dialog it stands in. */
+function askedOnRow(r, lines) {
+  const since = (r.stateSince || Math.floor(Date.now() / 1000)) * 1000;
+  if (r.helperStopped) return { id: 'stopped', text: questionsLib.HELPER_STOPPED, since };
+  let prompt = null;
+  try { prompt = lines ? detectPrompt(lines) : null; } catch { /* unreadable */ }
+  const region = prompt ? permhook.dialogRegion(lines) : '';
+  const shown = (list) => (prompt ? list.filter((x) => permhook.matchesPrompt({ tool: x.toolName || x.tool, input: x.input }, prompt, region)) : []);
+  // A helper's in the background is not what this session asks (agentReqTick).
+  const all = questionsFor(r.name, lines).filter((q) => !q.agentId || agentReqAttached(r.name, q.id));
+  const on = all.length > 1 ? shown(all) : all;
+  const q = on.length === 1 ? on[0] : all[0];
+  // The dialog it stands in: only a command's shows for certain whose it is. Of another tool's it is the last one seen while it alone waited.
+  const its = q && prompt && on.length === 1 && (q.toolName === 'Bash' ? shown([q]).length > 0 : all.length === 1);
+  if (q) return { id: q.id, text: questionsLib.lineOf(q), since: q.since || since, waitsUntil: q.waitsUntil, print: its ? promptFingerprint(prompt) : null };
+  const waitsUntil = lines ? waitsUntilOf(r.name, prompt) : null;
+  // A helper's that nobody answered from the apps, and that Claude Code asks here now: named only where it is that very one.
+  const back = r.helperAsks ? permhook.ofSession(permhook.handedBack(STATE_DIR, r.name), r.claudeSessionId) : [];
+  if (back.length) {
+    const its = lines ? shown(back) : back;
+    const one = its.length === 1 && its[0];
+    return { id: one ? one.id : 'back', since: one ? one.at : back[0].at, waitsUntil,
+      text: one ? questionsLib.lineOf({ ...one, kind: 'permission', toolName: one.tool, agentId: one.agentId || 'helper' }) : questionsLib.HELPER_ASKS };
+  }
+  const note = readSidecar('ask', r.name);
+  const asked = note && (!note.sessionId || !r.claudeSessionId || note.sessionId === r.claudeSessionId) && Date.now() - Number(note.ts) * 1000 < SIDECAR_TTL_MS
+    ? parseAskSidecar(note) : null;
+  if (asked && asked.questions.length && paneIdleFor(lines) !== true) return { id: `ask-${note.ts}`, text: askWords.row(asked.questions[0].question), since: Number(note.ts) * 1000 };
+  // Its rows are the person's e-mail addresses.
+  if (lines && accountDialogUp(lines)) return { id: 'account', pane: true, text: 'Was started with another account, and asks how to go on.', since };
+  if (!prompt || !prompt.question) return null;
+  return { id: 'pane', pane: true, text: askWords.dialogLine(region, permhook.dialogCommandBlock(region), prompt) || askWords.row(prompt.question), since, waitsUntil, print: promptFingerprint(prompt) };
 }
 
 /** A chat's questions: only start_session requests — a `claude -p` run draws no dialog. */
@@ -12098,9 +13863,13 @@ function chatQuestionsFor(chatId) {
   });
 }
 
-/** The screen hash with the registry folded in, so a parked long poll wakes when a question arrives or leaves. */
-function hashWithQuestions(hash, questions) {
-  const d = questionsLib.digest(questions);
+/**
+ * The screen hash with the registry folded in, so a parked long poll wakes when a question arrives or leaves, and when it becomes known
+ * how one of `name` ended: that may be a moment after it is gone, with nothing new on the pane.
+ */
+function hashWithQuestions(hash, questions, name) {
+  const over = overOf(name).map(([id, o]) => `${id} ${o.how}`).join('|');
+  const d = [questionsLib.digest(questions), over && screenHash(over)].filter(Boolean).join('-');
   return d ? `${hash}-${d}` : hash;
 }
 
@@ -12192,7 +13961,7 @@ async function captureScreen(name, {
     resizeBlocked,
     lines,
     scrollback,
-    hash: hashWithQuestions(screenHash(lines.join('\n') + `|${cx},${cy}`), questions),
+    hash: hashWithQuestions(screenHash(lines.join('\n') + `|${cx},${cy}`), questions, name),
     // The fingerprint travels WITH the prompt so the app never computes it itself.
     // One implementation of "which question is this" means an answer offered on a
     // lock screen and the check that validates it can never disagree about the
@@ -12208,6 +13977,7 @@ async function captureScreen(name, {
         // The registry's view of the same moment (GET /questions serves the same
         // list): a bound entry is what the apps draw the compact card from.
         questions: questions.map(questionsLib.publicQuestion),
+        ...overFor(name),
       };
     })(),
     // ABSENT when no overlay is up, so a session with none serves exactly what
@@ -12300,7 +14070,11 @@ function loadMeta(id, { strict = false, unparsable = null } = {}) {
     if (strict && !(e && e.code === 'ENOENT')) throw e;
     return null;
   }
-  try { return JSON.parse(raw); } catch (e) {
+  try {
+    const m = JSON.parse(raw);
+    if (!m || typeof m !== 'object' || Array.isArray(m)) throw new SyntaxError('it is not a record');
+    return m;
+  } catch (e) {
     if (unparsable) unparsable(e);
     return null;
   }
@@ -12549,12 +14323,27 @@ function transcriptFromMessages(meta, { offset = null, until = null, limit = 400
   };
 }
 
-function listChats() {
+/**
+ * A chat whose record cannot be read any more, as a row of the list, or null: an empty or broken meta.json. It stood in
+ * no list, so nobody could delete it, and it holds up the storage cleanup, which cannot tell which conversation is its.
+ */
+function damagedChat(id) {
+  let broken = false;
+  if (!UUID_RE.test(id) || loadMeta(id, { unparsable: () => { broken = true; } }) || !broken) return null;
+  let at = 0;
+  try { at = Math.floor(fs.statSync(metaPath(id)).mtimeMs / 1000); } catch { /* gone just now */ }
+  return { id, title: 'Damaged chat', mode: 'ask', createdAt: at, updatedAt: at, claudeSessionId: null, turns: 0, running: activeRuns.has(id),
+    pending: 0, sealed: true, damaged: true, lastSnippet: 'Its record on the server is damaged: it cannot be opened, only deleted.' };
+}
+
+/** [damaged]: with those whose record cannot be read (damagedChat), for the list a person sees. */
+function listChats({ damaged = false } = {}) {
   let ids = [];
   try { ids = fs.readdirSync(CHATS_DIR); } catch { /* empty */ }
   const metas = [];
   for (const id of ids) {
     const m = loadMeta(id);
+    if (!m && damaged) { const row = damagedChat(id); if (row) metas.push(row); }
     // Round runs live under their Round, not in the conversation list (see
     // chatStates). They are still openable by id, which is how a report's
     // "show me the run" link works.
@@ -12669,8 +14458,8 @@ function toolInputDigest(input) {
 function startRun(meta, userText) {
   const chatId = meta.id;
   const runsActive = activeRuns.size;
-  if (activeRuns.has(chatId)) return { error: 'chat already has an active run', code: 409 };
-  if (runsActive >= MAX_CONCURRENT_RUNS) return { error: `too many concurrent runs (${runsActive})`, code: 429 };
+  if (activeRuns.has(chatId)) return { error: 'this chat is still working. Wait until it has finished, or stop it', code: 409 };
+  if (runsActive >= MAX_CONCURRENT_RUNS) return { error: `too much is running at once (${runsActive} chats). Wait until one has finished`, code: 429 };
 
   const now = Math.floor(Date.now() / 1000);
   appendMsg(chatId, { type: 'user', text: userText, ts: now });
@@ -13320,6 +15109,9 @@ const DEVICE_WATCH_FILE = path.join(DATA_DIR, 'device-watch.json');
 // loop by the same kind of store as the registry.
 const deviceWatchStore = stateFileLib.open({ file: DEVICE_WATCH_FILE, fallback: () => ({}), log, label: 'device watch' });
 const deviceWatchMemo = new Map(Object.entries(deviceWatchStore.get()));
+/** How long this daemon has listened, and when the run before it was last there (lib/downtime.js). */
+const listenClock = downtimeLib.upClock();
+const aliveMark = downtimeLib.aliveMark(path.join(DATA_DIR, 'alive'), { log });
 /**
  * Saves the memo as it is now, off the loop. A copy: presenceChanges changes the
  * memo's entries in place on every tick, and a write that begins later must not
@@ -13435,7 +15227,7 @@ function activeRunFor(deviceId) {
  */
 function startRemoteRun(meta, userText) {
   const chatId = meta.id;
-  if (activeRuns.has(chatId)) return { error: 'chat already has an active run', code: 409 };
+  if (activeRuns.has(chatId)) return { error: 'this chat is still working. Wait until it has finished, or stop it', code: 409 };
 
   const deviceId = meta.host;
   const device = (deviceState.devices || {})[deviceId];
@@ -13446,9 +15238,9 @@ function startRemoteRun(meta, userText) {
   const workMode = isLocalFamily(meta.model) ? 'generate' : meta.mode;
   const verdict = devicesLib.canRun(device, workMode, now, deviceState);
   if (!verdict.ok) return { error: verdict.reason, code: 409 };
-  if (activeRunFor(deviceId)) return { error: `${device.name} is already running something`, code: 409 };
+  if (activeRunFor(deviceId)) return { error: `${device.name} is already running something else`, code: 409 };
   if ((deviceQueues.get(deviceId) || []).length >= MAX_WORK_QUEUE) {
-    return { error: `${device.name} has too much work queued`, code: 429 };
+    return { error: `${device.name} has too much work waiting`, code: 429 };
   }
 
   const ts = Math.floor(now / 1000);
@@ -13528,11 +15320,16 @@ function devicesTick() {
   // outage is noted): ANY edit is saved, not only a down or an up, or a restart
   // reads a memo that still owes a "back" for an outage closed long ago.
   const memoBefore = JSON.stringify(Object.fromEntries(deviceWatchMemo));
-  const changes = devicesLib.presenceChanges(deviceState, now, deviceWatchMemo);
+  // Nothing was heard while this daemon was not listening, so nobody was silent then either.
+  // No life sign of an earlier run (the first start with this file): nobody can say
+  // the server was away, so silence counts from the last word alone.
+  const own = aliveMark.stoppedAt === null ? {} : { upMs: listenClock.upMs(), runMs: listenClock.runMs() };
+  const changes = devicesLib.presenceChanges(deviceState, now, deviceWatchMemo,
+    { ...own, awayMs: downtimeLib.awayMs({ stoppedAt: aliveMark.stoppedAt, now, runMs: own.runMs }) });
   if (JSON.stringify(Object.fromEntries(deviceWatchMemo)) !== memoBefore) saveDeviceWatchMemo();
   if (changes.down.length || changes.up.length) {
     for (const c of changes.down) {
-      deliverTelegram(devicesLib.watchText('down', c.device, c.quietMs))
+      deliverTelegram(devicesLib.watchText('down', c.device, c.quietMs, c.awayMs))
         .then((ok) => log(`devices: ${c.device.name} offline ${Math.round(c.quietMs / 60_000)} min — telegram ${ok ? 'sent' : 'NOT sent'}`))
         .catch((e) => log(`devices: offline alert failed for ${c.device.name}: ${e.message}`));
     }
@@ -13694,7 +15491,7 @@ function placeRound(rawHost, mode) {
     && typeof devicesLib.MODE_NEEDS[mode] === 'string') ? devicesLib.MODE_NEEDS[mode] : null;
   if (needed === null) return { error: `cannot run ${JSON.stringify(String(mode)).slice(0, 20)} anywhere` };
   if (!devicesLib.scopeCovers(dev.scope, needed)) {
-    return { error: `${dev.name} is enrolled as "${dev.scope}", which cannot run ${mode}` };
+    return { error: `${dev.name} is set to "${dev.scope}", which cannot run ${mode}. That is changed on the computer itself` };
   }
   return { host: rawHost };
 }
@@ -13728,9 +15525,9 @@ function runDateIn(round, ms) {
 
 function buildRound(body) {
   const title = roundsLib.oneLine(body.title, 80);
-  if (!title) return { error: 'title required' };
+  if (!title) return { error: 'give the round a title' };
   const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
-  if (!prompt) return { error: 'prompt required' };
+  if (!prompt) return { error: 'write the prompt: what the round is to do' };
   if (prompt.length > MAX_ROUND_PROMPT) return { error: 'prompt too long' };
   const goal = typeof body.goal === 'string' ? body.goal.trim().slice(0, MAX_ROUND_GOAL) : '';
   const sched = roundsLib.validateSchedule(body.schedule, hostZone());
@@ -13739,7 +15536,7 @@ function buildRound(body) {
   if (placed.error) return { error: placed.error };
   // Rounds run unattended and their report contract assumes a model that holds
   // it under injection pressure — the panel's unanimous answer: never local.
-  if (isLocalFamily(body.model)) return { error: 'local models serve chats only — a Round needs a Claude model' };
+  if (isLocalFamily(body.model)) return { error: 'local models are for chats only. Choose a Claude model for a round' };
   const mv = modelDecision(body.model);
   if (mv.error) return { error: mv.error };
   const ev = effortDecision(body.effort);
@@ -13785,12 +15582,12 @@ function applyRoundPatch(round, body) {
   const r = { ...round };
   if ('title' in body) {
     const t = roundsLib.oneLine(body.title, 80);
-    if (!t) return { error: 'title cannot be empty' };
+    if (!t) return { error: 'the title cannot be empty' };
     r.title = t;
   }
   if ('prompt' in body) {
     const p = typeof body.prompt === 'string' ? body.prompt.trim() : '';
-    if (!p) return { error: 'prompt cannot be empty' };
+    if (!p) return { error: 'the prompt cannot be empty' };
     if (p.length > MAX_ROUND_PROMPT) return { error: 'prompt too long' };
     r.prompt = p;
   }
@@ -13840,7 +15637,7 @@ function applyRoundPatch(round, body) {
   }
   // `r` is a discarded copy, so an error return here leaves the round untouched.
   if ('model' in body) {
-    if (isLocalFamily(body.model)) return { error: 'local models serve chats only — a Round needs a Claude model' };
+    if (isLocalFamily(body.model)) return { error: 'local models are for chats only. Choose a Claude model for a round' };
     const mv = modelDecision(body.model);
     if (mv.error) return { error: mv.error };
     r.model = mv.model;
@@ -13866,7 +15663,7 @@ function applyRoundPatch(round, body) {
  */
 function fireRound(round, { manual = false } = {}) {
   if (round.currentChatId && activeRuns.has(round.currentChatId)) {
-    return { error: 'previous run is still going', code: 409 };
+    return { error: 'the last run of this round is still going', code: 409 };
   }
   // ⚠ A RUN HELD OPEN FOR A USAGE-LIMIT RESET IS STILL GOING. settleRun keeps it
   // as currentChatId and files nothing until the re-run, but it is not in
@@ -13876,13 +15673,13 @@ function fireRound(round, { manual = false } = {}) {
   // nothing will re-run the held one, and refusing would stop the Round for good.
   if (round.currentChatId && waitingForReset(loadMeta(round.currentChatId))
       && loadHeadroomSettings().autoResume !== false) {
-    return { error: 'previous run is waiting for the usage limit to reset', code: 409 };
+    return { error: 'the last run of this round is waiting for the usage limit to reset', code: 409 };
   }
   // Defensive: only reachable by hand-editing the round file — both write
   // paths refuse the local family. The tick records this refusal as an
   // attention run, so the bypass fails closed AND visibly.
   if (isLocalFamily(round.model)) {
-    return { error: 'this Round names a local model, which Rounds refuse — edit it to a Claude model', code: 400 };
+    return { error: 'this round has a local model, and those are for chats only. Choose a Claude model for it', code: 400 };
   }
   const now = Math.floor(Date.now() / 1000);
   const meta = {
@@ -14637,11 +16434,14 @@ async function resolveEmail(creds) {
 async function saveIdentified(label, creds, extra = {}) {
   if (!creds) return null;
   const id = await resolveIdentity(creds);
-  return accounts.save((id && id.email) || label || null, creds, {
+  const slug = accounts.save((id && id.email) || label || null, creds, {
     ...extra,
     orgName: extra.orgName ?? (id && id.orgName) ?? null,
     ...(id && id.uuid ? { accountUuid: id.uuid, taggedId: id.taggedId } : {}),
   });
+  // Its week may have been counted under its token while nobody could say whose that is.
+  if (slug) weekShare.renamed(fingerprint(creds), slug);
+  return slug;
 }
 
 /**
@@ -14768,10 +16568,10 @@ async function refreshProfile(slug) {
 async function notifyRefreshWarning(rec) {
   const at = rec.credentials.claudeAiOauth.refreshTokenExpiresAt;
   const when = new Date(at).toISOString().slice(0, 16).replace('T', ' ');
-  const text = `${rec.email || rec.slug} needs a fresh sign-in by ${when} UTC — its refresh token `
-    + `expires then and huginn cannot renew it after that. Run \`claude auth login\` for that account.`;
+  const text = `${rec.email || rec.slug} needs you to sign in again by ${when} UTC. After that `
+    + `Huginn cannot renew it by itself. Run \`claude auth login\` for this account.`;
   const push = await deliverPush({
-    kind: 'account_refresh', title: 'A saved Claude login is expiring', text, subject: rec.slug,
+    kind: 'account_refresh', title: 'A saved Claude account needs you to sign in again', text, subject: rec.slug,
   });
   // ⚠ THE ANSWER IS WHETHER SOMEBODY GOT IT. This used to answer true however
   // both channels went, and the caller recorded the warning as given — so a host
@@ -15818,7 +17618,7 @@ async function launchProjectSession(tmuxName, cwd, command) {
   // read back anyway, because "should never" is how the rename route got bitten.
   const q = await run('tmux', ['display-message', '-p', '-t', `=${tmuxName}:`, '#S']);
   const created = (q.stdout || '').trim() || tmuxName;
-  registryAdd(created, { cwd, ...launchGenFields() });
+  registryAdd(created, { cwd, launchCwd: cwd, ...launchGenFields() });
   markLaunching(created);
   return { name: created };
 }
@@ -15834,11 +17634,11 @@ async function launchProjectSession(tmuxName, cwd, command) {
  */
 function memberDirProblem(dir, root) {
   let realRoot;
-  try { realRoot = fs.realpathSync(root); } catch { return `the project directory ${root} is not on this host`; }
+  try { realRoot = fs.realpathSync(root); } catch { return `the project directory ${root} is not on the server`; }
   let real;
-  try { real = fs.realpathSync(dir); } catch { return `${dir} is not a directory on this host`; }
-  try { if (!fs.statSync(real).isDirectory()) return `${dir} is not a directory on this host`; } catch {
-    return `${dir} is not a directory on this host`;
+  try { real = fs.realpathSync(dir); } catch { return `${dir} is not a directory on the server`; }
+  try { if (!fs.statSync(real).isDirectory()) return `${dir} is not a directory on the server`; } catch {
+    return `${dir} is not a directory on the server`;
   }
   if (real !== realRoot && !real.startsWith(`${realRoot}/`)) return `${dir} leads outside the project directory`;
   return null;
@@ -17380,7 +19180,7 @@ async function reopenProjectHeld(projectId, project) {
   if (!look.here) return { status: 503, error: 'tmux is not answering right now' };
   // Which conversations run now, for the look below (the test every restore runs).
   const ids = await knownSessionIds();
-  if (ids === null) return { status: 503, error: 'tmux would not say which conversations run now' };
+  if (ids === null) return { status: 503, error: 'it could not be seen which conversations run now. Try again in a moment' };
 
   // Re-read and decided in one synchronous step with the write: the record as it is now.
   const fresh = loadProject(projectId);
@@ -17527,16 +19327,21 @@ const DASHBOARD_WALKS_AT_ONCE = 4;
  * One walk per member however many dashboard polls ask for it: a cold member
  * that two clients poll every five seconds is walked once, and a poll that left
  * before the walk finished finds the same walk, further along, on its next ask.
- * (sessionGraphAsync shares its cache entry between callers; this spares the
- * second caller even the call.)
+ * (the walks share their cache entry between callers; this spares the second
+ * caller even the call.)
+ *
+ * Every poll says that the walk is still wanted; a dashboard nobody has looked at
+ * for a minute and a half stops its cold walks (sessiongraph's stillWanted).
  */
 const overviewWalks = new Map();   // sessionId (or file) -> promise of an overview
 function sharedOverview(file, id) {
   const key = id || file;
   const running = overviewWalks.get(key);
-  if (running) return running;
-  const p = sessionOverviewAsync(file, id).catch(() => null)
+  if (running) { running.asked.at = Date.now(); return running; }
+  const asked = { at: Date.now() };
+  const p = sessionOverviewAsync(file, id, { wanted: () => Math.abs(Date.now() - asked.at) < 90_000 }).catch(() => null)
     .finally(() => { if (overviewWalks.get(key) === p) overviewWalks.delete(key); });
+  p.asked = asked;
   overviewWalks.set(key, p);
   return p;
 }
@@ -17588,6 +19393,50 @@ async function projectRollup(project, sessions = null) {
     capMs: DASHBOARD_CAP_MS,
   });
   return { joined, rows, pending };
+}
+
+/** What stands beside a session's figures and is not of its transcript: it can change while that stands still. */
+const besideTheMap = (sessionId) => ({ meta: sessionMetaView(sessionId), week: weekShare.of(sessionId) });
+
+/** Where what the walks of the sessions came to is kept, so that a restart reads only what is new (lib/keptmaps.js). */
+const SESSION_MAPS_DIR = path.join(DATA_DIR, 'session-maps');
+
+/**
+ * How long a question for a session's map or header waits for a long session to be
+ * counted, before the answer says how far that is. A client of before `progress`
+ * is given longer: what it is told then is an error with the words in it, and its
+ * own patience is 30 s.
+ */
+const MAP_WAIT_MS = 1_500;
+const MAP_WAIT_OLD_MS = 10_000;
+
+/** Answers for a session that is still being counted, and says whether it did. */
+async function stillCounting(res, u, name, st) {
+  const knows = u.searchParams.has('progress');
+  const far = await sessionReadyAsync(st.transcript, st.sessionId, { waitMs: knows ? MAP_WAIT_MS : MAP_WAIT_OLD_MS });
+  if (!far) return false;
+  if (knows) {
+    sendJson(res, 200, { name, claudeSessionId: st.sessionId, sessionId: st.sessionId, pending: true, ...far, ...besideTheMap(st.sessionId) });
+  } else {
+    const share = Math.floor((100 * far.readBytes) / Math.max(1, far.totalBytes));
+    sendJson(res, 409, { error: `Still counting: this is a long session. ${share}% read so far.`, pending: true, ...far });
+  }
+  return true;
+}
+
+/**
+ * A session's whole map as it travels, kept a few seconds: many who ask at once
+ * have it written once and packed once.
+ */
+const MAP_PARCEL_MS = 10_000;
+const mapParcels = new Map();   // sessionId -> {key, it}
+function mapParcel(sessionId, key, make) {
+  const had = mapParcels.get(sessionId);
+  if (had && had.key === key) return had.it;
+  const now = { key, it: packLib.parcel(make()) };
+  mapParcels.set(sessionId, now);
+  setTimeout(() => { if (mapParcels.get(sessionId) === now) mapParcels.delete(sessionId); }, MAP_PARCEL_MS).unref();
+  return now.it;
 }
 
 async function projectDashboard(project) {
@@ -17961,7 +19810,7 @@ async function accountStatus() {
     }
   }
   if (CLAUDE_DIR_OVERRIDDEN) {
-    return { loggedIn: false, error: 'no credentials in the configured Claude directory' };
+    return { loggedIn: false, error: 'nobody is signed in to Claude on the server' };
   }
   return { loggedIn: false, error: parsed ? 'not signed in' : 'could not read auth status' };
 }
@@ -17978,6 +19827,8 @@ const planCache = {
   at: 0, data: null, error: null,
   /** Whose reading `data` is: the name its login is saved under, or would be. Null while nobody knows. */
   of: null,
+  /** The kind of plan it is a reading of (planSize). */
+  size: null,
   /** The look that is on its way (planNow), and how often what is known was let go (forgetPlan). */
   looking: null, forgotten: 0,
 };
@@ -18026,6 +19877,7 @@ async function planNow() {
   if (live && planCache.of && planCache.of !== live) {
     // Until somebody says whose it is, a login goes by its token: this one may only have got its name.
     if (planCache.of === fingerprint(accounts.readActive())) {
+      weekShare.renamed(planCache.of, live);
       planCache.of = live;
       if (planCache.data && planCache.data.account) planCache.data.account.slug = live;
     } else forgetPlan();
@@ -18043,10 +19895,20 @@ async function fetchPlan() {
     if (planCache.forgotten === forgotten) {
       const first = !planLooked();
       Object.assign(planCache, answer);
+      if (answer.data) {
+        weekSignedIn(answer.of, answer.at);
+        weekSaid(answer.of, answer.data, answer.size, answer.at);
+      } else weekSweeps();
       if (first) buddyLooks();
       return;
     }
   }
+}
+
+/** Which plan a login is on, as far as it says: a percent of another one is another amount of work. */
+function planSize(creds) {
+  const o = (creds && creds.claudeAiOauth) || {};
+  return [o.subscriptionType, o.rateLimitTier].filter(Boolean).join(' ') || null;
 }
 
 /** One look at the plan: what of `planCache` it changes. */
@@ -18059,10 +19921,10 @@ async function askPlan() {
     try {
       creds = JSON.parse(fs.readFileSync(CREDENTIALS_PATH, 'utf8'));
     } catch {
-      return { error: 'no credentials on this host' };
+      return { error: 'nobody is signed in to Claude on the server' };
     }
     const token = creds && creds.claudeAiOauth && creds.claudeAiOauth.accessToken;
-    if (!token) return { error: 'not signed in with an OAuth account' };
+    if (!token) return { error: 'not signed in with a Claude account' };
     // The saved login these credentials are, looked up WITH them. `isActive` is
     // judged against the credentials file as it is when asked, so asked after
     // the round trips below it named whoever had signed in meanwhile: the new
@@ -18080,9 +19942,9 @@ async function askPlan() {
     });
     if (resp.status === 401) {
       // The CLI refreshes this token as it runs; a stale one is transient.
-      return { error: 'access token expired, refreshes on the next Claude run' };
+      return { error: 'not up to date: it is renewed the next time Claude runs' };
     }
-    if (!resp.ok) return { error: `plan usage HTTP ${resp.status}` };
+    if (!resp.ok) return { error: `Claude did not say how much is used (HTTP ${resp.status})` };
     const data = normalizePlan(await resp.json());
     /**
      * WHOSE usage this is, cached WITH the numbers.
@@ -18109,7 +19971,7 @@ async function askPlan() {
         subscriptionType: o.subscriptionType || null,
       }
       : null;
-    return { data, of: slug || (id && id.uuid) || null, at: Date.now(), error: null };
+    return { data, of: slug || (id && id.uuid) || null, size: planSize(creds), at: Date.now(), error: null };
   } catch (e) {
     return { error: String((e && e.message) || e).slice(0, 200) };
   } finally { clearTimeout(timer); }
@@ -18129,6 +19991,10 @@ const USAGE_DIR = path.join(DATA_DIR, 'usage');
 const USAGE_LEDGER_FILE = path.join(USAGE_DIR, 'ledger.json');
 /** A request older than this triggers a background sweep; the answer never waits for it. */
 const USAGE_SWEEP_TTL_MS = 60_000;
+/** The first sweep after a start, once no restore is under way (afterRestore). TEST-ONLY knob. */
+const USAGE_FIRST_MS = Math.max(50, Math.min(600_000, Number(process.env.HUGINN_APPD_USAGE_FIRST_MS) || 20_000));
+/** How often a sweep that only the week's shares asked for saves the ledger. TEST-ONLY knob. */
+const USAGE_WEEK_SAVE_MS = Math.max(50, Math.min(30 * 60_000, Number(process.env.HUGINN_APPD_USAGE_WEEK_SAVE_MS) || 30 * 60_000));
 /** The first sweep after a start fills in the week; later sweeps read only what changed. */
 const USAGE_BACKFILL_MS = 7 * 86_400_000;
 // On by default only for the installed daemon (DATA_DIR is the built-in default);
@@ -18151,9 +20017,64 @@ const CCUSAGE_LOCK_FILE = process.env.HUGINN_APPD_CCUSAGE_LOCK_FILE || hostGuard
 /** The weekly runs that wrote nothing, beside the ledger: a restart must not hand out fresh tries (#43). */
 const USAGE_ATTEMPTS_FILE = path.join(USAGE_DIR, 'correlation-attempts.json');
 
+/** What each conversation used of its account's week (lib/weekshare.js), fed by the plan's readings and the ledger's sweeps. */
+const weekStore = stateFileLib.open({ file: path.join(USAGE_DIR, 'week-share.json'), fallback: () => ({}), log, label: 'week share' });
+const weekShare = weekShareLib.create(weekStore.get(), { keepsLogin: accountSwitch.keepsLogin });
+
+function saveWeek(next) {
+  try { fs.mkdirSync(USAGE_DIR, { recursive: true }); } catch { /* the store says so, and tries again */ }
+  weekStore.set(next);
+}
+/** The shares themselves are saved with the ledger they were made from and at no other time (sweepUsage); who is signed in, at once. */
+const saveWeekLogins = () => saveWeek({ ...weekStore.get(), ...weekShare.logins() });
+/** The server is signed in as [slug] now. */
+function weekSignedIn(slug, at = Date.now()) {
+  if (weekShare.signedIn(slug, at)) saveWeekLogins();
+}
+
+/** When each conversation needed a person (lib/needs.js), for the picture of its day. */
+const needsStore = stateFileLib.open({ file: path.join(DATA_DIR, 'needs.json'), fallback: () => ({}), log, label: 'needs' });
+const needsLog = needsLib.create(needsStore.get(), { booted: Math.floor(Date.now() / 1000 - os.uptime()) });
+needsFrom((sessionId) => needsLog.of(sessionId));
+const NEEDS_TICK_MS = Math.max(50, Math.min(15_000, Number(process.env.HUGINN_APPD_NEEDS_TICK_MS) || 15_000));   // the override is TEST-ONLY
+let needsBusy = false;
+/** [sessions]: the rows of listSessions. A permission's request is gone when it is answered; the row's word may stay until its tool is done. */
+function noteNeeds(sessions, now = Date.now()) {
+  const news = needsLog.look(sessions.map((r) => {
+    const needs = r.state === 'attention';
+    const asked = needs && !r.needs && !r.helperStopped
+      ? permPendingSince(r.name, r.claudeSessionId) || handedBackSince(r.name, r.claudeSessionId) : null;
+    return { id: r.claudeSessionId, needs, since: r.stateSince, asked };
+  }), Math.floor(now / 1000));
+  if (news) needsStore.set(needsLog.saved());
+}
+/** Its own look and not the alerts': those can be switched off. */
+async function needsTick() {
+  if (needsBusy) return;
+  needsBusy = true;
+  try {
+    const sessions = await listSessions({ shared: true });
+    if (sessions) noteNeeds(sessions);                       // null: not known, not "none"
+  } finally { needsBusy = false; }
+}
+
+/** What Claude has just said of the account saved as [slug]. A figure that rose has the ledger read once, to say who did that. */
+function weekSaid(slug, plan, size, at = Date.now()) {
+  const week = ((plan && plan.limits) || []).find((l) => l.kind === 'weekly_all');
+  if (!slug || !week) return;
+  weekShare.reading(slug, { percent: week.percent, resetsAt: week.resetsAt, plan: size }, at);
+  weekSweeps();
+}
+
+/** Has the ledger read when the shares wait for that. Not before the first sweep after a start, which comes by itself. */
+function weekSweeps() {
+  if (weekShare.owed(Date.now()) && usageState.sweep && !restoreUnderWay()) sweepUsage('week').catch(() => { });
+}
+
 const usageState = {
   ledger: null, sweptAt: 0, running: false, error: null, sweep: null, backfilled: false,
   correlation: null, correlating: false, attempts: null,
+  savedAt: 0, unsaved: false,
 };
 
 /** The clock the weekly correlation decides by: the wall clock, unless a test moved it. */
@@ -18191,7 +20112,10 @@ function ymd(d) {
 }
 
 function usageLedger() {
-  if (!usageState.ledger) usageState.ledger = usageLedgerLib.load(USAGE_LEDGER_FILE);
+  if (!usageState.ledger) {
+    usageState.ledger = usageLedgerLib.load(USAGE_LEDGER_FILE);
+    weekShare.meets(usageState.ledger.seq || 0);
+  }
   return usageState.ledger;
 }
 
@@ -18209,7 +20133,12 @@ async function sweepUsage(reason = 'request') {
   try {
     const ledger = usageLedger();
     const backfillMs = usageState.backfilled ? 0 : USAGE_BACKFILL_MS;
-    const r = await usageLedgerLib.sweep(ledger, usageRoots(), { backfillMs });
+    const began = Date.now();
+    // A transcript that was begun and ended between two sweeps is new to this one, however long ago the last was.
+    const sinceMs = Math.max(usageLedgerLib.DEFAULT_SINCE_MS, usageState.sweptAt ? began - usageState.sweptAt + 60_000 : 0);
+    const noted = { from: weekShare.from(), took: (file, notes) => weekShare.took(usageLedgerLib.conversationOf(file), notes) };
+    const r = await usageLedgerLib.sweep(ledger, usageRoots(), { sinceMs, backfillMs, noted });
+    if (r.scanned) usageState.unsaved = true;
     usageState.sweep = r;
     const gaveUp = r.gaveUp || [];
     const skipped = r.skipped || [];
@@ -18248,8 +20177,18 @@ async function sweepUsage(reason = 'request') {
     }
     // Off the loop, and only when the sweep changed it (P10b, 2026-12-09); on disk
     // when the sweep resolves, as before.
-    usageState.writer = usageState.writer || usageLedgerLib.writer(USAGE_LEDGER_FILE);
-    await usageState.writer.save(ledger);
+    // For the week's shares alone not each time: it is megabytes on a server with
+    // thousands of transcripts, and what a stop loses of it is read again.
+    const save = reason !== 'week' || Date.now() - usageState.savedAt >= USAGE_WEEK_SAVE_MS;
+    if (save && usageState.unsaved) ledger.seq = (ledger.seq || 0) + 1;
+    weekShare.swept(began, { whole: !gaveUp.length && !skipped.length, ledger: save ? ledger.seq || 0 : null });
+    if (save) {
+      usageState.savedAt = Date.now();
+      usageState.writer = usageState.writer || usageLedgerLib.writer(USAGE_LEDGER_FILE);
+      await usageState.writer.save(ledger);
+      usageState.unsaved = false;
+      if (weekShare.changed()) saveWeek(weekShare.toJSON());
+    }
     if (reason !== 'request' || r.scanned) {
       log(`usage: ${reason} sweep read ${r.scanned}/${r.files} transcripts, ${r.bytesRead} B, ${r.counted} messages in ${r.ms} ms`);
     }
@@ -18378,7 +20317,8 @@ function usageCorrelationTick() {
 // The first sweep fills in the week from the transcripts that changed in it, a
 // moment after start so it never competes with the restore above; after that a
 // request older than the TTL triggers one, and the weekly job runs its own.
-setTimeout(() => { sweepUsage('startup').catch(() => { }); }, 20_000).unref();
+// Not beside a restore, whose every session reads its own conversation (#92).
+setTimeout(() => { afterRestore().then((go) => (go ? sweepUsage('startup') : null)).catch(() => { }); }, USAGE_FIRST_MS).unref();
 setTimeout(() => {
   usageState.correlation = loadUsageCorrelation();
   usageCorrelationTick();
@@ -19218,7 +21158,7 @@ async function polishFor(field, draft, cap) {
     ], { input: buildPolishPrompt(field, draft, cap), timeout: 90_000, cwd: DATA_DIR });
     if (r.err) {
       log(`polish: ${field} failed: ${(r.stderr || r.err.message || '').slice(0, 120)}`);
-      return { error: 'polish is unavailable right now' };
+      return { error: 'Polish is unavailable right now' };
     }
     const parsed = parsePolish(field, r.stdout, cap);
     log(`polish: ${field} -> ${parsed.error ? `refused (${parsed.error})` : `${parsed.polished.length} chars`}`);
@@ -19277,7 +21217,7 @@ async function ensureSwitchable(slug) {
       return {
         ok: false,
         why: status,
-        error: `${rec.email || slug} could not be refreshed before switching (${status}) — try again, or sign in again`,
+        error: `${rec.email || slug} could not be renewed before the switch (${status}). Try again, or sign in again`,
       };
     }
   }
@@ -20296,7 +22236,7 @@ function readClaudeSettings(what = 'read') {
   let settings;
   try { settings = JSON.parse(raw); } catch { return { error: 'settings.json is unparseable — refusing to rewrite it' }; }
   if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
-    return { error: 'settings.json is not an object — refusing to rewrite it' };
+    return { error: 'Claude Code\'s settings.json has a mistake in it, so nothing was changed there' };
   }
   return { file, raw, settings };
 }
@@ -20615,7 +22555,7 @@ async function typeDigit(name, live, option, { text = null } = {}) {
     if (enter.err) return tmuxErr(enter);
     await settleAnswer(name, live);
   } else if (took === 'still') {
-    if (text) return { ok: false, status: 409, body: { ok: false, reason: 'changed', error: 'the feedback row did not take focus' } };
+    if (text) return { ok: false, status: 409, body: { ok: false, reason: 'changed', error: 'your words could not be typed in there. Nothing was sent' } };
     rememberAnswered(name, live);   // the pane has not caught up: the memo covers that
   }
   return { ok: true, took };
@@ -20646,6 +22586,7 @@ async function answerQuestion(name, q, body) {
   if (req) {
     const ok = await permhook.deliver(STATE_DIR, name, req, d.decision);
     if (ok) {
+      questionOver(name, q.id, q.fingerprint, d.decision.behavior === 'deny' ? 'refused' : 'answered');
       log(`questions: ${name} <- ${q.kind} ${q.toolName} ${d.decision.behavior} via hook`);
       return { status: 200, body: { ok: true, via: 'hook' } };
     }
@@ -20699,6 +22640,7 @@ async function keysFallback(name, q, decision) {
   }
   const r = await typeDigit(name, prompt.fingerprint, row.number);
   if (!r.ok) return { status: r.status, body: r.body };
+  questionOver(name, q.id, q.fingerprint, decision.behavior === 'deny' ? 'refused' : 'answered');
   log(`questions: ${name} <- ${q.kind} ${q.toolName} via keys (${typing.withoutAddresses(row.label).slice(0, 60)})`);
   return { status: 200, body: { ok: true, via: 'keys' } };
 }
@@ -20761,7 +22703,7 @@ async function answerSessionQuestion(requester, q, decision) {
   // the approval into a session with directory and prompt the owner never saw.
   if (sessionreq.contentToken(req) !== q.fingerprint) {
     log(`questions: ${who} <- start_session refused: the request changed under the card`);
-    return { status: 409, body: { ok: false, reason: 'changed', error: 'the request changed since it was offered' } };
+    return { status: 409, body: { ok: false, reason: 'changed', error: 'it has changed in the meantime. Read it again' } };
   }
   const name = decision.name || req.name || await suggestSessionName(req.directory);
   const made = await createSession({ name, cwd: req.directory });
@@ -20771,7 +22713,7 @@ async function answerSessionQuestion(requester, q, decision) {
   }
   // The opening prompt, through the queue like any message: held while the new
   // pane boots (launchingAt), pasted once the composer paints.
-  const sent = await enqueueSend(made.name, req.prompt, { origin: 'client', submit: true });
+  const sent = await enqueueSend(made.name, req.prompt, { origin: 'client', submit: true, keep: true });
   sessionreq.answer(STATE_DIR, requester, req.id, { started: true, name: made.name, cwd: made.cwd });
   log(`questions: ${who} <- start_session approved: ${made.name} in ${made.cwd} (prompt ${sent.delivered ? 'delivered' : 'queued'})`);
   return {
@@ -21610,6 +23552,7 @@ async function headroomTickInner() {
       const plan = rec ? await planForCredentials(rec.credentials) : null;
       if (plan) {
         accounts.recordPlan(a.slug, plan);
+        weekSaid(a.slug, plan, planSize(rec.credentials));
         windows = headroomLib.windowsOf(plan.limits);
       } else if (rec) {
         windows = headroomLib.windowsOf(agedLimits(rec.lastPlan, now));
@@ -21875,6 +23818,7 @@ function claudeConfig() {
 
 /** This host is signed in to [slug] now, and nobody waits for what that does to the sessions that run. */
 function accountMoved(slug, email) {
+  weekSignedIn(slug);
   lastLook = lookAtRunning({ toEmail: email }, slug, {}).catch((e) => log(`headroom: looking at the running sessions failed: ${e.message}`));
 }
 
@@ -22821,13 +24765,13 @@ function rerunStalledRun(chatId) {
   const meta = loadMeta(chatId);
   if (!meta) return { ok: false, error: 'no such chat' };
   const stall = meta.stall;
-  if (!stall || !stall.at) return { ok: false, error: 'that run did not stall on a limit' };
-  if (stall.resumedAt) return { ok: false, error: 'already re-run' };
+  if (!stall || !stall.at) return { ok: false, error: 'this chat did not stop at a limit' };
+  if (stall.resumedAt) return { ok: false, error: 'it goes on already' };
   // ⚠ READ HERE, FRESH: a Stop can land while the reset pass awaits this chat's
   // meta (stopStalledRerun), and the pass then acts on its older copy.
-  if (stall.cancelledAt) return { ok: false, error: 'the re-run was cancelled by a Stop' };
+  if (stall.cancelledAt) return { ok: false, error: 'it was stopped, so it does not go on by itself' };
   const text = stall.userText;
-  if (!text) return { ok: false, error: 'the stalled turn left no text to re-send' };
+  if (!text) return { ok: false, error: 'there is no message left to send again' };
   const ts = Math.floor(Date.now() / 1000);
   // Written BEFORE the run starts. If the spawn throws, a chat marked resumed is
   // a chat that will not be resumed again in a loop; the opposite mistake pays
@@ -23559,6 +25503,20 @@ async function alertTickInner(st, hold = null, readChats = null) {
     observation.accountStops = carryAccountStops(st.prev, sessions, listedStops, now);
   }
 
+  // What each of those that wait is asking. A session goes on needing somebody when one question ends and another stands there, and
+  // that one is said, too (lib/questions askedNow).
+  const screens = new Map();
+  for (const s of sessions) {
+    if (d.sessions[s.name] !== 'attention' || s.needs === 'account') continue;
+    observation.asked = observation.asked || {};
+    if (s.helperStopped) { observation.asked[s.name] = { id: 'stopped', shown: null }; continue; }
+    const screen = await captureScreen(s.name);
+    screens.set(s.name, screen);
+    const lines = screen ? screen.lines : null;
+    observation.asked[s.name] = questionsLib.askedNow(questionsFor(s.name, lines), lines,
+      s.helperAsks ? permhook.ofSession(permhook.handedBack(STATE_DIR, s.name), s.claudeSessionId) : [], ((st.prev && st.prev.asked) || {})[s.name] || null);
+  }
+
   const { alerts: decided, sentUpdates } = decideAlerts(st.prev, observation, st.sent, now, st.prevAt || 0);
   // A stop may stand for days. While nobody can be reached, its notice is tried every minute and in the journal once.
   const triedBefore = (a) => a.stopped.every((n) => observation.accountStops[n].triedAt);
@@ -23610,7 +25568,14 @@ async function alertTickInner(st, hold = null, readChats = null) {
   // once, when something actually happened.
   for (const a of alerts) {
     if (a.kind !== 'session_attention') continue;
-    const screen = await captureScreen(a.subject);
+    const about = sessions.find((s) => s.name === a.subject) || {};
+    // Nothing is asked on that screen: what happened is all there is to say, and a message is what sets it going (#65).
+    if (about.helperStopped) {
+      a.text = questionsLib.HELPER_STOPPED;
+      log(`alerts: ${a.subject} stands still since a helper's question was refused`);
+      continue;
+    }
+    const screen = screens.has(a.subject) ? screens.get(a.subject) : await captureScreen(a.subject);
     // THE REGISTRY FIRST (lib/questions.js). One bound request means the buttons
     // can be its exact labels — width-stable, never the TUI's own "Type
     // something." row — and its fingerprint is what /answer resolves through the
@@ -23618,10 +25583,13 @@ async function alertTickInner(st, hold = null, readChats = null) {
     // tap cannot answer it. Several live requests fall through to the pane, which
     // shows one of them.
     const bound = questionsFor(a.subject, screen ? screen.lines : null).filter((q) => q.kind !== 'plan');
-    if (bound.length === 1) {
+    // But for a helper's in the background while another's is on this screen: that one is what this session needs somebody for.
+    if (bound.length === 1 && !(about.helperAsks && bound[0].agentId)) {
       const q = bound[0];
-      a.question = questionsLib.describe(q);
-      a.options = questionsLib.notificationButtons(q);
+      const said = questionsLib.noticeOf(q);
+      a.question = said.text;
+      a.options = said.whole ? questionsLib.notificationButtons(q) : [];
+      if (q.waitsUntil) a.waitsUntil = q.waitsUntil;
       a.fingerprint = q.fingerprint;
       if (a.question) a.text = a.question;
       log(`alerts: enriched ${a.subject} from the registry (${q.kind} ${q.toolName}) opts=${a.options.length}`);
@@ -23646,6 +25614,12 @@ async function alertTickInner(st, hold = null, readChats = null) {
     a.options = prompt.multiSelect ? []
       : prompt.options.filter((o) => !o.extra).map((o) => ({ number: o.number, label: o.label }));
     a.fingerprint = prompt.fingerprint;
+    if (prompt.waitsUntil) a.waitsUntil = prompt.waitsUntil;
+    // A helper's that nobody answered from the apps, and that Claude Code asks here now (#65).
+    // ⚠ Its command is named only when the dialog shows that very one: the answers under it are the dialog's.
+    const back = about.helperAsks ? questionsLib.handedBackNotice(permhook.handedBack(STATE_DIR, a.subject)
+      .filter((r) => permhook.matchesPrompt(r, prompt, permhook.dialogRegion(screen.lines))), prompt) : null;
+    if (back) { a.question = back.text; if (!back.whole) a.options = []; }
     if (a.question) a.text = a.question;
     log(`alerts: enriched ${a.subject} q=${JSON.stringify((a.question||'').slice(0,40))} opts=${(a.options||[]).length}`);
   }
@@ -23774,6 +25748,11 @@ async function alertTickInner(st, hold = null, readChats = null) {
         const before = (prevObs.projectBursts || {})[a.subject];
         if (before) observation.projectBursts[a.subject] = before;
       } else {
+        // One question after another: the session's word is no edge then, what it asks is.
+        if (a.kind === 'session_attention' && observation.asked) {
+          const asked = (prevObs.asked || {})[a.subject];
+          if (asked) observation.asked[a.subject] = asked; else delete observation.asked[a.subject];
+        }
         const before = (prevObs.sessions || {})[a.subject];
         if (before === undefined) delete observation.sessions[a.subject];
         else observation.sessions[a.subject] = before;
@@ -23890,6 +25869,7 @@ function startStateWatch() {
         // debounce window rather than on the 10s floor tick. NOT gated: a settle
         // needs two idle readings 3 s apart, and the second is often a rewrite
         // of the same word. It returns at once when no wind-down is pending.
+        archivingsLook();
         softEndTick().catch((e) => log('soft-end: watch tick failed', e.message));
       }), 120);
       watchDebounce.unref();
@@ -24021,15 +26001,17 @@ const transcriptPages = createTranscriptPool({ log: (m) => log(m) });
 /**
  * readTranscript(file, opts) for a request, off the loop when it is big. A read
  * that failed is answered here (its 5xx and sentence) and comes back null.
+ * `ids`: with the tools' ids of its rows beside them (`X-Huginn-Tool-Ids: 1`), for a client that puts pages together.
  */
-async function readTranscriptPage(res, file, opts) {
+async function readTranscriptPage(res, file, opts, ids) {
   // The client's hang-up is the page's close signal: a page still waiting for a
   // reader thread when it fires is dropped; one already being read finishes.
   const ctrl = new AbortController();
   const onClose = () => { if (!res.writableFinished) ctrl.abort(); };
   res.once('close', onClose);
   try {
-    return await transcriptPages.readPage(file, opts, ctrl.signal);
+    const page = await transcriptPages.readPage(file, opts, ctrl.signal);
+    return ids ? withToolIds(page) : page;
   } catch (e) {
     if (!e || !e.status) throw e;
     if (ctrl.signal.aborted) return null;   // nobody is waiting for an answer
@@ -24761,7 +26743,7 @@ async function handleRequest(req, res) {
         await Promise.all(saved.map(async (a) => {
           const rec = accounts.readProfile(a.slug);
           const pl = rec && await planForCredentials(rec.credentials);
-          if (pl) accounts.recordPlan(a.slug, pl);
+          if (pl) { accounts.recordPlan(a.slug, pl); weekSaid(a.slug, pl, planSize(rec.credentials)); }
           // Only the ACTIVE account holds a token fresh enough to answer; for the
           // others fall back to the last reading taken while they were, aged
           // forward. Said plainly via planAgeSec rather than passed off as live.
@@ -24971,7 +26953,8 @@ async function handleRequest(req, res) {
     if (req.method === 'GET' && p === '/v1/usage') {
       // Stale as well while the last pass left a transcript out (sweepUsage): the next request sweeps again.
       const stale = Date.now() - usageState.sweptAt > USAGE_SWEEP_TTL_MS || usageState.leftOut != null;
-      if (stale && !usageState.running) sweepUsage('request').catch(() => { });
+      // Nor for somebody who asks while sessions are being brought back: what is known is shown, marked `stale`.
+      if (stale && !usageState.running && !restoreUnderWay()) sweepUsage('request').catch(() => { });
       const ledger = usageLedger();
       return sendJson(res, 200, {
         data: usageLedgerLib.summarize(ledger),
@@ -24997,7 +26980,7 @@ async function handleRequest(req, res) {
       const queue = u.searchParams.get('queue') === 'count' ? 'count' : 'items';
       {
         const noted = {};
-        const sess = await listSessions({ preview, queue, noted });
+        const sess = await listSessions({ preview, queue, noted, asks: true });
         if (sess === null) return sendErr(res, 503, 'tmux is not answering right now');
         // A list that saved a description answers once its own save landed, or
         // 503 after 5 s with it kept (registryAnswerHeld, for the generation that
@@ -25071,9 +27054,13 @@ async function handleRequest(req, res) {
       return sendJson(res, 202, { restoring: true, names: pick.names });
     }
 
+    // Which session is meant, where the client says it: for every route below that does something to one.
+    const meant = await meantSession(req, res, u, (p.match(/^\/v1\/sessions\/([A-Za-z0-9_][A-Za-z0-9_.-]{0,49})(?:\/|$)/) || [])[1]);
+    if (!meant) return;
+
     if ((m = p.match(/^\/v1\/sessions\/([A-Za-z0-9_][A-Za-z0-9_.-]{0,49})$/)) && req.method === 'DELETE') {
       const name = m[1];
-      const { err, absent } = await hardEndSession(name);
+      const { err, absent } = await hardEndSession(name, meant.id);
       // The kill was never attempted, or tmux would not say whether it worked:
       // 404 here told a client the session had gone while it was still running.
       if (err) return sendErr(res, 503, 'tmux is not answering right now');
@@ -25140,7 +27127,7 @@ async function handleRequest(req, res) {
         if (peek === null) return paneReadFailed(res, name);
         // The registry folded in, as captureScreen folds it into `scr.hash`: a
         // question that arrives or leaves without a repaint ends the poll too.
-        const peekHash = withEdit(hashWithQuestions(peek.hash, questionsFor(name, peek.lines)), ccQueueTracker.edited.has(name));
+        const peekHash = withEdit(hashWithQuestions(peek.hash, questionsFor(name, peek.lines), name), ccQueueTracker.edited.has(name));
         notePaneHash(name, peekHash);
         if (peekHash !== known) {
           scr = await capture(peek.cap);
@@ -25217,7 +27204,7 @@ async function handleRequest(req, res) {
         offset: offsetNum,
         until: untilNum,
         limit: Math.max(1, Math.min(800, Number(u.searchParams.get('limit')) || 400)),
-      });
+      }, req.headers['x-huginn-tool-ids'] === '1');
       if (!t) return;
       const wait = await accountWait(name, st, seen.paneAt);
       return sendJson(res, 200, {
@@ -25287,6 +27274,7 @@ async function handleRequest(req, res) {
       }
       // Awaited: a cold session is a walk of its whole transcript and every
       // agent file, done in steps so the rest of the daemon keeps answering.
+      if (await stillCounting(res, u, name, st)) return undefined;
       const o = await sessionOverviewAsync(st.transcript, st.sessionId);
       if (!o) return sendErr(res, 409, noTranscriptMessage(st.transcript));
       rememberTranscript(st.transcript);
@@ -25294,7 +27282,7 @@ async function handleRequest(req, res) {
         name,
         claudeSessionId: st.sessionId,
         ...o,
-        meta: sessionMetaView(st.sessionId),
+        ...besideTheMap(st.sessionId),
       });
     }
 
@@ -25328,7 +27316,8 @@ async function handleRequest(req, res) {
       // other only when the run happened to write something. The contract the
       // clients are built against is: `meta` is present on the unchanged reply
       // and on the full one, and is applied from either.
-      const unchanged = (c) => sendJson(res, 200, { unchanged: true, cursor: c, meta: sessionMetaView(st.sessionId) });
+      // And the server's clock: a picture that goes on to the present needs it, and the reader's may have been set since the last map.
+      const unchanged = (c) => sendJson(res, 200, { unchanged: true, generatedAt: Math.floor(Date.now() / 1000), cursor: c, ...besideTheMap(st.sessionId) });
       // A cursored poll is answered BEFORE anything is walked: one stat and the
       // agents' kept listing say where the session is (lib/agentdir.js). It
       // used to walk and stat all of it first — 323-479 ms for "unchanged" on a
@@ -25337,11 +27326,15 @@ async function handleRequest(req, res) {
         const where = await sessionCursorAsync(st.transcript, st.sessionId);
         if (where && same(where)) { rememberTranscript(st.transcript); return unchanged(where); }
       }
-      const g = await sessionGraphAsync(st.transcript, st.sessionId);
+      if (await stillCounting(res, u, name, st)) return undefined;
+      const g = await sessionMapAsync(st.transcript, st.sessionId, { since: u.searchParams.get('since') });
       if (!g) return sendErr(res, 409, noTranscriptMessage(st.transcript));
       rememberTranscript(st.transcript);
       if (same(g.cursor)) return unchanged(g.cursor);
-      return sendJson(res, 200, { name, ...g, meta: sessionMetaView(st.sessionId) });
+      const beside = besideTheMap(st.sessionId);
+      const all = () => ({ name, ...g, ...beside });
+      if (g.delta || !g.rev) return sendJson(res, 200, all());
+      return await packLib.sendParcel(res, mapParcel(st.sessionId, `${g.rev} ${name} ${JSON.stringify([beside, needsLog.of(st.sessionId)])}`, all));
     }
 
     /**
@@ -25600,7 +27593,7 @@ async function handleRequest(req, res) {
         offset: offsetNum,
         until: untilNum,
         limit: Math.max(1, Math.min(800, Number(u.searchParams.get('limit')) || 400)),
-      });
+      }, req.headers['x-huginn-tool-ids'] === '1');
       if (!t) return;
       return sendJson(res, 200, {
         ...t,
@@ -25697,7 +27690,7 @@ async function handleRequest(req, res) {
       const actual = await tmuxNameReadback(to);
       if (!actual) {
         releaseQueue(heldQueue);
-        return sendErr(res, 500, 'tmux renamed the session but will not say what it is called now');
+        return sendErr(res, 500, 'the session was renamed, but its name could not be read. Look in the list');
       }
       // The state file is keyed by name; move it so state/transcript survive.
       // ⚠ ONLY IF IT IS A FILE. `from` comes raw off the URL, and before the
@@ -25716,6 +27709,8 @@ async function handleRequest(req, res) {
       for (const kind of ALL_SIDECAR_DIRS) {
         try { fs.renameSync(path.join(STATE_DIR, kind, from), path.join(STATE_DIR, kind, actual)); } catch { }
       }
+      // And the questions that wait there, with a way back for the hooks that were started under the old name.
+      permhook.moveRequests(STATE_DIR, from, actual);
       // ⚠ EVERY MOVE BELOW IS `set(new) THEN delete(old)`, WHICH ERASES THE ROW
       // WHEN THE TWO NAMES ARE THE SAME. A rename to the name it already has is a
       // legitimate no-op — the desktop's rename field answers with whatever is in
@@ -25732,6 +27727,7 @@ async function handleRequest(req, res) {
           archiveIntents.set(actual, archiveIntents.get(from));
           archiveIntents.delete(from);
         }
+        if (typeof archivings !== 'undefined') archivings.move(from, actual);   // as with resumeStarts below
         // ⚠ AND THE TWO THE RENAME USED TO DROP ON THE FLOOR. Both belong to a
         // session that was created SECONDS ago, which is exactly when a client
         // renames one — the app's create sheet names the session after the fact.
@@ -25745,6 +27741,7 @@ async function handleRequest(req, res) {
         //                 pump again: not delivered, not dropped, not reported.
         //                 `GET /typing` under the new name says nothing is queued.
         if (launchingAt.has(from)) { launchingAt.set(actual, launchingAt.get(from)); launchingAt.delete(from); }
+        if (typeof resumeStarts !== 'undefined') resumeStarts.move(from, actual);   // a test that lifts this block has none
         // Its birth time, which a tmux rename keeps: the /rename queued below,
         // and a wish it leaves, are for THIS session by its birth at the rename
         // (queueAddressRename), never for one made under the name later.
@@ -25760,6 +27757,8 @@ async function handleRequest(req, res) {
         if (intoDraftAt.has(from)) { intoDraftAt.set(actual, intoDraftAt.get(from)); intoDraftAt.delete(from); }
         if (liveKeysAt.has(from)) { liveKeysAt.set(actual, liveKeysAt.get(from)); liveKeysAt.delete(from); }
         if (draftHeld.delete(from)) draftHeld.add(actual);
+        if (typedSends.has(from)) { typedSends.set(actual, typedSends.get(from)); typedSends.delete(from); }
+        if (takenSends.has(from)) { takenSends.set(actual, takenSends.get(from)); takenSends.delete(from); }
         // Which of the messages that wait in Claude Code is which, for whoever knows one by an id from before.
         ccQueueTracker.move(from, actual);
         const q = sendQueues.get(from);
@@ -25773,6 +27772,7 @@ async function handleRequest(req, res) {
           sendQueues.delete(from);
           armQueueTimer(actual);
         }
+        if (q && q.onDisk) { saveHeld(actual); heldStore.drop(from); }
       }
       // The restore registry is keyed by name too; move it or the live session goes
       // unrecorded under the new name and the old name gets pruned as "ended".
@@ -25801,6 +27801,7 @@ async function handleRequest(req, res) {
       const body = await readJsonBody(req);
       const decision = body && body.decision;
       if (decision !== 'allow' && decision !== 'deny') return sendErr(res, 400, 'decision must be "allow" or "deny"');
+      await lookBeforeAnswer(name);
       if (agentReqAttached(name, id)) return sendErr(res, 409, 'that request is a dialog on the session\'s screen: answer it there');
       const known = agentRequestsOf(name).find((r) => r.id === id);
       // Answer only a request that is still parked RIGHT NOW: the tick's list is
@@ -25933,6 +27934,14 @@ async function handleRequest(req, res) {
        * swallowed with no trace. Neither is true of a keystroke a person just
        * pressed.
        */
+      // An Interrupt pressed on a list that is some seconds old, by somebody who sees no question there: one may have come up since, and Esc
+      // says no to it. A person who sees the screen sends no `unlessAsking`, and every key goes through.
+      if (body.unlessAsking === true && rawKeys.length > 0 && !typedKeys) {
+        const st = readSessionState(name);
+        if ((st && st.state === 'attention') || await dialogRefusal(name)) {
+          return sendJson(res, 409, { reason: 'asking', error: `'${name}' waits for an answer. Nothing was pressed.` });
+        }
+      }
       /**
        * LIVE-VIEW INPUT, which is what the draft guard's blind half turns on.
        *
@@ -26069,6 +28078,8 @@ async function handleRequest(req, res) {
         }
         const out = await enqueueSend(name, typedKeys, {
           origin: 'client', submit: wantsEnter, shell,
+          // Not half-typed words, which are nothing to wait for, and not a model for this session alone, which leaves something to do here.
+          keep: wantsEnter && !modelArg,
           ...(modelArg && defaultBefore !== undefined ? {
             onSettle: (v) => {
               if (v && v.result && v.result.ok) {
@@ -26148,34 +28159,60 @@ async function handleRequest(req, res) {
       if (!(await requireSession(res, name))) return;
       let action = verb;
       let newText = null;
+      let was = null;
       if (verb === 'edit') {
-        const body = await readJsonBody(req, 512 * 1024);
+        const body = await readJsonBody(req, 1024 * 1024);
         if (typeof body.text !== 'string') return sendErr(res, 400, 'text required (empty text deletes)');
         if (body.text.length > typing.SESSION_TEXT_MAX) return sendErr(res, 413, 'text too long');
         newText = body.text;
+        if (typeof body.was === 'string') was = body.was;
         if (!newText.trim()) { action = 'delete'; newText = null; }
       }
       const reply = (out) => sendJson(res, 200, {
         ok: !!out.ok, result: out.result,
+        ...(out.reason ? { reason: out.reason } : {}),
+        ...(typeof out.text === 'string' ? { text: out.text } : {}),
+        ...(out.unsure ? { unsure: true } : {}),
         ...(out.error ? { error: out.error } : {}),
         ...(out.blockedBy ? { blockedBy: out.blockedBy } : {}),
         ...(Array.isArray(out.unsent) ? { unsent: out.unsent } : {}),
         ccQueue: ccQueueFor(name, readSessionState(name)),
       });
-      const held = queueEdit.editHeld(sendQueues.get(name), qid, { action, newText },
-        { delivered: typedSends.get(name) || null });
+      if (unsureOf(name).some((u) => u.id === qid)) await lookAtUnsure(name, { anew: true });     // not for another one: that may be typed meanwhile
+      const held = queueEdit.editHeld(sendQueues.get(name), qid, { action, newText, was },
+        { delivered: typedSends.get(name) || null, taken: takenSends.get(name) || null, unsure: unsureOf(name) });
       if (held.handled) {
+        if (held.unsure) {
+          letGoUnsure(name, qid);
+        }
+        // On disk before it is answered: what was taken back must not come out of a restart.
+        if (held.unsure || (held.result === 'edited' && held.entry.waits)) saveHeld(name);
+        if (held.result === 'deleted') noteIn(takenSends, name, qid);
         if (held.ok) log(`queue-edit: ${name}: ${held.result} held send ${qid}`);
         return reply(held);
       }
       return reply(await editCcQueueFor(name, qid, action, newText));
     }
+    // One message that waits here, with all of its text: the list on /typing cuts a long one.
+    if ((m = p.match(/^\/v1\/sessions\/([A-Za-z0-9_][A-Za-z0-9_.-]{0,49})\/queued\/([0-9a-f]{12})$/)) && req.method === 'GET') {
+      const [, name, qid] = m;
+      if (!(await requireSession(res, name, null, { shared: true }))) return;
+      await lookAtUnsure(name);
+      const it = queueEdit.heldOne(sendQueues.get(name), qid, unsureOf(name));
+      if (it) return sendJson(res, 200, it);
+      const { result = 'unknown', reason, error } = queueEdit.editHeld(sendQueues.get(name), qid, {},
+        { delivered: typedSends.get(name) || null, taken: takenSends.get(name) || null });
+      return sendJson(res, 404, { result, ...(reason ? { reason } : {}), error: error || 'no such message waits here' });
+    }
 
     if ((m = p.match(/^\/v1\/sessions\/([A-Za-z0-9_][A-Za-z0-9_.-]{0,49})\/typing$/)) && req.method === 'GET') {
       const name = m[1];
       if (!(await requireSession(res, name, null, { shared: true }))) return;
-      return sendJson(res, 200,
-        typing.typingSnapshot(sendQueues.get(name), Date.now(), intoDraftFor(name)));
+      await lookAtUnsure(name);
+      return sendJson(res, 200, {
+        ...typing.typingSnapshot(sendQueues.get(name), Date.now(), intoDraftFor(name)),
+        ...queueEdit.heldList(sendQueues.get(name), unsureOf(name)),
+      });
     }
 
     // --- restart: quit this session's Claude Code and bring the conversation back
@@ -26188,7 +28225,7 @@ async function handleRequest(req, res) {
       if (!(await requireSession(res, name, seen))) return;    // 404 gone, 503 tmux would not say
       const body = await readJsonBody(req);
       if (restarts.has(name)) {
-        return sendJson(res, 409, { reason: 'restarting', error: 'a restart is already queued or running for this session' });
+        return sendJson(res, 409, { reason: 'restarting', error: 'this session is being restarted already' });
       }
       // Nothing to resume is nothing to restart: a plain shell, or a Claude whose
       // hooks never wrote a state file, would come back as a fresh conversation.
@@ -26218,7 +28255,7 @@ async function handleRequest(req, res) {
       // may be a plain shell, where the phrase would EXECUTE as a command. Refuse
       // unless the caller insists.
       if (!st && !body.force) {
-        return sendErr(res, 409, 'no Claude state recorded for this session — it may be a plain shell; pass force to send anyway');
+        return sendErr(res, 409, 'Claude Code does not seem to run in this session; pass force to send anyway');
       }
       // The state file cannot see a dialog; the pane can (#9).
       const blocked = await dialogRefusal(name);
@@ -26265,7 +28302,7 @@ async function handleRequest(req, res) {
       if (!(await requireSession(res, name))) return;
       const st = readSessionState(name);
       if (!st) {
-        return sendErr(res, 409, 'no Claude state recorded for this session — it may be a plain shell');
+        return sendErr(res, 409, 'Claude Code does not seem to run in this session');
       }
       if (st.state === 'attention') {
         return sendErr(res, 409, 'answer the waiting question first, then compact');
@@ -26417,6 +28454,7 @@ async function handleRequest(req, res) {
             error: 'that question has already been answered',
           });
         }
+        await lookBeforeAnswer(name);   // as in /questions below: a question that ended a moment ago takes no answer
         const screen = await captureScreen(name);
         // THE REGISTRY FIRST. A notification built from a bound request carries
         // that request's fingerprint, not the pane's, and its button numbers are
@@ -26425,8 +28463,10 @@ async function handleRequest(req, res) {
         // (parallel subagents asking the same thing) fall through to the pane,
         // which answers whichever dialog is on screen, as the keyboard would.
         if (typeof body.fingerprint === 'string' && body.fingerprint && !isMulti) {
-          const hits = questionsFor(name, screen ? screen.lines : null)
-            .filter((q) => q.kind !== 'plan' && q.fingerprint === body.fingerprint);
+          const asked = questionsFor(name, screen ? screen.lines : null).filter((q) => q.kind !== 'plan');
+          // The one that it names. Only where that is gone, whoever asks the same: the answer is refused then, and says so (isAnswerTo).
+          const named = asked.filter((q) => q.fingerprint === body.fingerprint);
+          const hits = named.length ? named : asked.filter((q) => asksTheSame(q, body.fingerprint));
           if (hits.length === 1) {
             const q = hits[0];
             // ⚠ A SESSION REQUEST IS NEVER ANSWERED BY ROW NUMBER (fourth
@@ -26436,6 +28476,11 @@ async function handleRequest(req, res) {
             // Refused, not declined: the request stays parked for the card.
             if (q.kind === 'session') {
               return sendJson(res, 409, { ok: false, reason: 'unsupported', error: questionsLib.SESSION_CARD_REQUIRED });
+            }
+            if (!isAnswerTo(q, body.fingerprint)) {
+              return sendJson(res, 409, {
+                ok: false, reason: 'changed', error: 'The same was asked twice, and one of them is over. Open the session to answer.',
+              });
             }
             const choice = questionsLib.buttonAnswer(q, option);
             if (!choice) {
@@ -26460,10 +28505,7 @@ async function handleRequest(req, res) {
               error: 'the question is on screen but not answerable from here — use the Screen tab',
             });
           }
-          return sendJson(res, 409, {
-            ok: false, reason: 'gone',
-            error: 'that question is no longer on screen',
-          });
+          return sendJson(res, 409, goneAnswer(name, (id, o) => o.fingerprint === body.fingerprint, 'that question is no longer on screen'));
         }
         const live = prompt.fingerprint;
         // REQUIRED, not merely honoured when offered. This used to read
@@ -26487,6 +28529,7 @@ async function handleRequest(req, res) {
           return sendJson(res, 409, {
             ok: false, reason: 'changed',
             error: 'the session is asking something else now',
+            ...endedBy(name, (id, o) => o.fingerprint === body.fingerprint),
             prompt, fingerprint: live,
           });
         }
@@ -26601,7 +28644,18 @@ async function handleRequest(req, res) {
       const name = m[1];
       if (!(await requireSession(res, name))) return;
       const lines = await paneLines(name);
-      return sendJson(res, 200, { questions: questionsFor(name, lines).map(questionsLib.publicQuestion) });
+      return sendJson(res, 200, { questions: questionsFor(name, lines).map(questionsLib.publicQuestion), ...overFor(name) });
+    }
+    // The plan of one of them, all of it: what the list carries is its start where it is long (`planCut`). `fingerprint` is that
+    // of the question, so that who has read this one says yes to no other.
+    if ((m = p.match(/^\/v1\/sessions\/([A-Za-z0-9_][A-Za-z0-9_.-]{0,49})\/questions\/([A-Za-z0-9_.-]{1,80})\/plan$/)) && req.method === 'GET') {
+      const name = m[1];
+      const id = m[2];
+      if (!(await requireSession(res, name))) return;
+      const q = questionsFor(name).find((x) => x.id === id);
+      const plan = questionsLib.wholePlan(q);
+      if (!plan) return sendJson(res, 404, { reason: q ? 'no-plan' : 'gone', error: q ? 'there is no plan in that question' : 'that plan is no longer waiting' });
+      return sendJson(res, 200, { id, fingerprint: q.fingerprint, ...plan });
     }
     if ((m = p.match(/^\/v1\/sessions\/([A-Za-z0-9_][A-Za-z0-9_.-]{0,49})\/questions\/([A-Za-z0-9_.-]{1,80})$/)) && req.method === 'POST') {
       const name = m[1];
@@ -26614,14 +28668,17 @@ async function handleRequest(req, res) {
       // ⚠ UNDER THE SAME PER-SESSION LOCK AS /answer (#11): the keystroke
       // fallback types into the pane the other route types into.
       return withAnswerLock(name, async () => {
+        // It may have ended a moment ago: its hook would still take the answer, and the person would be told it counted.
+        await lookBeforeAnswer(name);
         const screen = await captureScreen(name);
         const q = questionsFor(name, screen ? screen.lines : null).find((x) => x.id === id);
         if (!q) {
-          return sendJson(res, 409, { ok: false, reason: 'gone', error: 'that question is no longer waiting' });
+          return sendJson(res, 409, goneAnswer(name, (its) => its === id, 'that question is no longer waiting'));
         }
-        if (q.fingerprint !== body.fingerprint) {
+        // The id says whose it is, so the fingerprint need not.
+        if (!asksTheSame(q, body.fingerprint)) {
           return sendJson(res, 409, {
-            ok: false, reason: 'changed', error: 'the question changed since it was offered',
+            ok: false, reason: 'changed', error: 'it has changed in the meantime. Read it again',
             question: questionsLib.publicQuestion(q),
           });
         }
@@ -27318,7 +29375,7 @@ async function handleRequest(req, res) {
             stopStalledRerun(round.currentChatId, 'The Round was deleted while this run waited for the usage limit to reset. The automatic re-run was cancelled, so nothing will be sent.');
           } catch (e) {
             log(`round ${roundId}: the cancel of its held re-run could not be saved (${e.message}); the Round is kept`);
-            return sendErr(res, 500, 'The Round was not deleted: the cancel of its run waiting for the usage limit to reset could not be saved, so that run may still be re-run at the reset. Try again.');
+            return sendErr(res, 500, 'The round was not deleted, because the stop of its run that waits for the usage limit could not be saved. That run may still start when the limit resets. Try again.');
           }
         }
         const live = round.currentChatId && activeRuns.get(round.currentChatId);
@@ -27415,6 +29472,12 @@ async function handleRequest(req, res) {
       if (!st || !st.sessionId) {
         return sendErr(res, 409, 'no Claude session recorded for this one yet — there is nothing to bring back, so it can only be ended');
       }
+      const pending = (sent) => sendJson(res, 202, {
+        ok: true, id: st.sessionId, archived: false, pending: true, mode: 'graceful', phrase: SOFT_END_PHRASE, ...sent,
+      });
+      // It has wrapped up, and is being archived this moment: nothing is typed again. With "now" it is not called off any more.
+      const going = archivings.of(name);
+      if (going && mode === 'graceful') return pending({ queued: false, delivered: true, blockedBy: null });
       if (mode === 'graceful') {
         // ⚠ THE SAME GUARD /soft-end HAS, AND FOR A SHARPER REASON. A question is
         // on screen waiting for a person; typing prose into a numbered prompt is
@@ -27468,20 +29531,11 @@ async function handleRequest(req, res) {
           return sendErr(res, 409,
             'the wrap-up phrase did not go in — the pane is holding something else. Try again, or archive with mode "now"');
         }
-        return sendJson(res, 202, {
-          ok: true,
-          id: st.sessionId,
-          archived: false,
-          pending: true,
-          mode: 'graceful',
-          phrase: SOFT_END_PHRASE,
-          queued: queued || !out.delivered,
-          delivered: out.delivered,
-          blockedBy: out.blockedBy || null,
-        });
+        return pending({ queued: queued || !out.delivered, delivered: out.delivered, blockedBy: out.blockedBy || null });
       }
-      const r = await archiveAndEnd(name, { note });
-      if (r.err) return sendErr(res, r.rec ? 500 : 409, r.err);
+      if (going) going.now = true;
+      const r = await (going ? going.done : archiveSession(name, { note, now: true }));
+      if (r.err) return sendErr(res, r.rec || r.why === 'card' ? 500 : { tmux: 503, stop: 503, full: 507 }[r.why] || 409, r.err);
       return sendJson(res, 202, { ok: true, id: r.rec.id, archived: true, pending: false, mode: 'now', archive: r.rec });
     }
 
@@ -27514,9 +29568,11 @@ async function handleRequest(req, res) {
         const live = await cleanupLiveFacts();
         if (live === null) return sendErr(res, 503, 'tmux is not answering, so which sessions are live cannot be told; nothing was deleted');
         const out = await cleanupDelete([...new Set(ids)], live);
+        if (out.refused) return sendErr(res, 503, out.refused);
         return sendJson(res, 200, out);
       } finally {
         cleanupJob = null;
+        forgetGoneMaps();
       }
     }
     if (p === '/v1/cleanup/transcripts' && req.method === 'POST') {
@@ -27533,10 +29589,20 @@ async function handleRequest(req, res) {
         r = await cleanupCli(['transcripts', '--older-than', String(days), `--${body.action}`], { live, timeoutMs: 2 * 60 * 60_000 });
       } finally {
         cleanupJob = null;
+        forgetGoneMaps();
       }
+      if (r.refused) return sendErr(res, 503, r.refused);
       if (!r.json) return sendErr(res, 500, `the cleanup could not run: ${r.err || `exit ${r.code}`}`);
+      // A chat's record that cannot be read: its conversation may be any of them.
+      if (r.json.refused) {
+        log(`cleanup: transcripts older than ${days} days, ${body.action}: refused, ${r.json.refused}`);
+        return sendErr(res, 503, r.json.refused);
+      }
+      const kept = r.json.kept || {};
+      const keptBytes = r.json.keptBytes || {};
       log(`cleanup: transcripts older than ${days} days, ${body.action}: ${r.json.count} session(s), `
-        + `${cleanupLib.human(r.json.freedBytes)} freed, ${r.json.skippedLive} live left alone`);
+        + `${cleanupLib.human(r.json.freedBytes)} freed, ${r.json.skippedLive} live left alone, `
+        + `${Object.values(kept).reduce((n, x) => n + x, 0)} still in a list`);
       // The stored report's transcript totals are stale now: a fresh scan starts,
       // and the client polls GET /v1/cleanup as it does after "Scan now".
       startCleanupScan();
@@ -27545,6 +29611,9 @@ async function handleRequest(req, res) {
         count: r.json.count,
         freedBytes: r.json.freedBytes,
         skippedLive: r.json.skippedLive,
+        // What a chat, a round's run, a project or an archived session still opens: not an ended session's (lib/cleanup.js).
+        kept: { chats: kept.chats || 0, rounds: kept.rounds || 0, projects: kept.projects || 0, archives: kept.archives || 0 },
+        keptBytes: { chats: keptBytes.chats || 0, rounds: keptBytes.rounds || 0, projects: keptBytes.projects || 0, archives: keptBytes.archives || 0 },
         errors: Array.isArray(r.json.errors) ? r.json.errors : [],
         report: cleanupLib.readReport(cleanupCtx()),
         scanning: !!(cleanupJob && cleanupJob.kind === 'scan'),
@@ -27558,7 +29627,7 @@ async function handleRequest(req, res) {
         return sendErr(res, 400, 'only autoEnabled and compressTranscripts can be changed here, each true or false');
       }
       if (body.autoEnabled === true && cleanupSettingsView().autoDisabledByEnv) {
-        return sendErr(res, 409, 'HUGINN_CLEANUP=off is set in huginn-appd\'s environment on this server, so automatic cleaning stays off; remove it there to turn it on');
+        return sendErr(res, 409, 'automatic cleaning is turned off on the server itself (HUGINN_CLEANUP=off), and can only be turned on there');
       }
       const raw = readCleanupJson('settings.json') || {};
       for (const k of keys) raw[k] = body[k];
@@ -27600,12 +29669,8 @@ async function handleRequest(req, res) {
       const id = m[1];
       const rec = loadArchive(id);
       if (!rec) return sendErr(res, 404, 'no such archived session');
-      const kept = archiveTranscriptPath(id);
-      // The kept copy FIRST and Claude Code's own only as a fallback: ours cannot
-      // be swept out from under this route, and after a revive the two are the
-      // same file anyway.
-      const file = fs.existsSync(kept) ? kept : findTranscriptFile(id);
-      if (!file) return sendErr(res, 409, 'no transcript was kept for this archive, and Claude Code no longer has one');
+      const { file, code, error } = await archivedConversation(rec);
+      if (!file) return sendErr(res, code, error);
       const offsetParam = u.searchParams.get('offset');
       const offsetNum = offsetParam == null ? null : Number(offsetParam);
       if (offsetNum !== null && !Number.isFinite(offsetNum)) return sendErr(res, 400, 'offset must be a number');
@@ -27616,7 +29681,7 @@ async function handleRequest(req, res) {
         offset: offsetNum,
         until: untilNum,
         limit: Math.max(1, Math.min(800, Number(u.searchParams.get('limit')) || 400)),
-      });
+      }, req.headers['x-huginn-tool-ids'] === '1');
       if (!t) return;
       return sendJson(res, 200, {
         ...t,
@@ -27673,8 +29738,9 @@ async function handleRequest(req, res) {
       // A transcript the storage cleanup compressed is the FULL conversation and
       // goes back first; the archive copy (maybe a capped tail) then sees Claude
       // Code's own file and stays out of it.
-      const unpacked = await ensureTranscriptFile(id);
-      const restored = restoreArchivedTranscript(id, cwd);
+      const unpacked = await unpackedTranscript(id);
+      if (unpacked && unpacked.full) return sendErr(res, 507, `It was not brought back: ${unpacked.why}`);
+      const restored = restoreArchivedTranscript(id, cwd, { packedIsBroken: !!(unpacked && unpacked.why) });
       const transcript = findTranscriptFile(id);
       // `--name` is the name tmux WILL give it: `want` can still carry a '.' off an
       // older card (below), which tmux rewrites to '_'. A project member's comes
@@ -27703,7 +29769,7 @@ async function handleRequest(req, res) {
       if (r.err) return sendErr(res, 500, `tmux: ${(r.stderr || r.err.message || '').trim() || 'could not recreate the session'}`);
       const created = await tmuxNameReadback(want, r.stdout);
       if (!created) {
-        return sendErr(res, 500, 'tmux revived the session but will not say what it called it');
+        return sendErr(res, 500, 'the session was started, but its name could not be read. Look in the list');
       }
 
       // On the restore list again, with the id already known this time — and
@@ -27711,16 +29777,18 @@ async function handleRequest(req, res) {
       // died with the old process". As true for a revive as for a reboot: without
       // it auto-resume sits out its 90-second native grace waiting for a
       // continuation that can never come.
-      registryAdd(created, { cwd, claudeSessionId: id, restoredAt: Math.floor(Date.now() / 1000), ...launchGenFields() });
+      registryAdd(created, { cwd, launchCwd: cwd, claudeSessionId: id, restoredAt: Math.floor(Date.now() / 1000), ...launchGenFields() });
       // The same startup hold the create route takes: `claude` needs about two
       // seconds before anything reads stdin, and a revive is followed immediately
       // by somebody typing into it.
       markLaunching(created);
+      if (canResume) markResuming(created, transcript);
       if (canResume) openedAgain(id, transcript);
 
       const saved = updateArchive(id, (rr) => {
         rr.revivedAt = Math.floor(Date.now() / 1000);
         rr.revivedAs = created;
+        delete rr.before;
       }) || rec;
       log(`archive: ${id} revived as ${created}${canResume ? '' : ' (nothing resumable on disk — fresh)'}`);
       return sendJson(res, 201, {
@@ -27745,7 +29813,7 @@ async function handleRequest(req, res) {
         const liveIds = await liveSessionIds();
         return sendJson(res, 200, archiveLib.archiveRow(rec, {
           live: !!archiveLiveName(rec, liveIds),
-          transcriptPresent: fs.existsSync(archiveTranscriptPath(id)) || !!findTranscriptFile(id),
+          transcriptPresent: fs.existsSync(archiveTranscriptPath(id)) || !!findTranscriptFile(id) || !!findCompressedTranscript(id),
         }));
       }
       if (req.method === 'DELETE') {
@@ -27855,7 +29923,7 @@ async function handleRequest(req, res) {
       if (!cwd.startsWith('/')) return sendErr(res, 400, 'cwd must be an absolute path');
       if (given) {
         try { if (!fs.statSync(cwd).isDirectory()) throw new Error('not a directory'); } catch {
-          return sendErr(res, 400, `${cwd} is not a directory on this host`);
+          return sendErr(res, 400, `${cwd} is not a directory on the server`);
         }
       }
       // ⚠ TRUST IS CHECKED, NEVER GRANTED. The folder-trust dialog blocks Claude
@@ -27886,7 +29954,7 @@ async function handleRequest(req, res) {
       const leadTaken = await sessionExists(leadTmux);
       if (leadTaken === null) return sendErr(res, 503, 'tmux is not answering right now');
       if (leadTaken) {
-        return sendJson(res, 409, { error: `a tmux session called '${leadTmux}' already exists`, reason: 'name-taken' });
+        return sendJson(res, 409, { error: `a session called '${leadTmux}' already exists`, reason: 'name-taken' });
       }
       if (!given) {
         // Its own place, made now — after every refusal above, so a request that
@@ -27989,6 +30057,9 @@ async function handleRequest(req, res) {
       const roleInPath = m[2] || '';
       const project = loadProject(projectId);
       if (!project) return sendErr(res, 404, 'no such project');
+      // A role is given again, too, and its session has the same name then.
+      const has = roleInPath && projectsLib.memberList(project).find((x) => x.role === roleInPath);
+      if (has && !(await meantSession(req, res, u, has.name))) return;
 
       if (req.method === 'POST' && !roleInPath) {
         const body = await readJsonBody(req);
@@ -29060,7 +31131,7 @@ async function handleRequest(req, res) {
       return sendErr(res, 405, 'method not allowed');
     }
 
-    if (req.method === 'GET' && p === '/v1/chats') return sendJson(res, 200, { chats: listChats() });
+    if (req.method === 'GET' && p === '/v1/chats') return sendJson(res, 200, { chats: listChats({ damaged: true }) });
 
     if (req.method === 'POST' && p === '/v1/chats') {
       const body = await readJsonBody(req);
@@ -29073,7 +31144,7 @@ async function handleRequest(req, res) {
         if (typeof body.host === 'string' && body.host && body.host !== 'local' && body.host !== r.deviceId) {
           return sendErr(res, 400, `this model runs on ${r.device.name} — the model row already chooses the machine`);
         }
-        if (body.mode === 'act') return sendErr(res, 400, 'local models run ask-only — switch to Ask');
+        if (body.mode === 'act') return sendErr(res, 400, 'a local model is Ask-only. Choose Ask, or a Claude model');
         const served = devicesLib.canServe(r.device, Date.now(), deviceState);
         if (!served.ok) return sendErr(res, 409, served.reason);
         const evL = effortDecision(body.effort);
@@ -29151,6 +31222,15 @@ async function handleRequest(req, res) {
     if ((m = p.match(chatIdRe))) {
       const id = m[1]; const sub = m[2] || '';
       const meta = loadMeta(id);
+      if (!meta && damagedChat(id)) {
+        if (req.method !== 'DELETE' || sub !== '') return sendErr(res, 500, "this chat's record on the server is damaged, so it cannot be opened. It can only be deleted");
+        if (activeRuns.has(id)) return sendErr(res, 409, 'this chat is still working. Wait until it has finished, then delete it');
+        // "Only if it is empty" is for a chat nobody wrote in; of this one nobody can say.
+        if (u.searchParams.get('ifEmpty') === '1') return sendErr(res, 409, 'chat is not empty');
+        fs.rmSync(chatDir(id), { recursive: true, force: true });
+        log(`chat ${id} deleted: its record was damaged`);
+        return sendJson(res, 200, { ok: true });
+      }
       if (!meta) return sendErr(res, 404, 'no such chat');
       meta.running = activeRuns.has(id);
 
@@ -29172,7 +31252,7 @@ async function handleRequest(req, res) {
         if (!q) return sendJson(res, 409, { ok: false, reason: 'gone', error: 'that question is no longer waiting' });
         if (q.fingerprint !== body.fingerprint) {
           return sendJson(res, 409, {
-            ok: false, reason: 'changed', error: 'the question changed since it was offered',
+            ok: false, reason: 'changed', error: 'it has changed in the meantime. Read it again',
             question: questionsLib.publicQuestion(q),
           });
         }
@@ -29200,7 +31280,7 @@ async function handleRequest(req, res) {
         });
       }
       if (req.method === 'DELETE' && sub === '') {
-        if (meta.running) return sendErr(res, 409, 'chat has an active run — cancel first');
+        if (meta.running) return sendErr(res, 409, 'this chat is still working. Wait until it has finished, or stop it');
         // `?ifEmpty=1` is what a client sends when the person LEAVES a chat they
         // never wrote in: an empty chat is deleted rather than left in the list.
         // Decided here, not by the client, because the client's view can be a
@@ -29248,6 +31328,12 @@ async function handleRequest(req, res) {
           text = scratchpadsLib.composeForChat(ref.pad, typed);
           const overflow = scratchpadsLib.fitProblem(text, 100_000);
           if (overflow) return sendErr(res, 413, overflow);
+        }
+        // Packed by the storage cleanup: unpacked now, before the checks below and off the loop. Without it the run would
+        // begin a blank conversation, so nothing is sent where it cannot be done.
+        if (meta.claudeSessionId && (!meta.host || meta.host === 'local') && !activeRuns.has(id)) {
+          const { why, full } = (await unpackedTranscript(meta.claudeSessionId)) || {};
+          if (why) return sendErr(res, full ? 507 : 500, `Nothing was sent: ${why}`);
         }
         // ⚠ RE-CHECKED ON A FRESH READ. `meta` predates the readBody await, and a
         // Round can seal inside that window — settleRun runs whole in one turn, so
@@ -29366,8 +31452,8 @@ async function handleRequest(req, res) {
         // older than everything on the newest page opens that page, wherever the
         // page starts: the `until` pages above carry no note, so skipping it as
         // "history above" left it on no page in a long chat. `noteId` is stable
-        // across reads.
-        const liveTail = (m, events, newest) => {
+        // across reads. `toolIds` goes by the rows' numbers, so it moves with them.
+        const liveTail = (m, events, newest, toolIds) => {
           let out = events;
           const notes = newest && Array.isArray(m.closingNotes) ? m.closingNotes : [];
           for (const [i, n] of notes.entries()) {
@@ -29376,8 +31462,12 @@ async function handleRequest(req, res) {
             const ev = { seq: 0, kind: 'system', ts, sidechain: false, noteId: String(n.id || `${ts}-${i}`), text: String(n.text || '') };
             out = at === -1 ? out.concat(ev) : out.slice(0, at).concat(ev, out.slice(at));
           }
-          if (out !== events) out = out.map((e, i) => (e.seq === i + 1 ? e : { ...e, seq: i + 1 }));
-          return out.concat(queuedEvents(m, out.length));
+          let ids = toolIds;
+          if (out !== events) {
+            if (toolIds) ids = Object.fromEntries(out.flatMap((e, i) => (e.seq && toolIds[e.seq] ? [[i + 1, toolIds[e.seq]]] : [])));
+            out = out.map((e, i) => (e.seq === i + 1 ? e : { ...e, seq: i + 1 }));
+          }
+          return { events: out.concat(queuedEvents(m, out.length)), ...(ids ? { toolIds: ids } : {}) };
         };
         // Checked BEFORE claudeSessionId: a remote chat should show the message
         // you just sent while the device is still picking the job up, and the
@@ -29386,7 +31476,24 @@ async function handleRequest(req, res) {
         // file and never will: its store is the whole record, and a 409 "has not
         // run yet" hid it, dropped message included. Sealed only: a chat that can
         // run again must not change its page's source under a reader's offsets.
-        if (remote || (!meta.claudeSessionId && meta.sealed)) {
+        // ⚠ A READER WHO SAYS SO GETS THE RECORD THEN, TOO (`X-Huginn-Chat-Record: 1`):
+        // while the first run has not named its session, what was sent and what
+        // waits behind it is written down nowhere else, and a Stop in that moment
+        // left the note about what it dropped on a page nobody could read. Only for
+        // a read of the newest page, and `nextOffset` is 0: whoever goes on from it
+        // reads the transcript from its start. The same while a session has its
+        // name and no file yet, unless a turn was finished: that one's is gone.
+        // One that the storage cleanup packed is unpacked first: it did that to chats too, until 3.32.0.
+        const talk = remote ? null : meta.claudeSessionId;
+        const unpacked = talk ? (await unpackedTranscript(talk)) || {} : {};
+        // Not a 409: the apps read that as "there is no conversation", and this one is there.
+        if (unpacked.why) return sendErr(res, unpacked.full ? 507 : 500, unpacked.why);
+        const file = unpacked.path || null;
+        const own = !remote && !file && !meta.sealed && (!meta.claudeSessionId || !meta.turns)
+          && req.headers['x-huginn-chat-record'] === '1'
+          && u.searchParams.get('offset') == null && u.searchParams.get('until') == null
+          && (loadMsgs(id).length > 0 || (meta.pending || []).length > 0);
+        if (remote || own || (!meta.claudeSessionId && meta.sealed)) {
           // ABSENCE FIRST, then validity. `Number(null)` is 0, not NaN, so a
           // finite-check on a missing param reads as "0" — which made both offset
           // and until zero on an ordinary read, and `until` wins, so the window
@@ -29416,7 +31523,8 @@ async function handleRequest(req, res) {
             // rather than a live defect — but `prependTranscriptPage` concatenates
             // without deduping, so it would duplicate mid-conversation bubbles the
             // day chat paging is added, as it already exists for sessions and agents.
-            events: until == null ? liveTail(meta, t.events, offset == null) : t.events,
+            ...(until == null ? liveTail(meta, t.events, offset == null) : {}),
+            ...(own ? { nextOffset: 0 } : {}),
             modelDisplay: formatModel(t.model),
             running: meta.running,
             mode: meta.mode,
@@ -29427,7 +31535,6 @@ async function handleRequest(req, res) {
           });
         }
         if (!meta.claudeSessionId) return sendErr(res, 409, 'chat has not run yet');
-        const file = findTranscriptFile(meta.claudeSessionId);
         if (!file) return sendErr(res, 409, 'transcript not found for this chat');
         const offsetParam = u.searchParams.get('offset');
         const offsetNum = offsetParam == null ? null : Number(offsetParam);
@@ -29441,7 +31548,7 @@ async function handleRequest(req, res) {
           offset: offsetNum,
           until: untilNum,
           limit: Math.max(1, Math.min(800, Number(u.searchParams.get('limit')) || 400)),
-        });
+        }, req.headers['x-huginn-tool-ids'] === '1');
         if (!t) return;
         // A headless run records its prompt as an enqueue with no matching
         // removal, so the reader's "queued" marker sticks to messages that were
@@ -29453,12 +31560,9 @@ async function handleRequest(req, res) {
         // read: `meta` predates the transcript read's await, and a Round that
         // closed inside it has already traded its queue for its closing note.
         const now = loadMeta(id) || meta;
-        const events = untilNum == null
-          ? liveTail(now, delivered, offsetNum == null)
-          : delivered;
         return sendJson(res, 200, {
           ...t,
-          events,
+          ...(untilNum == null ? liveTail(now, delivered, offsetNum == null, t.toolIds) : { events: delivered }),
           modelDisplay: formatModel(t.model),
           running: meta.running,
           mode: meta.mode,
@@ -29575,7 +31679,7 @@ async function handleRequest(req, res) {
           if (isLocalFamily(body.model)) {
             // Crossing ONTO a machine: same decision as at creation — same
             // resolution, same at-the-button refusals, same forced ask.
-            if (body.mode === 'act') return sendErr(res, 400, 'local models run ask-only — switch to Ask');
+            if (body.mode === 'act') return sendErr(res, 400, 'a local model is Ask-only. Choose Ask, or a Claude model');
             const r = resolveLocalModel(body.model);
             if (r.error) return sendErr(res, 400, r.error);
             const served = devicesLib.canServe(r.device, Date.now(), deviceState);
@@ -29599,7 +31703,7 @@ async function handleRequest(req, res) {
         // never arrive.
         } else if (isLocalFamily(meta.model)) {
           if (body.mode === 'act') {
-            return sendErr(res, 409, `this chat runs on ${hostNameFor(meta.host) || 'a local model'}, which is ask-only`);
+            return sendErr(res, 409, `this chat runs on ${hostNameFor(meta.host) || 'another computer'}, and a local model is Ask-only. To let Claude act, start a new chat with a Claude model`);
           }
           if ('model' in body) {
             if (!isLocalFamily(body.model)) {
@@ -29671,7 +31775,7 @@ async function handleRequest(req, res) {
     // sentence. Routes that mean a specific 500 still say it with `sendErr`.
     if (!res.headersSent) {
       log(`route ${req.method} ${p} failed: ${e && e.stack ? e.stack.split('\n')[0] : e}`);
-      return sendErr(res, 500, 'something went wrong on the host — see the daemon journal');
+      return sendErr(res, 500, 'something went wrong on the server. Its log says what');
     }
     try { res.end(); } catch { }
   }
@@ -29823,6 +31927,9 @@ resolveBind().then(async (bind) => {
   // a daemon that learned it only on the next archive would spend its first
   // minutes reporting sessions somebody deliberately ended.
   refreshArchivedIds();
+  for (const rec of listArchives()) if (!rec.endedAt && !rec.revivedAt) openCards.add(rec.id);
+  readCutOff();
+  await settleCards({ start: true }).catch((e) => log(`archive: ${e.message}`));
   // The current runtime generation, BEFORE the restore below: every session it
   // brings back is launched under it and records it (lib/runtime.js).
   await refreshRuntimeGen('start').catch((e) => log(`runtime: could not read the generation: ${e.message}`));
@@ -29833,6 +31940,10 @@ resolveBind().then(async (bind) => {
   // Before listen, like the sweep above, so the session list is whole by the time a
   // client can ask for it.
   await restoreSessionsAfterReboot().catch((e) => log(`session restore failed: ${e.message}`));
+  startRestoreAsked = true;
+  try { markResumingAgain(); } catch (e) { log(`typing: the sessions relaunched before this start could not be read: ${e.message}`); }
+  await restoreHeldSends().catch((e) => log(`typing: the messages that waited before this start could not be read: ${e.message}`));
+  setInterval(marked('waiting messages', () => { if ([...sendQueues.values()].some((q) => q.onDisk)) heldStore.alive(); }), 30_000).unref();
   // Which unit holds the tmux server, read off the server itself while its
   // socket answers, so a socket lost later is recovered in the right unit — and
   // looked at again every RECONCILE_MS, in case somebody replaced the server.
@@ -29857,6 +31968,9 @@ resolveBind().then(async (bind) => {
   // Marked like the runs that follow: a lag line during the first pass names it.
   setTimeout(marked('registry reconcile', () => reconcileSessionRegistry().catch(() => { })), firstReconcileMs).unref();
   setTimeout(marked('projects reconcile', () => reconcileProjects().catch((e) => log(`projects: reconcile failed: ${e.message}`))), firstReconcileMs).unref();
+  setTimeout(marked('archive', () => archivesAfterStart().catch((e) => log(`archive: ${e.message}`))
+    .then(() => { leftoversGone = true; return sayCutOff(); }).catch((e) => log(`archive: ${e.message}`))), firstReconcileMs).unref();
+  setInterval(marked('archive', () => settleCards().then(sayCutOff).catch((e) => log(`archive: ${e.message}`))), RECONCILE_MS).unref();
   setInterval(marked('registry reconcile', () => reconcileSessionRegistry().catch(() => { })), RECONCILE_MS).unref();
   setInterval(marked('projects reconcile', () => reconcileProjects().catch((e) => log(`projects: reconcile failed: ${e.message}`))), RECONCILE_MS).unref();
   // Members asked to wrap up before this start are watched too (endedWatchTick).
@@ -29869,6 +31983,8 @@ resolveBind().then(async (bind) => {
   } catch (e) { log(`projects: ended-member watch could not read the store: ${e.message}`); }
   setInterval(marked('ended members', () => endedWatchTick().catch((e) => log(`projects: ended-member watch failed: ${e.message}`))), ENDED_WATCH_MS).unref();
   setInterval(marked('reports', () => reportTick().catch((e) => log(`reports: tick failed: ${e.message}`))), REPORT_TICK_MS).unref();
+  keepMapsIn(SESSION_MAPS_DIR, { log });
+  setInterval(marked('needs', () => needsTick().catch((e) => log(`needs: tick failed: ${e.message}`))), NEEDS_TICK_MS).unref();
   // Screen shares: a restart ends every open one ("daemon"), then the spool and the clock.
   try { shareHub.boot(); } catch (e) { log(`shares: could not read the store: ${e.message}`); }
   setInterval(marked('shares', () => shareHub.tick().catch((e) => log(`shares: tick failed: ${e.message}`))), SHARE_TICK_MS).unref();
@@ -29921,6 +32037,9 @@ resolveBind().then(async (bind) => {
   try { seedHeadroomDefaults(); } catch (e) { log('headroom: could not seed settings', e.message); }
   warnIfGateDetached();
   listener.listen(PORT, bind, () => {
+    // From here on a device can check in, and this run leaves its life sign.
+    listenClock.begin();
+    aliveMark.start();
     // The buddy's stores, before the first request. Not sooner: a second daemon started by mistake ends at the port,
     // and must not have cleared away the call this one's buddy is in the middle of. Its first tick is taken at once,
     // so that the watch says the same of it as before the restart.
@@ -29977,7 +32096,14 @@ async function queueEditsOver(ms) {
   for (const name of ccQueueTracker.edited.keys()) log(`queue-edit: ${name}: not over ${ms} ms after the stop was asked for; its transcript has the messages`);
 }
 
-/** For the edits that are at work when the daemon is stopped. With the flush after it the unit's 90 s are enough. */
+/** Until no message is on its way into a session any more, for [ms] at most: one that is cut off there is one of which nobody knows whether it went. */
+async function sendsOver(ms) {
+  sendQueues.stopping = true;            // no queue begins with another one, nor one that is made by now
+  const busy = () => [...sendQueues.values()].some((q) => q.inFlight && typeof q.inFlight.run !== 'function');
+  for (const until = Date.now() + ms; busy() && Date.now() < until;) await sleep(25);
+}
+
+/** For the edits that are at work when the daemon is stopped. With the sends and the flush after it the unit's 90 s are enough. */
 const QUEUE_EDIT_STOP_MS = 45_000;
 
 let shuttingDown = false;
@@ -29989,9 +32115,14 @@ for (const sig of ['SIGTERM', 'SIGINT']) {
     log(`${sig}: releasing ${leases.size} pane size lease(s)`);
     try { buddyHub.stop(); } catch { /* it only starts no new call */ }
     const stopping = kids.stopAll(sig);
+    const archived = archivesOver(5_000);
     await queueEditsOver(QUEUE_EDIT_STOP_MS);
+    await sendsOver(5_000);
+    await archived;
     try { await sweepStrandedSizes('shutdown'); } catch { }
     try { await stopping; } catch { }
+    // Until when it is known who was signed in, should it be somebody else at the next start.
+    try { if (weekShare.logins().live.length) saveWeekLogins(); } catch { /* the next start then knows it from the last save */ }
     // The daemon's own state files (lib/statefile.js): a save still being
     // written, or one that failed and waits for its retry, is written now, for
     // at most two seconds (a usage ledger write in flight too), and the session

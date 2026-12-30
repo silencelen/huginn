@@ -9,7 +9,9 @@ and exits 0 for it.
 |---|---|---|
 | `cc [name] [solo]` | attach to or create the tmux session `name` (default `main`); a new one starts `claude` | creates a session |
 | `huginn-status` | uptime, load, Claude Code version and sign-in, sessions, memory node, disk | no |
-| `huginn-rounds` | scheduled work and the last runs | no |
+| `huginn-sessions [list --plain\|show <name>\|wait <name>...]` | who needs you; the last lines of a conversation and what it asks; wait until it is done | no |
+| `huginn-sessions send <name>` / `answer <name> <number>` | one message (on stdin) into a session; an answer to its question | types into or answers a live session |
+| `huginn-rounds [run\|pause\|resume <round>]` | scheduled work and the last runs; start one now (it uses the plan), pause it, put it back | all but the list write |
 | `huginn-devices [watch <name> on\|off]` | enrolled machines, scope, reachability; `watch` marks one as always on | `watch` writes |
 | `huginn-headroom [--json]` | usage left per Claude account; what the daemon held or moved; exit 2 when the daemon does not answer | no |
 | `huginn-archive [<session> [--now]] \| revive <id>` | list archived sessions; archive a live one (wraps up first); revive one | archive/revive write |

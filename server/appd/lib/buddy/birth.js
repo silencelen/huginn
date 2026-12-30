@@ -19,7 +19,7 @@ const { THING_WORDS } = require('./soul');
  * own for it, which would be a riddle on a certificate.
  */
 const WORK_WORDS = Object.freeze({
-  'green-tests': 'tests that pass', 'busy-days': 'busy days', 'new-sessions': 'new sessions', 'red-streaks': 'tests that fail again and again', compactions: 'conversations that grow too long',
+  'green-tests': 'tests that pass', 'busy-days': 'busy days', 'new-sessions': 'new sessions', 'red-streaks': 'tests that fail again and again',
 });
 
 /** What it is drawn to, after "drawn to ...". */

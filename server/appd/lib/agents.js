@@ -877,6 +877,16 @@ async function agentTaskCachedAsync(file, st, fsp = fs.promises) {
 
 /** agentMetaCached, with the stat and the read on libuv's pool. */
 async function agentMetaCachedAsync(file, fsp = fs.promises) {
+  const r = await agentMetaRecordAsync(file, null, fsp);
+  return r && r.value;
+}
+
+/**
+ * agentMetaCachedAsync's answer with the version of the file it was read from,
+ * `{ino, size, mtimeMs, value}`; null when there is none. `known`, such a record of
+ * before a restart, answers while the file is still that version.
+ */
+async function agentMetaRecordAsync(file, known = null, fsp = fs.promises) {
   const metaFile = metaPathOf(file);
   let st;
   try { st = await fsp.stat(metaFile); } catch { metas.delete(metaFile); return null; }
@@ -884,15 +894,16 @@ async function agentMetaCachedAsync(file, fsp = fs.promises) {
     metas.delete(metaFile);
     return null;
   }
-  const hit = metas.get(metaFile);
-  if (sameVersion(hit, st)) { remember(metas, metaFile, hit, FACTS_MAX); return hit.value; }
-  const value = await agentMetaAsync(file, fsp);
+  const hit = [metas.get(metaFile), known].find((r) => sameVersion(r, st));
+  if (hit) { remember(metas, metaFile, hit, FACTS_MAX); return hit; }
+  const read = { ino: st.ino, size: st.size, mtimeMs: st.mtimeMs, value: await agentMetaAsync(file, fsp) };
   // Not kept over a version another call stored while this one read (newerHeld).
-  if (!newerHeld(metas.get(metaFile), null, st)) {
-    remember(metas, metaFile, { ino: st.ino, size: st.size, mtimeMs: st.mtimeMs, value }, FACTS_MAX);
-  }
-  return value;
+  if (!newerHeld(metas.get(metaFile), null, st)) remember(metas, metaFile, read, FACTS_MAX);
+  return read;
 }
+
+/** Forgets the task of one agent file, which was written anew in place: its inode and its length do not say so. */
+function forgetAgentTask(file) { facts.delete(file); }
 
 /** Forgets every remembered file. For tests. */
 function resetAgentCaches() {
@@ -1087,6 +1098,6 @@ module.exports = {
   agentsDirFor, workflowDirs, listAgentFiles, listAgentFilesAsync, agentTask, agentLastLine, agentMeta, agentDescription,
   journalSummaries, journalSettled, journalIndex, agentStatus, listAgents, listAgentsAsync,
   agentTaskCached, agentMetaCached, journalIndexCached, resetAgentCaches, nextTurn, isRequestLine,
-  agentTaskCachedAsync, agentMetaCachedAsync, journalIndexCachedAsync, agentLastLineAsync,
+  agentTaskCachedAsync, agentMetaCachedAsync, agentMetaRecordAsync, journalIndexCachedAsync, agentLastLineAsync, forgetAgentTask,
   ACTIVE_S, RECENT_S,
 };

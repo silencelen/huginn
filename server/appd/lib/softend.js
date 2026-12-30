@@ -13,9 +13,15 @@ const KILL_STABLE_MS = 3000;   // idle must hold this long before we kill
 const ARM_TIMEOUT_MS = 60_000; // phrase never started a run -> give up, untouched
 const TTL_MS = 6 * 60 * 60 * 1000; // absolute backstop
 
-/** Fresh pending record, taken the moment a soft end is armed. */
-function createPending(nowMs) {
-  return { requestedAt: nowMs, armed: false, idleSince: null };
+/**
+ * Fresh pending record, taken the moment a soft end is armed.
+ *
+ * ⚠ [nowMs] IS OF A CLOCK THAT NOBODY SETS, as every `nowMs` here is: with the time of day, a clock that is set back an hour keeps a
+ * session that has settled for that hour, and one that is set forward ends it at the first idle between two turns. [askedAt] is the
+ * time of day it was asked for, for what stands in a transcript.
+ */
+function createPending(nowMs, askedAt = nowMs) {
+  return { requestedAt: nowMs, askedAt, armed: false, idleSince: null };
 }
 
 /**

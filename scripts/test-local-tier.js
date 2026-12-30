@@ -1144,3 +1144,25 @@ test('the hand-back changes the tree, never what a link in it names', {
     fs.rmSync(outside, { recursive: true, force: true });
   }
 });
+
+test('two computers whose names lose their letters are not both called the same', () => {
+  assert.equal(local.defaultDeviceName('Box-2.example'), 'box-2-example-llm', 'a plain name stays as it was');
+  const [a, b, long] = ['ПК-АННА', 'ПК-ИВАН', `${'x'.repeat(60)}é`].map((h) => local.defaultDeviceName(h));
+  assert.notEqual(a, b);
+  for (const n of [a, b, long]) assert.match(n, /^[a-z0-9][a-z0-9-]*-[0-9a-f]{6}-llm$/);
+  assert.ok(long.length <= 40, long);
+  assert.equal(local.defaultDeviceName('ПК-АННА'), a, 'and the same one every time');
+});
+
+test('the plan says in words what this computer can do, and that it is slow without a graphics card', () => {
+  const plan = (cls) => ({ plan: cls, models: [{ display: 'Tiny 1B', role: 'chat' }, { display: 'Finder', role: 'embed' }] });
+  const none = local.planWords({ cls: 'C' }, plan('C')).join(' ');
+  assert.match(none, /Tiny 1B, Finder \(for search\)/);
+  assert.match(none, /No graphics card .* answers will be slow/);
+  const narrowed = local.planWords({ cls: 'C', gpu: { name: 'Card X' } }, plan('C')).join(' ');
+  assert.match(narrowed, /not on its graphics card \(Card X\), so answers will be slow/);
+  assert.doesNotMatch(narrowed, /No graphics card/);
+  const card = local.planWords({ cls: 'G16', gpu: { name: 'Card X' } }, plan('G8')).join(' ');
+  assert.match(card, /graphics card \(Card X\), so answers come quickly/);
+  assert.doesNotMatch(card, /slow/);
+});

@@ -70,6 +70,19 @@ const YESTERDAY = L.localDay(new Date(Date.now() - 86_400_000));
 
 // ------------------------------------------------------------- ingestRecord
 
+test('Haiku 5.5: each message at the rate of its own prompt, in the day and in what the week is told; a day kept before, at the lower one', () => {
+  const led = L.emptyLedger();
+  const of = (id, read) => assistant({ id, model: 'claude-haiku-5-5', ts: at(TODAY), usage: { input_tokens: 0, output_tokens: 1_000_000, cache_creation_input_tokens: 0, cache_creation: null, cache_read_input_tokens: read } });
+  L.ingestRecord(led, of('m1', 100_000), null, []);
+  assert.strictEqual(L.dayRow(TODAY, led.days[TODAY]).costUsd, 0.501);
+  L.ingestRecord(led, of('m2', 100_001), null, []);
+  const row = L.dayRow(TODAY, led.days[TODAY]);
+  assert.strictEqual(row.costUsd, 3.006);
+  assert.deepStrictEqual([row.models, row.messages, L.modelsOf(led, TODAY)], [['claude-haiku-5-5'], 2, ['claude-haiku-5-5']]);
+  const kept = { byModel: { 'claude-haiku-5-5': { output: 2_000_000, cacheRead: 200_001, messages: 2 } } };
+  assert.strictEqual(L.dayRow(TODAY, kept).costUsd, 1.002);
+});
+
 test('one API message split into several assistant records is counted once', () => {
   const led = L.emptyLedger();
   const seen = [];
@@ -405,4 +418,50 @@ test('correlation retry: a success ends the day whatever the attempts say; old a
   assert.strictEqual(L.correlationDue(tick(5), 0, null), true);
   assert.strictEqual(L.CORRELATION_TRIES, 2);
   assert.strictEqual(L.CORRELATION_RETRY_MS, 2 * 3_600_000);
+});
+
+// ------------------------------------------------------------- who else counts
+
+test('each counted message is told once, with its time and its price, from the asked moment on', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ledger-noted-'));
+  try {
+    const file = path.join(root, 'p', 's-alex.jsonl');
+    const helper = path.join(root, 'p', 's-alex', 'subagents', 'workflows', 'wf_1', 'agent-a1.jsonl');
+    fs.mkdirSync(path.dirname(helper), { recursive: true });
+    const t = Date.now() - 60_000;
+    const rec = (id, ms, more = {}) => assistant({ id, ts: new Date(t + ms).toISOString(), ...more });
+    fs.writeFileSync(file, lines([rec('early', -5000), rec('m1', 0), rec('m1', 0), rec('m2', 1000, { model: 'claude-tomorrow-9' }),
+      rec('m3', 2000, { model: 'qwen3-coder' }), rec('m4', 3000)]));
+    fs.writeFileSync(helper, lines([rec('h1', 500)]));
+    const led = L.emptyLedger();
+    const told = [];
+    const noted = { from: t, took: (f, notes) => told.push(...notes.map((n) => [L.conversationOf(f), n.ts - t, n.usd, n.version])) };
+    await L.sweep(led, [root], { noted });
+    const usd = priceTokens({ 'claude-opus-5-5': { input: 2, output: 50, cacheRead: 20000, cacheCreation5m: 0, cacheCreation1h: 1000, cacheCreationUnsplit: 0 } }).usd;
+    const byTime = (a, b) => a[1] - b[1];
+    assert.deepStrictEqual(told.splice(0).sort(byTime), [
+      ['s-alex', 0, usd, '2.1.316'], ['s-alex', 500, usd, '2.1.316'], ['s-alex', 1000, null, '2.1.316'], ['s-alex', 3000, usd, '2.1.316'],
+    ], 'no price: null; no model of Claude\'s: not told; before the moment: not told');
+    await L.sweep(led, [root], { noted });
+    assert.deepStrictEqual(told, []);
+    fs.appendFileSync(file, lines([rec('m5', 4000)]));
+    await L.sweep(led, [root], { noted });
+    assert.deepStrictEqual(told.splice(0).map((n) => n[1]), [4000]);
+    // Written anew and shorter: the ledger reads it from the start, and what was told is not told again.
+    fs.writeFileSync(file, lines([rec('m1', 0), assistant({ id: 'm6', ts: new Date(Date.now() + 1000).toISOString() })]));
+    await L.sweep(led, [root], { noted });
+    assert.strictEqual(told.length, 1);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('the number a ledger was saved with comes back with it', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ledger-seq-'));
+  try {
+    const f = path.join(dir, 'ledger.json');
+    const led = L.emptyLedger();
+    await L.writer(f).save({ ...led, seq: 12 });
+    assert.strictEqual(L.load(f).seq, 12);
+    await L.writer(f).save(led);
+    assert.strictEqual(L.load(f).seq, undefined);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

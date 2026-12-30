@@ -5,7 +5,7 @@
 // the sentence a client gets.
 
 const { parentPort } = require('node:worker_threads');
-const { readTranscript } = require('./transcript');
+const { readTranscript, toolIdsOf } = require('./transcript');
 const { pageOptions } = require('./transcript-pool');
 
 const describe = (e) => ({ name: e && e.name, code: e && e.code, message: String(e && e.message) });
@@ -13,7 +13,8 @@ const describe = (e) => ({ name: e && e.name, code: e && e.code, message: String
 parentPort.on('message', ({ id, file, opts }) => {
   let reply;
   try {
-    reply = { id, ok: true, page: readTranscript(file, pageOptions(opts)) };
+    const page = readTranscript(file, pageOptions(opts));
+    reply = { id, ok: true, page, toolIds: toolIdsOf(page) };
   } catch (e) {
     reply = { id, ok: false, error: describe(e) };
   }

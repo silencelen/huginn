@@ -42,13 +42,15 @@ const CACHE_WRITE_1H = 2;
 
 /**
  * USD per million tokens, in MATCH ORDER. The first family whose marker appears
- * in the (lowercased) id wins. No two markers can appear in one real id, but the
- * ordering makes that a rule here rather than a coincidence out there.
+ * in the (lowercased) id wins: Haiku 5.5, a tenth of the price of the Haiku before
+ * it, stands before the row that would match it too.
  */
 const FAMILIES = [
   { family: 'fable', markers: ['fable', 'mythos'], input: 10.00, output: 50.00 },
   { family: 'opus', markers: ['opus'], input: 5.00, output: 25.00 },
   { family: 'sonnet', markers: ['sonnet'], input: 3.00, output: 15.00 },
+  // Its two rates by the length of the prompt: this one, and LONG_PROMPTS.
+  { family: 'haiku-5-5', markers: ['haiku-5-5'], input: 0.10, output: 0.50 },
   { family: 'haiku', markers: ['haiku'], input: 1.00, output: 5.00 },
 ];
 
@@ -65,6 +67,17 @@ function rateCard(input, output, cacheRead = CACHE_READ) {
 
 /** family -> the whole rate card, cache rates included. */
 const RATES = Object.fromEntries(FAMILIES.map((f) => [f.family, rateCard(f.input, f.output)]));
+
+/**
+ * Families that cost more when the prompt is long: over so many tokens, all of the
+ * request's input counted, what it read from the cache and wrote to it among them.
+ * Each request is priced by its own prompt, its output too (Anthropic's pricing page,
+ * 2026-12-29).
+ */
+const LONG_PROMPTS = {
+  'haiku-5-5': { over: 100_000, input: 0.50, output: 2.50 },
+};
+const LONG_RATES = Object.fromEntries(Object.entries(LONG_PROMPTS).map(([family, l]) => [family, rateCard(l.input, l.output)]));
 
 /**
  * Models whose published card is NOT their family's.
@@ -90,7 +103,10 @@ const RATES = Object.fromEntries(FAMILIES.map((f) => [f.family, rateCard(f.input
  * (`-20260922`, Vertex's `@20260922`) and Claude Code's `[1m]` context marker.
  */
 const MODEL_CARDS = [
-  { card: 'opus-5-5', match: /opus-5-5(?:[-@]\d{8})?(?:\[1m\])?$/, input: 4.00, output: 20.00, cacheRead: 0.05 },
+  // Claude Opus 5.6 costs what 5.5 does.
+  { card: 'opus-5-5', match: /opus-5-[56](?:[-@]\d{8})?(?:\[1m\])?$/, input: 4.00, output: 20.00, cacheRead: 0.05 },
+  // Claude Sonnet 5.5 and 5.6: $2/$10, and cache reads at 5 % ($0.10).
+  { card: 'sonnet-5-5', match: /sonnet-5-[56](?:[-@]\d{8})?(?:\[1m\])?$/, input: 2.00, output: 10.00, cacheRead: 0.05 },
   { card: 'fable-5-1', match: /(?:fable|mythos)-5-1(?:[-@]\d{8})?(?:\[1m\])?$/, input: 10.00, output: 50.00, cacheRead: 0.025 },
   // Claude Fable 5.2 / Mythos 5.2 (2026-11-09): $8/$40, reads cache at 2.5 % ($0.20).
   { card: 'fable-5-2', match: /(?:fable|mythos)-5-2(?:[-@]\d{8})?(?:\[1m\])?$/, input: 8.00, output: 40.00, cacheRead: 0.025 },
@@ -196,6 +212,20 @@ function bucketKey(model, ts) {
   return raw;
 }
 
+/** What a bucket key says of tokens that were spent on long prompts; no era has this name. */
+const LONG = 'long';
+
+/**
+ * [model] as `bucketKey` and `priceTokens` take it for one request with [prompt] tokens
+ * of input: marked, when a prompt that long costs more. Of tokens that were added up
+ * without this nobody can say any more how long their prompts were, and they are priced
+ * at the lower rate.
+ */
+function ofPrompt(model, prompt) {
+  const long = LONG_PROMPTS[matchFamily(model)];
+  return long && prompt > long.over ? String(model) + KEY_SEP + LONG : model;
+}
+
 /** A bucket key back into the model a client reads and the era it was priced in. */
 function splitKey(key) {
   const at = key.indexOf(KEY_SEP);
@@ -276,7 +306,7 @@ function priceTokens(byModel) {
     // rate. An era id this file no longer carries falls back the same way rather
     // than throwing — a stale bucket key should cost the estimate its precision,
     // not the whole number.
-    const r = (era && ERA_RATES[era]) || cardFor(model) || RATES[family];
+    const r = (era === LONG && LONG_RATES[family]) || (era && ERA_RATES[era]) || cardFor(model) || RATES[family];
     const dollars = (input * r.input
       + output * r.output
       + cacheRead * r.cacheRead
@@ -300,7 +330,7 @@ function priceTokens(byModel) {
 }
 
 module.exports = {
-  matchFamily, priceTokens, bucketKey, cardFor,
+  matchFamily, priceTokens, bucketKey, ofPrompt, splitKey, cardFor,
   RATES, ERA_RATES, RATE_ERAS, MODEL_CARDS, CARD_RATES,
   CACHE_READ, CACHE_WRITE_5M, CACHE_WRITE_1H,
 };

@@ -24,6 +24,7 @@
  *     route's body.
  */
 
+const MiB = 1024 ** 2;
 const GiB = 1024 ** 3;
 // This daemon run's id (the one its monotonic stamps carry): every write it makes is later than every
 // listing an EARLIER run took. The same module instance the daemon stamps with.
@@ -128,6 +129,18 @@ function parseMeminfo(text) {
   const total = kb('MemTotal');
   const available = kb('MemAvailable');
   return total !== null && available !== null ? { total, available } : null;
+}
+
+/**
+ * How much longer than the usual gap the next session waits after one with a
+ * conversation of [bytes] (#92): `claude --resume` reads all of it, at a tenth
+ * of what a disk does alone, and the next one would read beside it. Nothing for
+ * an everyday conversation; a minute at most. The caller goes on sooner once
+ * that session shows its prompt.
+ */
+function extraGapMs(bytes) {
+  const b = Number(bytes) || 0;
+  return b < 32 * MiB ? 0 : Math.min(60_000, Math.round((b / (16 * MiB)) * 1000));
 }
 
 /**
@@ -355,10 +368,9 @@ function endText({ total, back, fresh = [], live = [], held = [], failed = [], k
  * for the restore route: memory stayed under the floor, or they could not be
  * recreated), and the ones [held] (heldText: their conversation runs elsewhere
  * — never offered as ones that can be brought back). null when none is kept or
- * held: a reboot run that brought every session back says nothing, as the
- * reboot restore never did.
+ * held: that is restartText's. [cut], [from] and [to] as there.
  */
-function rebootText({ total, back, fresh = [], kept = [], held = [] }) {
+function rebootText({ total, back, fresh = [], kept = [], held = [], cut = [], from = null, to = null }) {
   if (!kept.length && !held.length) return null;
   const names = Array.isArray(back) ? back : null;
   const n = names ? names.length : Number(back) || 0;
@@ -368,7 +380,45 @@ function rebootText({ total, back, fresh = [], kept = [], held = [] }) {
   }
   if (kept.length) parts.push(`${kept.length} ${isAre(kept.length)} kept and can be brought back: ${list(kept)}`);
   if (held.length) parts.push(heldText(held));
-  return `${parts.join('; ')}.`;
+  const away = awayWords({ from, to });
+  return `${parts.join('; ')}.${cutText(cut)}${away ? ` The server was ${away}.` : ''}`;
+}
+
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+/**
+ * "down from 3:12 PM to 3:49 PM", with the days when it was not one day; ''
+ * for under two minutes, and for times that cannot be (a clock that was wrong).
+ */
+function awayWords({ from, to }) {
+  if (!(Number(from) > 0) || !(Number(to) - Number(from) >= 2 * 60_000)) return '';
+  const days = [from, to].map((ms) => { const d = new Date(Number(ms)); return `${d.getDate()} ${MONTHS[d.getMonth()]}`; });
+  const on = (i) => (days[0] === days[1] && to - from < 86_400_000 ? '' : ` on ${days[i]}`);
+  return `down from ${clock(from)}${on(0)} to ${clock(to)}${on(1)}`;
+}
+
+/** The sessions whose answer was cut, after a space, or ''. They are back and do nothing until somebody writes to them. */
+function cutText(cut) {
+  return cut && cut.length ? ` In the middle of an answer when it stopped, waiting for you now: ${list(cut)}.` : '';
+}
+
+/**
+ * A REBOOT run ended and left nobody down (#94): when the server was away
+ * ([from], [to]: ms, or not known), how many of the run's [total] are back
+ * ([back]: names), the ones of them without their conversation ([fresh]), the
+ * ones that somebody had running again already ([live]), and the ones that
+ * were in the middle of an answer ([cut]). null when none was brought back.
+ */
+function restartText({ total, back, fresh = [], live = [], cut = [], from = null, to = null }) {
+  const n = back.length;
+  if (!n) return null;
+  const parts = [n < total ? `${n} of ${sessions(total)} ${isAre(n)} back` : n === 1 ? `The session ${back[0]} is back` : `All ${n} sessions are back`];
+  if (fresh.length) {
+    parts.push(`${list(fresh)} came back without ${fresh.length === 1 ? 'its' : 'their'} conversation (nothing on disk to resume)`);
+  }
+  if (live.length) parts.push(`${list(live)} ${live.length === 1 ? 'was' : 'were'} running again already`);
+  const away = awayWords({ from, to });
+  return `${away ? `It was ${away}. ` : ''}${parts.join('; ')}.${cutText(cut)}`;
 }
 
 /**
@@ -419,6 +469,6 @@ function restoreRequest(body, lostNames) {
 }
 
 module.exports = {
-  autoRestorable, waitsForPerson, causeFromJournal, memFloor, parseMeminfo, restoreOrder, stormGuard, aliveAtLoss, onePerConversation,
-  keepCause, clock, causeWords, startText, endText, heldText, rebootText, keptText, restoreRequest, GiB,
+  autoRestorable, waitsForPerson, causeFromJournal, memFloor, parseMeminfo, extraGapMs, restoreOrder, stormGuard, aliveAtLoss, onePerConversation,
+  keepCause, clock, causeWords, startText, endText, heldText, rebootText, restartText, keptText, restoreRequest, GiB,
 };

@@ -154,7 +154,7 @@ test('a cross or a worried brow can be seen under anything on its head, over any
   }, 0.05);
   const palette = S.paletteOf(look());
   const differs = (a, b) => { const [x, y] = [light(palette[a]), light(palette[b])]; return Math.max(x, y) / Math.min(x, y) >= 2; };
-  for (const mood of ['grumpy', 'worried']) for (const body of BODIES) for (const head of Object.keys(ART.parts.head)) for (const eyes of Object.keys(ART.parts.eyes)) for (const stage of ['hatchling', 'grown']) {
+  for (const mood of ['grumpy', 'anxious']) for (const body of BODIES) for (const head of Object.keys(ART.parts.head)) for (const eyes of Object.keys(ART.parts.eyes)) for (const stage of ['hatchling', 'grown']) {
     const l = look({ body, head, eyes });
     const { brow } = ART.moods[mood];
     const with_ = draw(l, { stage, mood });

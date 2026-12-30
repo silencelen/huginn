@@ -17,6 +17,8 @@
 // 8): needs you, finished (ok), answered (working again); anything else is info.
 const { GLYPH } = require('./state-table');
 const { maySend } = require('./accountgoon');
+const { hideInNotice } = require('./secrets');
+const { anotherAsked } = require('./questions');
 const ALERT_GLYPH = {
   session_attention: GLYPH.needsYou,
   session_finished: GLYPH.ok,
@@ -353,7 +355,8 @@ function humanDuration(ms) {
  *              sessionsSince?:{name:epochSec}, sessionsAttached?:{name:true},
  *              sessionsProject?:{name:{id, name, role}}, projectBursts?:{projectId:burst},
  *              chatAsks?:{id:{title, asks:[{id, text, fingerprint}]}},
- *              accountStops?:{name:{id, word, moved, seenAt, saidAt, from?, goesOn?, free?, waits?}}}
+ *              accountStops?:{name:{id, word, moved, seenAt, saidAt, from?, goesOn?, free?, waits?}},
+ *              asked?:{name:{id, shown}}}   what a session that needs an answer asks (lib/questions askedNow)
  * @param next  current, same shape
  * @param sent  {key: timestampMs} of what has already been said
  * @param now   ms
@@ -390,6 +393,12 @@ function decideAlerts(prev, next, sent, now, prevAt = 0) {
         alerts.push(askAlert(name, next));
         sentUpdates[key] = now;
       }
+    } else if (asks(next, state) && anotherAsked(own(prev.asked, name), own(next.asked, name))) {
+      // It needed an answer before, too, but to another question, which is over. This one is as new as any, whenever the last was
+      // said, and takes the place of that one's notice on every device: they have one for a session. No word that the first is
+      // over goes out before it, since that might come after it, and take this one down.
+      alerts.push(askAlert(name, next));
+      sentUpdates[`session:${name}`] = now;
     }
 
     // A long task finishing. The counterpart to a chat finishing, and close to the
@@ -650,7 +659,8 @@ function routeAlerts(alerts, { mode = 'fallback', appOnline = false } = {}) {
  * Worth having at all because "a session needs you" says something is waiting without
  * saying what, so the only possible response is to go and look.
  */
-function telegramText(a) {
+function telegramText(alert) {
+  const a = hideInNotice(alert);
   // A finished chat is titled by the chat itself, which reads correctly on a
   // phone (where the app supplies the context) and ambiguously here, where an
   // unadorned project name arriving out of nowhere could be anything.

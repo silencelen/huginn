@@ -668,36 +668,130 @@ function among(texts, said) {
   return out;
 }
 
+/** A person's text that waits, not yet typed, is theirs to change: no job, no line of appd's own, wrap-up phrase or shell command, none that is in the box behind a dialog. */
+const canChange = (e) => !(typeof e.run === 'function' || e.automated || e.submit === false || e.shell || e.bareCaret || e.typedInBox);
+
+const HELD_MAX = 500;
+const HELD_TEXT = 4_000;
+const HELD_LEAST = 200;
+const HELD_ALL = 64_000;
+/**
+ * How many files a message names (`[Attached image at …]`). ⚠ Each ends at the next `]`, and where there is none any more no
+ * other is looked for: a pattern would go through the rest of a long text again from every opening in it. Counted once.
+ */
+const counted = new WeakMap();
+function attachments(e) {
+  const known = counted.get(e);
+  if (known && known.text === e.text) return known.n;
+  const start = /\[Attached (?:image|file) at /g;
+  let n = 0;
+  while (start.exec(e.text)) {
+    const end = e.text.indexOf(']', start.lastIndex);
+    if (end < 0) break;
+    if (end === start.lastIndex) continue;
+    n++;
+    start.lastIndex = end + 1;
+  }
+  counted.set(e, { text: e.text, n });
+  return n;
+}
+
+/**
+ * One message that waits, as the apps are told of it; of its text no more than `room`. `kept: false`: a restart of the daemon
+ * loses it. Of one that is not sent by itself any more (`unsure`), `why`, and `inBox` where it stands in the session's box unsent.
+ */
+function heldItem(e, room = Infinity) {
+  let text = e.text;
+  if (text.length > room) text = text.slice(0, /[\uD800-\uDBFF]/.test(text[room - 1]) ? room - 1 : room);
+  return {
+    id: e.id, text, textLength: e.text.length, ...(text.length < e.text.length ? { textCut: true } : {}),
+    sentAt: e.at, attachments: attachments(e),
+    ...(e.unsure ? { canChange: false, unsure: true, ...(e.why ? { why: e.why } : {}), ...(e.inBox ? { inBox: true } : {}) } : { canChange: canChange(e) }),
+    ...(e.kept === false && (e.waits || e.waited) ? { kept: false } : {}),
+  };
+}
+
+/**
+ * The messages somebody sent that wait in appd's own queue, in their order: {held, heldMore?}. Each has the `id` a change goes by,
+ * the same for as long as it waits. A long text is cut (`textCut`; heldOne has all of it), and the more there are the shorter, but
+ * none is left out before HELD_MAX of them. Appd's own lines and jobs are not messages somebody sent, and what the Screen tab types
+ * is no message. One that has waited and is being typed now stands first, `typing`, until that is done. Before all of them stand
+ * those of which nobody knows whether they went (`unsure`, lib/heldsends.js): they do not wait, and can only be taken back.
+ */
+function heldList(q, unsure = []) {
+  const waiting = ((q && q.entries) || []).filter((e) => typeof e.run !== 'function' && !e.automated && e.submit !== false);
+  const now = q && q.inFlight;
+  const typing = now && now.waited && typeof now.run !== 'function' && !now.automated && now.submit !== false ? [now] : [];
+  let left = HELD_ALL;
+  const held = [...unsure, ...typing, ...waiting].slice(0, HELD_MAX).map((e) => {
+    const it = heldItem(e, Math.max(HELD_LEAST, Math.min(HELD_TEXT, left)));
+    left -= it.text.length;
+    return e === now ? { ...it, canChange: false, typing: true } : it;
+  });
+  const more = unsure.length + typing.length + waiting.length - held.length;
+  return { held, ...(more ? { heldMore: more } : {}) };
+}
+
+/** One of them with all of its text, or null. */
+function heldOne(q, id, unsure = []) {
+  const e = [...unsure, ...((q && q.entries) || [])].find((x) => x.id === id && typeof x.run !== 'function' && !x.automated && x.submit !== false);
+  return e ? heldItem(e) : null;
+}
+
+const IN_BOX = 'This message stands in the session\'s message box and was not sent. Send it or clear it there, in the Screen tab.';
+const UNSEEN = 'This message may stand in the session\'s message box, which cannot be seen now, so it was not taken back. '
+  + 'Answer or close what is open in the session, in the Screen tab, then take it back.';
+/** Two spellings of one text: an app may write the end of a row as its own system does. */
+const rows = (t) => t.replace(/\r\n?/g, '\n');
+
+const TAKEN = { result: 'unknown', reason: 'taken-back', error: 'This message was already taken back. It is not waiting any more.' };
+
 /**
  * A message still in appd's own send queue: removed or replaced in place.
  *
- * Only a person's text, waiting and not yet typed, is theirs to change: a job,
- * one of appd's own lines, a wrap-up phrase, a shell command or a message
- * already typed into the box behind a dialog is `not_editable`. One being typed
+ * Only what canChange says; the rest is `not_editable`. One being typed
  * right now (`inFlight`) or typed earlier (`delivered`, the ids the pump
- * handed to the pane) is `already_delivered`. Anything else is not this
- * queue's: `{handled: false}`, and the caller looks in Claude Code's.
+ * handed to the pane) is `already_delivered`. One taken back before (`taken`)
+ * is `unknown`, the word every client knows, with `reason: taken-back`. Anything
+ * else is not this queue's: `{handled: false}`, and the caller looks in Claude Code's.
+ *
+ * What is taken back comes with its `text`, as it stood last: nobody else has it from then on. `was`, where a change says
+ * it, is the text that was changed: if that is not what stands there any more, somebody else was quicker (`changed`, with it).
  *
  * @param q  the session's send queue ({entries, inFlight, blockedBy}) or null
  */
-function editHeld(q, id, { action, newText = null } = {}, { delivered = null } = {}) {
-  if (!q) return { handled: false };
-  if (q.inFlight && q.inFlight.id === id) return { handled: true, ok: false, result: 'already_delivered' };
-  const at = Array.isArray(q.entries) ? q.entries.findIndex((e) => e.id === id) : -1;
+function editHeld(q, id, { action, newText = null, was = null } = {}, { delivered = null, taken = null, unsure = [] } = {}) {
+  if (taken && taken.has(id)) return { handled: true, ok: false, ...TAKEN };
+  const lost = unsure.find((m) => m.id === id);
+  // ⚠ Given back while it stands there, it would be sent with the next Enter all the same.
+  if (lost && lost.inBox) return { handled: true, ok: false, result: 'not_editable', error: IN_BOX };
+  // Nor where that cannot be seen: with the box it would come up again, and go with the next one. `told`: nothing else looks out for it.
+  if (lost && action === 'delete' && lost.told && lost.typing && lost.boxUnseen) return { handled: true, ok: false, result: 'not_editable', error: UNSEEN };
+  if (lost && action === 'delete') return { handled: true, ok: true, result: 'deleted', text: lost.text, unsure: true };
+  if (lost) {
+    return { handled: true, ok: false, result: 'not_editable', error: lost.why && !lost.typing ? `${lost.why} Take it back to send it again.`
+      : 'It is not known whether this message arrived. Look at the session, and take it back to send it again.' };
+  }
+  if (q && q.inFlight && q.inFlight.id === id) return { handled: true, ok: false, result: 'already_delivered' };
+  // No queue is one that ran empty: what went is known all the same.
+  const at = q && Array.isArray(q.entries) ? q.entries.findIndex((e) => e.id === id) : -1;
   if (at === -1) {
     if (delivered && delivered.has(id)) return { handled: true, ok: false, result: 'already_delivered' };
     return { handled: false };
   }
   const e = q.entries[at];
-  if (typeof e.run === 'function' || e.automated || e.submit === false || e.shell || e.bareCaret || e.typedInBox) {
+  if (!canChange(e)) {
     return { handled: true, ok: false, result: 'not_editable', error: 'only a message you sent, not yet typed, can be changed here' };
   }
   const del = action === 'delete' || (action === 'edit' && (typeof newText !== 'string' || !newText.trim()));
+  if (!del && typeof was === 'string' && rows(was) !== rows(e.text)) {
+    return { handled: true, ok: false, result: 'changed', text: e.text, error: 'This message was changed on another device in the meantime.' };
+  }
   if (del) {
     q.entries.splice(at, 1);
     if (!q.entries.length) q.blockedBy = null;
     e.settle({ delivered: false, dropped: 'deleted', result: { ok: false, code: 410, message: 'deleted before it was typed' } });
-    return { handled: true, ok: true, result: 'deleted', entry: e };
+    return { handled: true, ok: true, result: 'deleted', text: e.text, entry: e };
   }
   if (action !== 'edit') return { handled: true, ok: false, result: 'unknown', error: 'no such action' };
   // The pump would refuse it at delivery (typing.submitRefusal) and the message
@@ -709,4 +803,4 @@ function editHeld(q, id, { action, newText = null } = {}, { delivered = null } =
   return { handled: true, ok: true, result: 'edited', entry: e };
 }
 
-module.exports = { editCcQueue, precheck, editHeld, inputBare, DEFAULTS };
+module.exports = { editCcQueue, precheck, editHeld, heldList, heldOne, inputBare, DEFAULTS };

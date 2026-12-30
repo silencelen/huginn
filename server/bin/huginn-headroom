@@ -158,7 +158,7 @@ def fetch():
     except OSError:
         token = ""
     if not token:
-        die("no appd token at %s" % TOKEN_FILE, 1)
+        die("no token at %s" % TOKEN_FILE, 1)
 
     try:
         url = urllib.parse.urlsplit(BASE)
@@ -180,13 +180,13 @@ def fetch():
         r = conn.getresponse()
         status, body = r.status, r.read()
     except NotTheDaemon:
-        die("whatever holds %s is not huginn-appd (wrong certificate); the token was not sent" % BASE, 2,
-            "(systemctl status huginn-appd)")
+        die("whatever holds %s on the server is not huginn-appd (wrong certificate); the token was not sent" % BASE, 2,
+            "(on the server: systemctl status huginn-appd)")
     except Exception:
         # Deliberately not printing the exception: a request error can carry the
         # request it failed to make, and the header travels with it.
-        die("huginn-appd is not answering on %s" % BASE, 2,
-            "(systemctl status huginn-appd)")
+        die("Huginn is not answering on the server (%s there)" % BASE.replace("https://", ""), 2,
+            "(on the server: systemctl status huginn-appd)")
     finally:
         conn.close()
     # 404 is the FEATURE PROBE, not a bug: every appd before 3.0.0 serves
@@ -194,13 +194,13 @@ def fetch():
     # which version is missing rather than "not found", because the person
     # reading it is the person who can deploy the daemon.
     if status == 404:
-        die("headroom needs appd 3.0.0 or newer", 1,
+        die("this needs appd 3.0.0 or newer on the server", 1,
             "(this host is running an older huginn-appd - deploy the daemon)")
     if status in (401, 403):
-        die("appd refused the host token (HTTP %d)" % status, 1,
-            "(check %s against the running daemon)" % TOKEN_FILE)
+        die("Huginn refused the server's own token (HTTP %d)" % status, 1,
+            "(check %s against the one Huginn started with)" % TOKEN_FILE)
     if not 200 <= status < 300:
-        die("appd answered HTTP %d for /v1/headroom" % status, 1)
+        die("Huginn answered HTTP %d for /v1/headroom" % status, 1)
     return body.decode("utf-8", "replace")
 
 
@@ -522,7 +522,7 @@ def main():
     try:
         d = json.loads(body)
     except ValueError:
-        die("appd answered something that is not JSON", 1)
+        die("Huginn answered something that cannot be read", 1)
     print(render(d))
 
 

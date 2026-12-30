@@ -232,7 +232,7 @@ test('attack 2 (finding): two watchers of one session: each /screen frame has th
   const fns = lifted(['captureScreen', 'screenLive', ...CONTEXT_FNS, 'ccQueueFor', 'ccQueueForAsync'], {
     ...CONTEXT_STUBS, ccqueue, readSessionState: () => sess, contextCeilingOf: () => null,
     capturePane: async () => ({ dim: `80\t${LINES.length}\t0\t2\t0\t0\t0\t80x${LINES.length}`, all: LINES }),
-    leases: new Map(), acquireSize: async () => ({ ok: false }), questionsFor: () => [],
+    leases: new Map(), acquireSize: async () => ({ ok: false }), questionsFor: () => [], overFor: () => ({}),
     sideLib: { sideQuestion: () => null, forgetIfGone: () => { } }, sideDismissed: new Map(),
     hashWithQuestions: (h) => h, screenHash: (s) => `h${s.length}`,
     promptFor: () => ({ prompt: null, ask: null, planPending: false }), forgetAnsweredIfGone: () => { },

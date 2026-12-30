@@ -77,7 +77,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { priceTokens, bucketKey } = require('./pricing');
+const { priceTokens, bucketKey, ofPrompt } = require('./pricing');
 // The walks, stats and opens below are fs.promises (P10b): a budget look reads member
 // transcripts every minute, and a sync read of a file Claude appends to can wait in the kernel.
 const { walkLinesAsync, usageOnce, creationSplit } = require('./sessiongraph');
@@ -145,7 +145,7 @@ function priceUsd(byModel) { return priceTokens(byModel).usd; }
 //           its name under <conversation>/subagents {node, off, hw, recent, fp}
 //           (fp: the chain over every record before `off`, FP0 at byte 0, or
 //           null when not known: chainOf)
-//   week    '<model> <UTC day>' -> units, of records from `start` to its week's end
+//   week    '<model>[ long] <UTC day>' -> units, of records from `start` to its week's end
 //   later   '<ms the next week begins>' -> the same, of records at or after the
 //           week's end (a look files nothing further ahead): the rollover adopts it
 //   partial true from a read of it that held part of it back (an error other
@@ -166,7 +166,8 @@ function emptyLedger(now) { return { v: 2, start: now, figure: null, said: [], s
 // Tokens are kept by model and UTC day, never by rate era: an era is a judgment
 // of the price table, and the table at read time is the one that judges. A
 // model id cannot hold a space (lib/pricing.js KEY_SEP), so the day is what
-// follows the last one.
+// follows the last one. Where a long prompt costs more, the model says so
+// (pricing.ofPrompt): that is what the request was, and no later look can tell.
 
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const DAY_S = 24 * 3600;
@@ -500,7 +501,7 @@ async function readFile(prev, file, st, { weekStart, now, pause, parentPath }) {
     const n = (v) => (count(v) ? v : 0);
     const split = creationSplit(d, n(tok.cacheCreation));
     const model = d.message && typeof d.message.model === 'string' && d.message.model ? d.message.model : 'unknown';
-    filed.push([at, dayKey(model, at), {
+    filed.push([at, dayKey(ofPrompt(model, n(tok.input) + n(tok.cacheRead) + n(tok.cacheCreation)), at), {
       input: n(tok.input),
       output: n(tok.output),
       cacheRead: n(tok.cacheRead),

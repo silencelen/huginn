@@ -162,3 +162,17 @@ test('a model the table does not price makes the week `unpriced`: its tokens cos
   s = await lookAt(s.ledger, c, W0 + b.WEEK_MS + 1);
   assert.deepEqual([s.spentUsd, s.unpriced], [0, false]);
 });
+
+test('Haiku 5.5: each request at the rate of its own prompt; one kept before that was told apart, at the lower one', async () => {
+  const c = { key: 'sid-long', file: path.join(tmp, 'sid-long.jsonl') };
+  const at = Date.parse('2026-12-08T12:00:00Z');
+  fs.writeFileSync(c.file, '');
+  let s = await lookAt(null, c, at);
+  const haiku = (read) => rec(at + 1000, 1_000_000).replace(MODEL, 'claude-haiku-5-5').replace('"cache_read_input_tokens":0', `"cache_read_input_tokens":${read}`);
+  fs.appendFileSync(c.file, haiku(100_000) + haiku(100_001));
+  s = await lookAt(s.ledger, c, at + 2000);
+  assert.equal(s.spentUsd, 3.01, '0.50 and 2.50, and a cent of cache');
+  const old = JSON.parse(JSON.stringify(s.ledger));
+  old.convs['sid-long'].week = { 'claude-haiku-5-5 2026-12-08': { output: 2_000_000 } };
+  assert.equal((await lookAt(old, c, at + 3000)).spentUsd, 1);
+});

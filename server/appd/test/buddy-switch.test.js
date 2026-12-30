@@ -171,7 +171,7 @@ test('just after a switch nobody knows what the new account has left, whatever t
   assert.deepStrictEqual(await mood(), ['tired', 15, true]);
   await until('that reading is kept', () => { const k = kept(); return k && k.limits[0].percent === 85 && Math.abs(Date.now() - k.readAt) < 60_000; });
   refused = 'A';
-  await until('a look at it that is refused', async () => /expired/.test((await json('/v1/plan')).body.error || ''));
+  await until('a look at it that is refused', async () => /not up to date/.test((await json('/v1/plan')).body.error || ''));
   assert.strictEqual(calls(), 0);
 
   holding = true;
@@ -256,7 +256,7 @@ test('a login a Claude run has renewed is still the same one while nobody can sa
   await until('a pass that has seen the new token', async () => { await pass(); return fs.readdirSync(path.join(tmp, 'data', 'accounts')).filter((f) => f.endsWith('.json')).length === 3; });
   await wait(600);
   await pass();
-  assert.deepStrictEqual(used(await json('/v1/plan')), [[85], 'access token expired, refreshes on the next Claude run']);
+  assert.deepStrictEqual(used(await json('/v1/plan')), [[85], 'not up to date: it is renewed the next time Claude runs']);
   assert.deepStrictEqual([holds(), (kept() || {}).of, (await mood())[1]], [A, A, 15]);
   // Its plan can be read again before anybody can say whose it is, and it has its name back when that is refused once more.
   refused = '';
@@ -266,7 +266,7 @@ test('a login a Claude run has renewed is still the same one while nobody can sa
   await until('a pass that knows who it is', async () => { await pass(); return (kept() || {}).of === A; });
   await wait(600);
   await pass();
-  assert.deepStrictEqual(used(await json('/v1/plan')), [[85], 'access token expired, refreshes on the next Claude run']);
+  assert.deepStrictEqual(used(await json('/v1/plan')), [[85], 'not up to date: it is renewed the next time Claude runs']);
   assert.strictEqual(holds(), A);
   // A new token without a name, and it is another one after all.
   nobodyKnows = true;
@@ -294,7 +294,7 @@ test('signed in to another account, in the app or at a terminal, or signed out: 
   assert.deepStrictEqual([body.done, body.email], [true, 'a@example.test']);
   assert.strictEqual(kept(), null);
   await until('the buddy knows nothing of it', async () => (await mood())[1] === null);
-  assert.deepStrictEqual(used(await json('/v1/plan')), [[], 'access token expired, refreshes on the next Claude run']);
+  assert.deepStrictEqual(used(await json('/v1/plan')), [[], 'not up to date: it is renewed the next time Claude runs']);
 
   refused = '';
   await until('the first one is known', async () => { await json('/v1/plan'); return (await mood())[1] === 15; });
@@ -302,14 +302,14 @@ test('signed in to another account, in the app or at a terminal, or signed out: 
   refused = 'B';
   signIn('B', '-terminal');
   await until('a pass that has seen who it is', async () => { await pass(); return kept() === null; });
-  assert.deepStrictEqual(used(await json('/v1/plan')), [[], 'access token expired, refreshes on the next Claude run']);
+  assert.deepStrictEqual(used(await json('/v1/plan')), [[], 'not up to date: it is renewed the next time Claude runs']);
   await until('nor does the buddy', async () => (await mood())[1] === null);
 
   refused = '';
   await until('the second one is known', async () => { await json('/v1/plan'); return (await mood())[1] === 0; });
   fs.rmSync(credentials());
   assert.strictEqual((await json('/v1/account/logout', 'POST', { confirm: 'logout' })).status, 200);
-  assert.deepStrictEqual([kept(), used(await json('/v1/plan'))], [null, [[], 'no credentials on this host']]);
+  assert.deepStrictEqual([kept(), used(await json('/v1/plan'))], [null, [[], 'nobody is signed in to Claude on the server']]);
 });
 
 test('the buddy knows of a switch at once, however seldom it looks round', async () => {

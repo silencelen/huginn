@@ -81,6 +81,8 @@ const FORGET_MS = 30 * 24 * 60 * 60 * 1000;
  */
 const WATCH_GRACE_MS = 10 * 60 * 1000;
 const WATCH_REPEAT_MS = 6 * 60 * 60 * 1000;
+/** The daemon's own absence is named beside a device's from here on; a restart takes seconds. */
+const OWN_AWAY_SAID_MS = 2 * 60 * 1000;
 
 function emptyState() {
   return { devices: {} };
@@ -360,10 +362,21 @@ function setWatch(state, id, on) {
  *     message, not a stream;
  *   - a row that stops being watched, or is removed, leaves the memo.
  *
+ * ⚠ A DEVICE CANNOT CHECK IN WITH A DAEMON THAT IS DOWN (#91). Forty-five
+ * minutes of power cut read as "offline for 46 min" for every watched device
+ * that had not come back within a minute of the start. `own` is the daemon's
+ * own time (lib/downtime.js): silence counts from the later of the last word
+ * and `upMs` ago (its start, or the last jump of the wall clock), and `awayMs`,
+ * how long the daemon was down before this run, goes with the report when the
+ * device has not been heard since. Until the daemon has been up for the grace
+ * itself, a silent row is neither gone nor back: nothing is said and the memo
+ * keeps what it had. Without `own`, as if the daemon had always been there.
+ *
  * Pure but for the memo, so the whole schedule is driven by a clock in a test
  * rather than waited for.
  */
-function presenceChanges(state, now, memo) {
+function presenceChanges(state, now, memo, own = {}) {
+  const { upMs = Infinity, runMs = Infinity, awayMs = null } = own;
   const down = [];
   const up = [];
   const live = new Set();
@@ -371,16 +384,20 @@ function presenceChanges(state, now, memo) {
     if (d.watch !== true) continue;
     live.add(id);
     const m = memo.get(id) || { down: null, told: false, toldAt: null };
-    const quietMs = now - (d.lastSeen || 0);
+    const seen = d.lastSeen || 0;
+    // A stamp from the future is a clock that has stepped back since: it says nothing.
+    const sinceSeen = seen > now && upMs !== Infinity ? Infinity : now - seen;
+    const quietMs = Math.min(sinceSeen, upMs);
     if (quietMs >= WATCH_GRACE_MS) {
       if (m.down == null) m.down = now - quietMs;
       const muted = m.toldAt != null && now - m.toldAt < WATCH_REPEAT_MS;
       if (!m.told && !muted) {
-        down.push({ id, device: d, quietMs });
+        const ours = seen < now - runMs && awayMs !== null && awayMs >= OWN_AWAY_SAID_MS ? awayMs : null;
+        down.push({ id, device: d, quietMs, awayMs: ours });
         m.told = true;
         m.toldAt = now;
       }
-    } else {
+    } else if (sinceSeen < WATCH_GRACE_MS) {
       if (m.told) up.push({ id, device: d, downMs: now - (m.down == null ? now : m.down) });
       m.down = null;
       m.told = false;
@@ -394,14 +411,18 @@ function presenceChanges(state, now, memo) {
 
 /**
  * The Telegram sentence for a presence change. A STATEMENT, never a question —
- * the house rule for that channel, because nothing reads replies.
+ * the house rule for that channel, because nothing reads replies. [awayMs]: how
+ * much of the silence was the server's own (presenceChanges).
  */
-function watchText(kind, device, ms) {
+function watchText(kind, device, ms, awayMs = null) {
   const what = device.scope === 'generate' ? 'local-AI device' : 'device';
-  const mins = Math.max(1, Math.round(ms / 60_000));
-  const dur = mins >= 120 ? `${Math.round(mins / 60)} h` : `${mins} min`;
+  const span = (v) => { const m = Math.max(1, Math.round(v / 60_000)); return m >= 120 ? `${Math.round(m / 60)} h` : `${m} min`; };
+  const dur = span(ms);
   if (kind === 'down') {
     const seen = device.lastSeen ? new Date(device.lastSeen).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : 'never';
+    if (awayMs !== null) {
+      return `${GLYPH.waiting} ${device.name} offline — the ${what} has not checked in since the server came back ${dur} ago (last seen ${seen}; the server itself was down for ${span(awayMs)}). It is marked always-on; if nobody restarted it, the machine needs looking at.`;
+    }
     return `${GLYPH.waiting} ${device.name} offline — the ${what} has not checked in for ${dur} (last seen ${seen}). It is marked always-on; if nobody restarted it, the machine needs looking at.`;
   }
   return `${GLYPH.running} ${device.name} back — the ${what} checked in again after ${dur} offline.`;
@@ -506,7 +527,7 @@ const MAX_MODELS = 16;
  * sibling of canRun, with reasons in the same actionable style.
  */
 function canServe(device, now, state = null) {
-  if (!device) return { ok: false, reason: 'no enrolled machine serves this model — it may have been unenrolled' };
+  if (!device) return { ok: false, reason: 'no enrolled machine serves this model any more. Choose another model' };
   const who = state ? machineDisplayName(state, device) : device.name;
   if (device.scope !== 'generate') return { ok: false, reason: `${who} is not enrolled to serve local models` };
   if (!isOnline(device, now)) return { ok: false, reason: `${who} has not checked in — the machine serving this model looks offline` };

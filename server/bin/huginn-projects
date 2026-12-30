@@ -144,7 +144,7 @@ function die(msg, code, hint) {
 function token() {
   let t = '';
   try { t = fs.readFileSync(TOKEN_FILE, 'utf8').trim(); } catch { t = ''; }
-  if (!t) die(`no appd token at ${TOKEN_FILE}`, 1);
+  if (!t) die(`no token at ${TOKEN_FILE}`, 1);
   return t;
 }
 
@@ -271,10 +271,11 @@ async function call(method, path, body, probe) {
     // Deliberately not printing the exception: a request error can carry the
     // request it failed to make, and the header travels with it.
     if (e && e.notTheDaemon) {
-      die(`whatever holds ${BASE} is not huginn-appd (wrong certificate); the token was not sent`, 2,
-          '(systemctl status huginn-appd)');
+      die(`whatever holds ${BASE} on the server is not huginn-appd (wrong certificate); the token was not sent`, 2,
+          '(on the server: systemctl status huginn-appd)');
     }
-    die(`huginn-appd is not answering on ${BASE}`, 2, '(systemctl status huginn-appd)');
+    die(`Huginn is not answering on the server (${BASE.replace('https://', '')} there)`, 2,
+        '(on the server: systemctl status huginn-appd)');
   }
   const text = res.text;
   if (res.ok) {
@@ -285,17 +286,17 @@ async function call(method, path, body, probe) {
     // below would then quietly draw the empty state: "No projects." is a
     // sentence somebody acts on, and it would be a lie. Only GETs are held to
     // this; a write may legitimately answer with no body at all.
-    if (json === null && method === 'GET') die('appd answered something that is not JSON', 1);
+    if (json === null && method === 'GET') die('Huginn answered something that cannot be read', 1);
     return { text, json };
   }
 
   if (res.status === 404 && probe) {
-    die('this huginn-appd has no projects - deploy a newer daemon', 3,
+    die('huginn-appd on this server is too old for projects - update it there', 3,
         '(huginn status shows its version; 3.4.0 is the first with /v1/projects)');
   }
   if (res.status === 401 || res.status === 403) {
-    die(`appd refused the host token (HTTP ${res.status})`, 1,
-        `(check ${TOKEN_FILE} against the running daemon)`);
+    die(`Huginn refused the server's own token (HTTP ${res.status})`, 1,
+        `(check ${TOKEN_FILE} against the one Huginn started with)`);
   }
   // ⚠ THE DAEMON'S SENTENCE, VERBATIM, whenever it wrote one. The archive lane
   // exists in this directory precisely because a refusal in prose ("answer the
@@ -303,7 +304,7 @@ async function call(method, path, body, probe) {
   // "spawn failed" tells them to guess. A spawn refused for headroom, a name
   // already taken, an illegal status transition — all of those are prose.
   const said = clean((parse(text) || {}).error, 300);
-  die(said || `appd answered HTTP ${res.status} for ${path}`, 1);
+  die(said || `Huginn answered HTTP ${res.status} for ${path}`, 1);
 }
 
 function parse(text) {
@@ -561,6 +562,14 @@ async function main() {
   };
 
   if (verb === 'list') {
+    // For completion in the clients: the names a command line can hold as they
+    // are, one to a line. A name with a space in it is still found by `show`.
+    if (rest.length === 1 && rest[0] === '--names') {
+      const r = await call('GET', '/v1/projects', undefined, true);
+      const names = ((r.json && r.json.projects) || []).map((p) => String(p.name || ''));
+      out([...new Set(names)].filter((n) => /^[A-Za-z0-9_][A-Za-z0-9_-]{0,49}$/.test(n)).map((n) => `${n}\n`).join(''));
+      return;
+    }
     if (rest.length) die(`unknown argument '${clean(rest[0], 40)}'`, 1, '(huginn-projects --help)');
     const r = await call('GET', '/v1/projects', undefined, true);
     emit(r, () => renderList(r.json || {}));
@@ -651,7 +660,7 @@ async function main() {
     for (const a of rest.slice(1)) {
       const s = String(a);
       if (s === '--prompt' || (!s.startsWith('-') && /^[^:]+:[^:]+$/.test(s))) {
-        die('spawn approves the plan the lead proposed - it takes no members and no prompts', 1,
+        die('spawn starts what the lead proposed - it takes no members and no messages', 1,
             '(talk to the lead in its own session to change the plan; ' +
             'huginn projects show <project> for where it is up to)');
       }

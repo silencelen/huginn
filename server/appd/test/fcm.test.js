@@ -373,3 +373,13 @@ test('the send is bounded so a hung socket cannot wedge the alert tick', async (
   assert.ok(f.calls[1].opts.signal, 'no AbortSignal on the FCM request');
   assert.ok(f.calls[0].opts.signal, 'no AbortSignal on the token exchange');
 });
+
+test('no password leaves with a push', async () => {
+  const f = stubFetch([TOKEN_OK, { status: 200, body: '{}' }]);
+  await new FcmSender(writeKey()).send('t', {
+    title: 'a', text: 'Asks for TOKEN=correct-horse make', kind: 'session_attention', subject: 's',
+    options: [{ number: 2, label: "Yes, and don't ask again for: TOKEN=correct-horse make" }],
+  }, f);
+  assert.doesNotMatch(f.calls[1].opts.body, /correct-horse/);
+  assert.match(f.calls[1].opts.body, /TOKEN=•••/);
+});

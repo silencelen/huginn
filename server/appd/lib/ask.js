@@ -204,12 +204,22 @@ function degradedAskCard(sidecar, fingerprint) {
   };
 }
 
-/** The plan sidecar (ExitPlanMode): presence + the plan text if the runtime shipped it. */
-function parsePlanSidecar(obj) {
+/** So much of a plan rides every look at a session. The rest is asked for (lib/questions.js wholePlan). */
+const PLAN_SENT = 8000;
+
+/**
+ * The plan sidecar (ExitPlanMode): presence + the plan text if the runtime shipped it. Of one that is longer than PLAN_SENT its
+ * start, that it is cut (`planCut`) and how long it is (`planLength`); all of it as `whole` only for who asks for that.
+ */
+function parsePlanSidecar(obj, { whole = false } = {}) {
   if (!obj || typeof obj !== 'object' || obj.v !== 1) return null;
   const out = { ts: Number(obj.ts) || null };
   const input = obj.input;
-  if (input && typeof input.plan === 'string' && input.plan.trim()) out.plan = clip(input.plan, 8000);
+  if (input && typeof input.plan === 'string' && input.plan.trim()) {
+    out.plan = clip(input.plan, PLAN_SENT);
+    if (input.plan.length > PLAN_SENT) { out.planCut = true; out.planLength = input.plan.length; }
+    if (whole) out.whole = input.plan;
+  }
   if (input && typeof input.planFilePath === 'string') out.planFilePath = clip(input.planFilePath, 500);
   return out;
 }

@@ -329,7 +329,6 @@ const moods = {
   sleepy: { eyes: 'eyeHalf', mouth: 'flat', props: [] },
   huddled: { eyes: 'own', brow: 'browWorried', mouth: 'wavy', props: ['sweat'] },
   waiting: { eyes: 'own', mouth: 'open', props: ['sign'] },
-  worried: { eyes: 'own', brow: 'browWorried', mouth: 'wavy', props: ['sweat'] },
   anxious: { eyes: 'own', brow: 'browWorried', mouth: 'wavy', props: ['sweats'] },
   refreshed: { eyes: 'eyeHappy', mouth: 'open', props: ['sparkles'] },
   busy: { eyes: 'own', mouth: 'smile', props: [] },

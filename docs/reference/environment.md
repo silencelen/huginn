@@ -29,6 +29,7 @@ installers (`get.sh`, `get.ps1`) and the scripts they run.
 | `HUGINN_NO_RECONNECT` | unset | Set: do not reconnect automatically when the SSH link to a session drops. | bash, PowerShell, core |
 | `HUGINN_NO_TITLE` | unset | Set: do not rename the terminal tab after the session you attach to (and do not save and restore its title). | bash, PowerShell, core |
 | `NO_COLOR` | unset | Set: no colour in any output (see [no-color.org](https://no-color.org)). Colour is also left out whenever the output is not a terminal. In the console, the selected row shows in reverse video instead. | bash, PowerShell, core, installers |
+| `HUGINN_BACKGROUND` | asked of the terminal | `light` or `dark`: which colours [the console](../guide/console.md) takes. Set it when your terminal does not tell its background and only the marks are coloured. Any other value is ignored. | core |
 | `HUGINN_ASCII` | automatic | `1`: 7-bit art and marks (`* ! o - + x`). `0`: Unicode. Unset: on Linux, Unicode on a UTF-8 locale and 7-bit otherwise; on Windows, Unicode in Windows Terminal and 7-bit in the classic console window (the PowerShell client also uses Unicode in a console set to UTF-8). | bash, PowerShell, core, installers |
 | `HUGINN_REDUCED_MOTION` | unset | Set: a still frame instead of the animated spinner in `huginn update`, `huginn core install` and the installers, and [the console](../guide/console.md)'s buddy stands still. | bash, PowerShell, core |
 | `HUGINN_BUDDY` | shown | `0`: [the console](../guide/console.md) does not show the server's [buddy](../guide/apps.md#the-buddy). In the server's own environment it [turns the buddy off](server-config.md) for everybody. | core |
@@ -61,6 +62,7 @@ Windows (in a session you then close, or clear it afterwards; see `HUGINN_HOST` 
 | Variable | Default | Effect | Where |
 |---|---|---|---|
 | `HUGINN_UPDATE_HOST` | unset | An SSH host to fetch client updates from instead of GitHub. | bash, PowerShell |
+| `HUGINN_UPDATE_OLDER` | unset | `1` lets `huginn update` replace the CLI, and the programs it installs, with an older version. | bash, PowerShell |
 | `HUGINN_CORE_FILE` | unset | Path to a huginn core binary on this computer. `huginn core install` and `huginn core update` install it instead of downloading a release, for offline installs. | bash, PowerShell |
 
 ## huginn core (advanced)

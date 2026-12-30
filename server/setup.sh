@@ -89,6 +89,8 @@ install_script "$HERE/bin/huginn-devices"      /usr/local/bin/huginn-devices
 # exists to catch.
 install_script "$HERE/bin/huginn-headroom"     /usr/local/bin/huginn-headroom
 install_script "$HERE/bin/huginn-archive"      /usr/local/bin/huginn-archive
+# What `huginn ls|show|send|answer|wait` run here.
+install_script "$HERE/bin/huginn-sessions"     /usr/local/bin/huginn-sessions
 # `huginn projects` in both clients is only an ssh to THIS file, the same as
 # headroom above, so a host that skips it answers the verb with "command not
 # found" from a shell the operator never asked for. It is node rather than the
@@ -334,6 +336,11 @@ if [ "${HUGINN_NO_DAEMON:-}" != 1 ]; then
   systemctl enable --now --quiet huginn-cleanup.timer \
     || echo "[huginn] could not enable huginn-cleanup.timer - the daily storage cleanup will not run" >&2
 fi
+
+# A /tmp on disk is not emptied at boot: with many entries in it that held the
+# start of everything else up for over twenty minutes. By age instead; never over
+# a file of the person's own (server/lib/tmp-at-boot.sh).
+bash "$HERE/lib/tmp-at-boot.sh" install
 
 echo
 echo "[huginn] done."

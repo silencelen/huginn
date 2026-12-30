@@ -14,6 +14,10 @@ set -u
 
 # --help, before the token check, exit 0 - the one convention the renderers
 # share; see huginn-archive.
+#
+# ⚠ THE CLIENTS READ THIS TEXT: a server whose --help has no "huginn-rounds run"
+# is one from before run, pause and resume, and they say so instead of asking it.
+VERB='' WHAT=''
 case "${1:-}" in
   -h|--help)
     # The line grammar: see huginn-archive.
@@ -23,10 +27,28 @@ case "${1:-}" in
   huginn-rounds
     What this host does on a schedule, when each last ran, and what it
     found.
+  huginn-rounds run <round>
+    Start it now, beside its schedule. One Claude Code run: it uses the
+    plan.
+  huginn-rounds pause <round>
+    Keep it, and do not start it any more.
+  huginn-rounds resume <round>
+    Put it back on its schedule.
+  huginn-rounds list --names
+    One name to a line, as run, pause and resume take them.
+
+  <round> is its title ("Nightly scan"), or the same with dashes
+  (nightly-scan).
 EOF
     exit 0 ;;
   '') ;;
-  *) echo "usage: huginn-rounds" >&2; exit 1 ;;
+  list) case "$#${2:-}" in 1) ;; 2--names) VERB=names ;; *) echo "usage: huginn rounds" >&2; exit 1 ;; esac ;;
+  run|pause|resume)
+    VERB="$1"
+    [ -n "${2:-}" ] || { echo "usage: huginn rounds $VERB <round>   (huginn rounds lists them)" >&2; exit 1; }
+    [ "$#" -eq 2 ] || { echo "huginn: '$3' is one word too many: a title with spaces needs quotes, or dashes (nightly-scan)" >&2; exit 1; }
+    WHAT="$2" ;;
+  *) echo "usage: huginn rounds [run|pause|resume <round>]" >&2; exit 1 ;;
 esac
 
 # The state table: marks and words come from server/lib/state-table.json, through
@@ -40,7 +62,7 @@ _lib="$(dirname "$(readlink -f "$0")")/../lib"
   || { echo "huginn-rounds: missing $_lib/state-table.sh - re-run server/setup.sh" >&2; exit 1; }
 
 TOKEN_FILE=/etc/huginn-appd/token
-[ -s "$TOKEN_FILE" ] || { echo "huginn-rounds: no appd token at $TOKEN_FILE" >&2; exit 1; }
+[ -s "$TOKEN_FILE" ] || { echo "huginn-rounds: no token at $TOKEN_FILE" >&2; exit 1; }
 TOKEN="$(cat "$TOKEN_FILE")"
 
 # ⚠ THE DAEMON PROVES ITSELF BEFORE THE TOKEN LEAVES. 8787 is not a privileged
@@ -79,17 +101,124 @@ PIN="$(appd_pin)" || exit 1
 # its arguments. scripts/test-no-token-argv.sh holds every script to this.
 appd_curl() { curl -k --pinnedpubkey "$PIN" -H @<(printf 'Authorization: Bearer %s\n' "$TOKEN") "$@"; }
 
-BODY="$(appd_curl -sf -m 10 \
-  https://127.0.0.1:8787/v1/rounds 2>/dev/null)" || {
-  # 90 is curl's "the key is not the pinned one": something else holds the port.
-  if [ "$?" = 90 ]; then
-    echo "huginn-rounds: whatever holds 127.0.0.1:8787 is not huginn-appd (wrong key); the token was not sent" >&2
+# Why a call failed, and 2 for it, as in every tool here: 1 is a refusal or a
+# wrong word, 2 is a daemon that does not answer. The words are read on another
+# computer, over ssh, so they say whose 127.0.0.1 it is. 90 is curl's "the key is
+# not the pinned one": something else holds the port.
+appd_down() {   # $1 = curl's exit code
+  if [ "$1" = 90 ]; then
+    echo "huginn-rounds: whatever holds 127.0.0.1:8787 on the server is not huginn-appd (wrong key); the token was not sent" >&2
   else
-    echo "huginn-rounds: huginn-appd is not answering on 127.0.0.1:8787" >&2
+    echo "huginn-rounds: Huginn is not answering on the server (127.0.0.1:8787 there)" >&2
   fi
-  echo "               (systemctl status huginn-appd)" >&2
+  echo "               (on the server: systemctl status huginn-appd)" >&2
+  exit 2
+}
+# One GET: the body in $BODY, or the reason and the end. `curl -sf` made a refused
+# token look like a daemon that is down.
+appd_get() { appd_ask "$1"; case "$CODE" in 2*) ;; *) appd_refused "$CODE" "$1" ;; esac; }
+# Any call: the status in $CODE and the body in $BODY.  $1 = the path, then more for curl
+appd_ask() {
+  local out path="$1"; shift
+  out="$(appd_curl -s -m 20 -w $'\n%{http_code}' "$@" "https://127.0.0.1:8787$path" 2>/dev/null)" || appd_down "$?"
+  CODE="${out##*$'\n'}"; BODY="${out%$'\n'*}"
+}
+appd_refused() {   # $1 = the HTTP status  $2 = the path
+  case "$1" in
+    401|403) echo "huginn-rounds: Huginn refused the server's own token (HTTP $1)" >&2
+             echo "               (check $TOKEN_FILE against the one Huginn started with)" >&2 ;;
+    *) echo "huginn-rounds: Huginn answered HTTP $1 for $2" >&2 ;;
+  esac
   exit 1
 }
+appd_get /v1/rounds
+
+# --- the names, and run, pause and resume ----------------------------------------
+# A title has spaces, and a name for a shell should not: so every round has its title
+# with dashes as well (lower case, letters and digits), and its id where that says
+# nothing or is not the only one. $1 = names, or a verb and $2 what was typed. For a
+# verb: the id, then the title, cleaned, then whether it is paused and running; or a
+# sentence and exit 1.
+round_of() {
+  printf '%s' "$BODY" | WANT="${2:-}" python3 -c '
+import json, os, re, sys, unicodedata
+
+def clean(v):
+    v = v if isinstance(v, str) else ""
+    v = "".join(" " if unicodedata.category(c) in ("Cc", "Zl", "Zp") else c for c in v
+                if unicodedata.category(c) not in ("Cf", "Cs", "Co"))
+    return " ".join(v.split())
+
+def dashed(v):
+    return re.sub(r"[^a-z0-9]+", "-", clean(v).lower()).strip("-")[:50].strip("-")
+
+def stop(msg, more=()):
+    sys.stderr.write("huginn: " + msg + "\n" + "".join("        " + m + "\n" for m in more))
+    sys.exit(1)
+
+rounds = [r for r in json.load(sys.stdin).get("rounds", []) if isinstance(r, dict) and re.match(r"^[0-9a-f-]{36}$", str(r.get("id")))]
+keys = [dashed(r.get("title")) for r in rounds]
+names = [k if k and keys.count(k) == 1 else r["id"] for k, r in zip(keys, rounds)]
+if sys.argv[1] == "names":
+    print("\n".join(names))
+    sys.exit(0)
+want = clean(os.environ["WANT"])
+hit = [i for i, r in enumerate(rounds) if want.lower() in (r["id"], clean(r.get("title")).lower())]
+hit = hit or [i for i, k in enumerate(keys) if k and k == dashed(want) and k == want.lower()]
+if not hit:
+    # Never the one that only begins like it: this starts paid work.
+    stop("no round is called \"%s\"" % want, ["huginn rounds " + sys.argv[1] + " " + n for n in names[:12]] or ["there are no rounds on this host"])
+if len(hit) > 1:
+    stop("%d rounds are called \"%s\". Say which by its id:" % (len(hit), want), [rounds[i]["id"] for i in hit])
+r = rounds[hit[0]]
+print(r["id"])
+print(clean(r.get("title")) or "(no title)")
+print("on" if r.get("enabled") else "paused", "running" if r.get("running") else "still", clean(r.get("mode")) or "ask", clean(r.get("hostName")) or "this host")
+' "$1"
+}
+case "$VERB" in
+  names) round_of names; exit ;;
+  run|pause|resume)
+    found="$(round_of "$VERB" "$WHAT")" || exit 1
+    { read -r id; read -r title; read -r on busy mode where; } <<<"$found"
+    path="/v1/rounds/$id"
+    if [ "$VERB" = run ]; then
+      appd_ask "$path/run" -X POST -H 'Content-Type: application/json' --data '{}'
+    elif { [ "$VERB" = pause ] && [ "$on" = paused ]; } || { [ "$VERB" = resume ] && [ "$on" = on ]; }; then
+      [ "$on" = on ] && echo "$title is not paused" || echo "$title is paused already"
+      exit 0
+    else
+      appd_ask "$path" -X PATCH -H 'Content-Type: application/json' --data "{\"enabled\":$([ "$VERB" = resume ] && echo true || echo false)}"
+    fi
+    case "$CODE" in
+      2*) ;;
+      401|403) appd_refused "$CODE" "$path" ;;
+      *) # The daemon says why in a sentence of its own.
+         why="$(printf '%s' "$BODY" | python3 -c '
+import json, sys
+try: v = json.load(sys.stdin).get("error")
+except Exception: v = None
+print(" ".join("".join(c if c.isprintable() else " " for c in v).split()) if isinstance(v, str) else "")' 2>/dev/null)"
+         case "$VERB" in run) did=started ;; pause) did=paused ;; *) did=resumed ;; esac
+         echo "huginn: $title was not $did: ${why:-Huginn answered HTTP $CODE}" >&2; exit 1 ;;
+    esac
+    case "$VERB" in
+      run) echo "started: $title"
+           [ "$mode" = act ] && may='it may run commands and edit files' || may='it reads and searches, and changes nothing'
+           echo "  One Claude Code run on $where ($may). It uses the plan."
+           echo "  What it finds: huginn rounds" ;;
+      pause) echo "paused: $title"
+             [ "$busy" = still ] || echo "  It is running now, and that run goes on to its end." ;;
+      resume) printf '%s' "$BODY" | TITLE="$title" python3 -c '
+import json, os, sys, time
+try: at = json.load(sys.stdin).get("nextRunAt")
+except Exception: at = None
+s = (at or 0) / 1000.0 - time.time()
+when = "" if s <= 0 else ", next run in %s" % ("%dm" % (s // 60 + 1) if s < 3600 else "%dh" % (s // 3600) if s < 172800 else "%d days" % (s // 86400))
+print("resumed: " + os.environ["TITLE"] + when)' ;;
+    esac
+    exit 0 ;;
+esac
 
 # JSON on stdin, from a builtin printf, never on argv: every account here can read
 # /proc/<pid>/cmdline, and a round's report is not theirs. The pipe is python's

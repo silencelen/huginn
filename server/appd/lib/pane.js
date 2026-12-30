@@ -121,6 +121,9 @@ function previewLines(lines, max = 3) {
   return keep.reverse();
 }
 
+/** So much of an answer is its label. */
+const LABEL_MAX = 120;
+
 /**
  * Finds a Claude Code choice prompt in the pane tail and returns it structured,
  * so the phone can offer real buttons instead of asking the user to hit a digit
@@ -139,7 +142,7 @@ function previewLines(lines, max = 3) {
  * matching is deliberately strict: options must be numbered from 1, contiguous,
  * and at a consistent indent.
  */
-function detectNumberedPrompt(lines, { body = false } = {}) {
+function detectNumberedPrompt(lines, { body = false, shown = false } = {}) {
   const plain = lines.map((l) => stripAnsi(l).replace(/\s+$/, ''));
   let lastContent = -1;
   for (let i = plain.length - 1; i >= 0; i--) {
@@ -225,7 +228,7 @@ function detectNumberedPrompt(lines, { body = false } = {}) {
       }
       opts.unshift({
         number: Number(m[2]),
-        label: label.slice(0, 120),
+        label: label.slice(0, LABEL_MAX),
         // Anchored to the line START, where the selection caret is actually
         // drawn. Testing the whole line meant any '>' inside an option's TEXT
         // counted as a caret — and "Yes, and don't ask again for echo a > b" is
@@ -319,7 +322,7 @@ function detectNumberedPrompt(lines, { body = false } = {}) {
   if (!question) question = questionFallback;
   const recommended = consentRecommended(plain, opts);
   const shows = dialogBody(plain, firstIdx, optRows);
-  const bodyDigest = bodyDigestOf(shows.rows);
+  const bodyDigest = bodyDigestOf([...shows.rows, ...yesGoesOn(plain, optRows, opts)]);
   return {
     question,
     options: opts,
@@ -334,6 +337,10 @@ function detectNumberedPrompt(lines, { body = false } = {}) {
     // A short digest rather than the text, because it rides every /screen poll;
     // promptFingerprint folds it in (see dialogBodyRows for why it exists).
     ...(bodyDigest ? { bodyDigest } : {}),
+    // How long it still waits, where the dialog says so; and that it asks because something is deleted.
+    ...(shows.waitsMs != null ? { waitsMs: shows.waitsMs } : {}),
+    ...(shows.removes ? { removes: true } : {}),
+    ...(shown ? { shown: shownOf(shows, question, opts, headers) } : {}),
     ...(body ? bodySaid(shows, optionsSaid(plain, optRows), opts.map((o) => o.label)) : {}),
   };
 }
@@ -435,6 +442,9 @@ function dialogBody(plain, firstIdx, optRows) {
   const top = dialogTop(plain, firstIdx, optIndent);
   const rows = [];
   const gaps = new Set();
+  // Where what the dialog itself says begins: under the last rule round the command. Without a rule that is nowhere: a tool's
+  // input may stand there, or a question of the model's own, whose words are not believed.
+  let own = Infinity;
   // The tab strip is the first thing under the border, and stands by itself. Any other row that looks like one is somebody's list of
   // things to do, or a question that begins with a box.
   let strip = top + 1;
@@ -443,11 +453,63 @@ function dialogBody(plain, firstIdx, optRows) {
   for (let k = top + 1; k < firstIdx; k++) {
     const row = plain[k];
     // The dialog's own rules, whose width is the pane's and nothing else's.
-    if (!row.trim() || (RULE_RE.test(row) && indentOf(row) < optIndent)) { gaps.add(rows.length); continue; }
+    if (!row.trim() || (RULE_RE.test(row) && indentOf(row) < optIndent)) {
+      if (DASHED_RULE_RE.test(row)) own = rows.length;
+      gaps.add(rows.length);
+      continue;
+    }
     if (k === strip) continue;
     rows.push(row);
   }
-  return { rows, gaps, whole: top >= 0 };
+  // Without a rule in sight (a window too low for it) the clock is no part of the question all the same, but nobody says whose it
+  // is. A question of the model's own is drawn at the edge, and keeps every word.
+  const waitsMs = own < Infinity ? takeCountdown(rows, gaps, own, optIndent)
+    : (optIndent > 0 && takeCountdown(rows, gaps, 0, optIndent), null);
+  const removes = rows.some((r, k) => k >= own && REMOVES_RE.test(withoutMargin(r)));
+  // Of a dialog that is taller than its pane, what is there of the command: the rows over the rule that ends it.
+  const tail = top < 0 && Number.isFinite(own) ? rows.slice(0, own) : null;
+  return { rows, gaps, whole: top >= 0, waitsMs, removes, tail };
+}
+
+// Claude Code takes some permission questions back by itself (a command that may delete more than it should, asked while nobody
+// may be there: two minutes, measured on 2.1.355), and counts down in a row between the command and the question. Read as a row
+// like the others, that clock made ANOTHER question of the dialog every second: the answer to the one that was shown was refused,
+// and each poll brought a "new" one. So the sentence is taken out of the rows, and its clock is handed on by itself.
+//
+// Only that very sentence goes, only from under the rules round the command, and only where the dialog draws its own words: a
+// command that prints it stays in the identity and is not believed about the time.
+const COUNTDOWN_RE = /^⚠ Claude Code will automatically block this request in (\d{1,3}):([0-5]\d), to avoid holding up an unattended session$/;
+const COUNTDOWN_ROWS = 12;
+/** Its reason for asking about a command that deletes. */
+const REMOVES_RE = /^\s*Dangerous rm operation\b/;
+
+/** Takes the countdown out of `rows` (and moves `gaps` with it): the milliseconds it says, or null when there is none. */
+function takeCountdown(rows, gaps, from, indent) {
+  for (let k = rows.length - 1; k >= from; k--) {
+    if (indentOf(rows[k]) !== indent || !rows[k].trim().startsWith('⚠ ')) continue;
+    for (let n = 1; n <= COUNTDOWN_ROWS && k + n <= rows.length; n++) {
+      const m = COUNTDOWN_RE.exec(rows.slice(k, k + n).map((r) => r.trim()).join(' '));
+      if (!m) continue;
+      rows.splice(k, n);
+      const moved = [...gaps].map((g) => (g <= k ? g : Math.max(k, g - n)));
+      gaps.clear();
+      for (const g of moved) gaps.add(g);
+      return (Number(m[1]) * 60 + Number(m[2])) * 1000;
+    }
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Which question this is for somebody who has been told of it: the same whatever the width of the pane, the caret or what is being
+ * typed into an answer; null when that cannot be said (a part of it is out of sight, or it has several parts). To tell a new
+ * question by, never to answer one: that is the fingerprint, which is bound to every row.
+ */
+function shownOf({ rows, whole }, question, opts, headers) {
+  if (!whole || headers.length > 1) return null;
+  const said = drawsAskRows({ options: opts }) ? [question] : rows.map(withoutMargin);
+  return createHash('sha1').update(said.join('').replace(/\s+/g, '')).digest('hex').slice(0, 12);
 }
 
 /** The body as a short digest, or null when the dialog draws nothing above its options. */
@@ -480,6 +542,8 @@ const BODY_TIP_ROWS = 6;
 const BODY_MARGIN_RE = /^(\s*)│ ?/;
 /** Whether an answer is ticked says nothing of what it is. */
 const BODY_TICK_RE = /^(\s*(?:[❯>]\s*)?\d+\.\s+)\[[ xX✔✓]\]\s+/;
+/** Under the last option of a dialog that is taller than its pane: so much of it is out of sight. */
+const HIDDEN_ABOVE_RE = /^ ?↑ \d+ more lines?$/;
 const withoutMargin = (row) => row.replace(BODY_MARGIN_RE, '$1');
 /** Under the last option: which keys do what. */
 const BODY_KEYS_RE = /enter to select|to navigate|esc to cancel|tab\/arrows|shift\+tab to /i;
@@ -488,13 +552,14 @@ const BODY_KEYS_RE = /enter to select|to navigate|esc to cancel|tab\/arrows|shif
  * The options that go on in the rows under them, as those are drawn: the rest of a long answer, or what it means. A button has only
  * the first row of that, so whoever presses it has to be told of the others.
  */
-function optionsSaid(plain, optRows) {
+function optionsSaid(plain, optRows, only = null) {
   const at = [...optRows].sort((a, b) => a - b);
   return at.flatMap((k, n) => {
+    if (only != null && k !== only) return [];
     const last = n === at.length - 1;
     const under = [];
     for (let j = k + 1; j < (last ? plain.length : at[n + 1]); j++) {
-      const none = !plain[j].trim() || RULE_RE.test(plain[j]);
+      const none = !plain[j].trim() || RULE_RE.test(plain[j]) || HIDDEN_ABOVE_RE.test(plain[j]);
       if (last && (none || BODY_KEYS_RE.test(plain[j]))) break;
       if (!none) under.push(plain[j]);
     }
@@ -504,12 +569,27 @@ function optionsSaid(plain, optRows) {
 }
 
 /**
+ * The rest of every "Yes, and …" that goes on in the rows under it. An option's label is only its first row, and what is allowed
+ * for good may stand in the second ("Yes, and always allow access to … from this / project"), so a tap is bound to that as well.
+ * Only for these: the rows under another option say what it means, and an AskUserQuestion's draw what is highlighted.
+ */
+function yesGoesOn(plain, optRows, opts) {
+  const lasting = new Set(opts.filter((o) => /^yes, /i.test(o.label)).map((o) => o.number));
+  if (!lasting.size) return [];
+  // And what is on the row itself, where the label had no room for it.
+  const long = optRows.filter((k) => plain[k].length > LABEL_MAX).map((k) => plain[k].replace(/^\s*(?:[\u276F>]\s*)?/, ''))
+    .filter((r) => lasting.has(parseInt(r, 10)) && r.replace(/^\d+\.\s+/, '').length > LABEL_MAX);
+  return [...long.sort(), ...optRows.filter((k) => lasting.has(Number(/^\s*(?:[\u276F>]\s*)?(\d+)\./.exec(plain[k])?.[1])))
+    .sort((a, b) => a - b).flatMap((k) => optionsSaid(plain, optRows, k))];
+}
+
+/**
  * What a dialog shows above its options: the command, the diff, the folder, and its question. `body` is its rows as they are
  * drawn, without the indent that all of them have and with an empty row where it leaves a gap, and after those what belongs to
  * its `options` (optionsSaid). `bodyCut`: there is more to it than that, or may be, or it is not in the order in which it is drawn,
  * which goes for the `labels` of its options as well.
  */
-function bodySaid({ rows, gaps, whole }, options = [], labels = []) {
+function bodySaid({ rows, gaps, whole, tail }, options = [], labels = []) {
   const parts = [[]];
   rows.forEach((row, k) => { if (gaps.has(k) && parts.at(-1).length) parts.push([]); parts.at(-1).push(row); });
   // Only the very words, and only in the part that comes before the command: a command may say the same.
@@ -523,7 +603,9 @@ function bodySaid({ rows, gaps, whole }, options = [], labels = []) {
   const lines = [...said.map((p) => p.map((r) => r.slice(pad))), ...(options.length ? [options] : [])].reduce((all, p) => (all.length ? [...all, '', ...p] : p), []);
   const body = lines.slice(0, BODY_ROWS_MAX).join('\n').slice(0, BODY_CHARS_MAX);
   const cut = !whole || body.length < lines.join('\n').length || [...rows, ...options].some((r) => BODY_MORE_RE.test(withoutMargin(r))) || drawnTurned(...rows, ...options, ...labels);
-  return { ...(body ? { body } : {}), ...(cut ? { bodyCut: true } : {}) };
+  // Its command's end, as it begins the body. Not for the apps: lib/askwords.js puts the command's start in its place.
+  const end = tail && tail.length && said.length ? said[0].slice(0, tail.length).map((r) => r.slice(pad)).join('\n') : null;
+  return { ...(body ? { body } : {}), ...(cut ? { bodyCut: true } : {}), ...(end !== null && body.startsWith(end) ? { tail: end } : {}) };
 }
 
 // ---- the folder-trust dialog, unnumbered ------------------------------------

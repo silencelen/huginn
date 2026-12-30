@@ -15,7 +15,7 @@ the commands on this page as root on the server.
 | `/etc/systemd/system/huginn-appd.service` | The daemon's systemd unit. | Replaced |
 | `/etc/systemd/system/huginn-appd.service.d/hardening.conf` | The daemon's sandbox (kernel protections). | Replaced |
 | `/etc/systemd/system/huginn-appd.service.d/site.conf` | **Your settings.** Written once at install. | Never touched |
-| `/usr/local/bin/` | Host tools: `cc`, `huginn-status`, `huginn-rounds`, `huginn-devices`, `huginn-headroom`, `huginn-archive`, `huginn-projects`, `huginn-claude-title`, `huginn-statusline`, `huginn-llm`, `huginn-ask`. | Replaced, except copies edited here and newer than the release (`HUGINN_FORCE=1` replaces those too) |
+| `/usr/local/bin/` | Host tools: `cc`, `huginn-status`, `huginn-sessions`, `huginn-rounds`, `huginn-devices`, `huginn-headroom`, `huginn-archive`, `huginn-projects`, `huginn-claude-title`, `huginn-statusline`, `huginn-llm`, `huginn-ask`. | Replaced, except copies edited here and newer than the release (`HUGINN_FORCE=1` replaces those too) |
 | `/usr/local/lib/huginn/` | The state table the host tools share. | Replaced |
 | `/root/.tmux.conf` | tmux configuration. A different existing file is saved first: as `/root/.tmux.conf.pre-huginn`, or as the first free `.pre-huginn.1`, `.2`, ... once that exists. No backup is overwritten. | Replaced |
 | `/root/.claude/settings.json` | Claude Code settings. The installer merges Huginn's hooks into `hooks`, sets `statusLine` to Huginn's status line (chaining the one that was there) and adds a few settings where they are absent; see [Claude Code settings](#claude-code-settings-the-installer-writes). Everything else is left alone. | Hooks and status line re-merged |
@@ -31,14 +31,18 @@ Inside `/var/lib/huginn-appd/`:
 | `chats/` | Chat transcripts. |
 | `accounts/` | Saved Claude logins, with their OAuth credentials. |
 | `archive/` | Archived sessions and copies of their transcripts. |
+| `archiving/` | While a session is being archived, a file with its name, so that its person is told at the next start if the daemon was stopped in the middle. |
 | `rounds/`, `projects/`, `scratchpads/`, `session-meta/` | Rounds and their reports, projects, scratchpad pages, per-session notes. |
+| `session-maps/` | What was counted of each long session, so that a restart does not read the transcripts again: tokens, turns, names of changed files, up to 400 characters of each message and answer, and the text of the turn that was still open. Files 0600 in a folder 0700. A session's file goes when its transcript is deleted: within a minute, or at the next start if the daemon was stopped. At most 256 MB. You can delete the folder while the daemon is stopped. |
 | `headroom/` and `*.json` | Usage state, settings, registered devices and phones. |
 | `buddy/` | The buddy: its state, what the family has made, and what it wrote in its diary more than 400 days ago, with a copy of each that is used when the file is damaged or gone (the state's is at most a day old). A damaged file is kept beside it as `*.kept-<ms>`. |
 | `usage/` | The daemon's usage ledger, the weekly `ccusage` comparison and that job's tries this week. |
 | `children.json` | While the daemon runs a long job (a chat or round run, the buddy's words, the weekly `ccusage`, a storage cleanup), the pid and start time of each one. A daemon that was killed outright cannot stop its jobs, so the next start stops the ones still running, and only a process that is still the one recorded. Gone when nothing runs. |
 
 Back up `/var/lib/huginn-appd` and `/etc/huginn-appd` together, and protect the backup: it holds
-the token and every saved login.
+the token, every saved login and words from your sessions (`chats/`, `archive/`, `session-maps/`).
+A backup keeps them after you delete a transcript; to leave the maps out, add
+`--exclude=session-maps` to `tar`. Without them the sessions are counted again.
 
 ## Claude Code settings the installer writes
 
@@ -149,7 +153,7 @@ not affected: they run in their own unit, `huginn-tmux.service`.
 | `HUGINN_BUDDY` | on | The server's [buddy](api.md#buddy). `0`: none, and its routes answer `404`. Once somebody looks for the town of its garden, or has set one, the server asks `geocoding-api.open-meteo.com` for towns of that name and `api.open-meteo.com` for the weather there. They are told that name, and where the town is to a tenth of a degree. |
 | `HUGINN_CLAUDE_BIN` | `/usr/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe` | The Claude Code binary the model list is read from. Set it when Claude Code is installed somewhere other than npm's global directory. |
 | `HUGINN_APPD_ARCHIVE_CAP` | 32 MiB | The largest transcript copy kept with an archived session, in bytes. |
-| `HUGINN_APPD_STARTUP_GRACE_MS` | `60000` | How long messages to a new session wait for Claude Code's prompt to appear. Raise it on a slow server. |
+| `HUGINN_APPD_STARTUP_GRACE_MS` | `60000` | How long messages to a new session wait for Claude Code's prompt to appear. Raise it on a slow server. Messages to a session that is brought back on its conversation wait 3 to 10 minutes for the prompt, by the length of the conversation. |
 
 Do not set `ANTHROPIC_API_KEY` in a drop-in to feed the suggested-replies key: every Claude Code
 process the daemon starts would inherit it and bill the API instead of your subscription. Use
@@ -171,7 +175,8 @@ force.
 | `HUGINN_APPD_CLAUDE_DIR`, `HUGINN_CLAUDE_SETTINGS` | Move Claude Code's configuration directory and settings file away from the live ones. |
 | `HUGINN_APPD_STATE_DIR`, `HUGINN_APPD_TMUX_SOCKET`, `HUGINN_APPD_CLAUDE_SCRATCH`, `HUGINN_HEADROOM_DIR` | Point the daemon at scratch state, a private tmux server, or a headroom directory the installed hooks do not watch. |
 | `HUGINN_APPD_SYSTEMCTL` | A stand-in `systemctl` the daemon asks whether `huginn-tmux.service` has a main process. With a private tmux server it otherwise asks nobody, because the real one answers for the live unit, and a pid in that answer is sent `SIGUSR1`. |
-| `HUGINN_APPD_PLAN_TTL_MS`, `HUGINN_APPD_NATIVE_GRACE_MS`, `HUGINN_APPD_CONSENT_GRACE_MS`, `HUGINN_APPD_PICKER_WAIT_MS`, `HUGINN_APPD_PICKER_LATE_MS`, `HUGINN_APPD_RUNTIME_RECHECK_MS`, `HUGINN_APPD_CYCLE_GAP_MS`, `HUGINN_APPD_RESTART_RETRY_MS`, `HUGINN_APPD_QUIT_WAIT_MS`, `HUGINN_APPD_EXIT_DIALOG_HOLD_MS`, `HUGINN_APPD_SWEEP_BACKOFF_MS`, `HUGINN_APPD_SWEEP_QUEUE_WAIT_MS`, `HUGINN_APPD_SWEEP_SUMMARY_MS`, `HUGINN_APPD_PRESSURE_FILE`, `HUGINN_APPD_DASHBOARD_CAP_MS`, `HUGINN_APPD_LEASE_MS`, `HUGINN_APPD_LIVE_KEYS_WINDOW_MS`, `HUGINN_APPD_ROUNDS_TICK_MS`, `HUGINN_APPD_ROUND_WRAPUP_S`, `HUGINN_APPD_IMAGE_SERVE_MAX`, `HUGINN_APPD_OAUTH_LOCK_*`, `HUGINN_APPD_RECONCILE_MS`, `HUGINN_APPD_ADDRESS_RETRY_MS`, `HUGINN_APPD_ABSENT_CONFIRM_MS`, `HUGINN_APPD_USAGE_TICK_MS`, `HUGINN_APPD_USAGE_CCUSAGE_TIMEOUT_MS`, `HUGINN_APPD_CLEANUP_TIMEOUT_MS`, `HUGINN_APPD_GO_ON_LOOK_MS`, `HUGINN_APPD_GO_ON_GAP_MS` | Shorten timers and limits so tests run in seconds. |
+| `HUGINN_APPD_PLAN_TTL_MS`, `HUGINN_APPD_NATIVE_GRACE_MS`, `HUGINN_APPD_CONSENT_GRACE_MS`, `HUGINN_APPD_PICKER_WAIT_MS`, `HUGINN_APPD_PICKER_LATE_MS`, `HUGINN_APPD_RUNTIME_RECHECK_MS`, `HUGINN_APPD_CYCLE_GAP_MS`, `HUGINN_APPD_RESTART_RETRY_MS`, `HUGINN_APPD_QUIT_WAIT_MS`, `HUGINN_APPD_EXIT_DIALOG_HOLD_MS`, `HUGINN_APPD_SWEEP_BACKOFF_MS`, `HUGINN_APPD_SWEEP_QUEUE_WAIT_MS`, `HUGINN_APPD_SWEEP_SUMMARY_MS`, `HUGINN_APPD_PRESSURE_FILE`, `HUGINN_APPD_DASHBOARD_CAP_MS`, `HUGINN_APPD_LEASE_MS`, `HUGINN_APPD_LIVE_KEYS_WINDOW_MS`, `HUGINN_APPD_ROUNDS_TICK_MS`, `HUGINN_APPD_ROUND_WRAPUP_S`, `HUGINN_APPD_IMAGE_SERVE_MAX`, `HUGINN_APPD_OAUTH_LOCK_*`, `HUGINN_APPD_RECONCILE_MS`, `HUGINN_APPD_ADDRESS_RETRY_MS`, `HUGINN_APPD_ABSENT_CONFIRM_MS`, `HUGINN_APPD_USAGE_TICK_MS`, `HUGINN_APPD_USAGE_CCUSAGE_TIMEOUT_MS`, `HUGINN_APPD_CLEANUP_TIMEOUT_MS`, `HUGINN_APPD_GO_ON_LOOK_MS`, `HUGINN_APPD_GO_ON_GAP_MS`, `HUGINN_APPD_RESUME_LOOK_MS`, `HUGINN_APPD_RESUME_CAP_MS`, `HUGINN_APPD_RESTORE_IO_CHECK_MS`, `HUGINN_APPD_RESTORE_IO_WAIT_MS`, `HUGINN_APPD_RESTORE_IO_TOTAL_MS`, `HUGINN_APPD_RESTORE_REST_MS`, `HUGINN_APPD_USAGE_FIRST_MS`, `HUGINN_APPD_USAGE_WEEK_SAVE_MS`, `HUGINN_CLEANUP_CALM_CHECK_MS` | Shorten timers and limits so tests run in seconds. |
+| `HUGINN_APPD_IO_PRESSURE_FILE`, `HUGINN_APPD_RESTORE_IO_MAX` | A stand-in for `/sys/fs/cgroup/io.pressure`, and the share of the last ten seconds (40 %) above which a restore waits for the disks. |
 | `HUGINN_APPD_USAGE_CLOCK_OFFSET_MS`, `HUGINN_APPD_CCUSAGE_LOCK_FILE` | Move the weekly `ccusage` job's clock (by at most 14 days) so a test can put it on a Sunday morning, and give a test's stub `ccusage` a lock of its own, so a test never holds or waits on the host's. |
 
 The headroom gate hook has its own settings (`HUGINN_HEADROOM_DIR`, `HUGINN_GATE_TIMEOUT`,

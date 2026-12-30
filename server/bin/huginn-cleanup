@@ -13,6 +13,12 @@
 // HUGINN_CLEANUP=off in the daemon's drop-in gets reports and no deletions from
 // the timer too. This process's own environment wins, key by key.
 //
+// STOPPED (#95): the library works in one go, and a signal is only heard between
+// two pieces of work, so `run` and `delete` do their work in a second thread and
+// this one listens. On SIGTERM or Ctrl-C the work ends at its next step: a removal
+// that has begun is finished (45 s at most), none is begun any more, and what was
+// done so far is written and printed as always. A second Ctrl-C ends it at once.
+//
 // Exit codes: 0 did it (a scan that ran out of time still answers 0 - its report
 // says so); 1 refused or failed, with one plain sentence; 2 usage error.
 //
@@ -20,15 +26,20 @@
 // (colon-separated; the first holds Claude Code's claude-<uid> scratch folders),
 // HUGINN_CLEANUP_LOG_DIR, HUGINN_CLEANUP_COREDUMP_DIR, HUGINN_CLEANUP_PROC_DIR
 // point the command at a temp-dir world, the way HUGINN_APPD_DATA and
-// HUGINN_APPD_STATE_DIR already do for the daemon.
+// HUGINN_APPD_STATE_DIR already do for the daemon. HUGINN_APPD_IO_PRESSURE_FILE
+// stands in for the container's io.pressure, HUGINN_CLEANUP_CALM_CHECK_MS is how
+// often --when-calm looks.
 //
 // FROM THE DAEMON (huginn-appd runs scans and deletes through this command, off
 // its event loop): HUGINN_CLEANUP_NO_UNIT=1 skips reading the unit's environment
 // (the daemon hands its own), HUGINN_APPD_CLAUDE_DIR is the daemon's Claude Code
 // dir, and HUGINN_CLEANUP_LIVE_FILE names a JSON file of the daemon's live
-// sessions ({sessionIds, cwds, transcripts}), added to what this command finds in
-// the state dir and /proc - live only ever widens. They only ever narrow where it
+// sessions ({sessionIds, cwds, transcripts}; `daemon: true` says who wrote it), added to
+// what this command finds in the state dir, the daemon's list and /proc - live only ever widens. They only ever narrow where it
 // looks; the protected-path rules apply in full whatever they say.
+//
+// A FACT THAT IS MISSING STOPS IT. Without the daemon's data folder, without that file, or with one of another job
+// (HUGINN_CLEANUP_LIVE_JOB is the word both have to have), nothing is deleted or packed, and the answer says why.
 
 'use strict';
 
@@ -36,20 +47,25 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { Worker, isMainThread, parentPort, workerData } = require('worker_threads');
 
 const HELP = `(o> huginn - server storage
 
   huginn-cleanup scan [--json] [--budget <seconds>]
     Look at what fills the disk and write the report. Deletes nothing.
     The scan stops after --budget seconds (default 120) and says so.
-  huginn-cleanup run [--json] [--budget <seconds>]
-    The timer's job: the safe rules, then a scan and the report.
+  huginn-cleanup run [--json] [--budget <seconds>] [--when-calm <seconds>]
+    The timer's job: the safe rules, then a scan and the report, within
+    --budget seconds together. With --when-calm, a run soon after the server
+    started waits until its sessions are back and its disks are calm, that
+    long at most, and otherwise leaves the work for the next night.
   huginn-cleanup list [--json]
     What the last report lists for approval, with ids.
   huginn-cleanup delete <id>... [--json]
     Delete listed items by id, each checked again first.
   huginn-cleanup transcripts --older-than <days> --delete|--compress [--json]
-    Transcripts of ended sessions older than that. Live ones are skipped.
+    Transcripts of ended sessions older than that. Live ones are skipped, and
+    so are those a chat, a round's run, a project or an archived session needs.
   huginn-cleanup restore <file.jsonl.gz> [--json]
     Put a compressed transcript back as it was.
 `;
@@ -73,23 +89,38 @@ const lib = (() => {
   return null;
 })();
 
-/** huginn-appd's Environment= lines, as KEY -> value. Empty when there is no unit. */
-function appdEnv() {
-  if (process.env.HUGINN_CLEANUP_NO_UNIT === '1') return {};
-  const r = spawnSync('systemctl', ['show', 'huginn-appd', '-p', 'Environment', '--value'], { encoding: 'utf8', timeout: 10_000 });
-  const out = {};
-  if (r.status !== 0 || !r.stdout) return out;
-  for (const tok of r.stdout.trim().split(/\s+/)) {
+/**
+ * huginn-appd's unit → `{env, unit, elsewhere}`: its Environment= lines as KEY -> value (none when there is no unit),
+ * whether there is one, and why its data folder may be another than those say, or null.
+ */
+function appdUnit() {
+  const out = { env: {}, unit: false, elsewhere: null };
+  if (process.env.HUGINN_CLEANUP_NO_UNIT === '1') return out;
+  const r = spawnSync('systemctl', ['show', 'huginn-appd', '-p', 'LoadState', '-p', 'MainPID', '-p', 'Environment', '-p', 'EnvironmentFiles'], { encoding: 'utf8', timeout: 10_000 });
+  if (r.error && r.error.code === 'ENOENT') return out;   // a machine without systemd
+  if (r.status !== 0) return { ...out, elsewhere: 'systemd did not say how huginn-appd is set up' };
+  const said = (k) => (new RegExp(`^${k}=(.*)$`, 'm').exec(r.stdout || '') || [])[1] || '';
+  out.unit = said('LoadState') === 'loaded';
+  for (const tok of said('Environment').trim().split(/\s+/)) {
     const eq = tok.indexOf('=');
-    if (eq > 0) out[tok.slice(0, eq)] = tok.slice(eq + 1).replace(/^"(.*)"$/, '$1');
+    if (eq > 0) out.env[tok.slice(0, eq)] = tok.slice(eq + 1).replace(/^"(.*)"$/, '$1');
+  }
+  if (said('EnvironmentFiles')) {
+    // systemd does not say what such a file holds; the daemon that runs has it.
+    let has = '';
+    try { has = Number(said('MainPID')) > 0 ? fs.readFileSync(`/proc/${said('MainPID')}/environ`, 'utf8') : ''; } catch { /* not ours to read */ }
+    for (const kv of has.split('\0')) if (/^(HOME|HUGINN_\w+)=/.test(kv)) out.env[kv.slice(0, kv.indexOf('='))] = kv.slice(kv.indexOf('=') + 1);
+    if (!has) out.elsewhere = `huginn-appd does not run, and has settings in a file of its own (${said('EnvironmentFiles').split(' ')[0]})`;
   }
   return out;
 }
 
 function makeCtx() {
-  const a = appdEnv();
+  const { env: a, unit, elsewhere } = appdUnit();
   const get = (k) => (process.env[k] !== undefined && process.env[k] !== '' ? process.env[k] : a[k]);
   const home = get('HUGINN_CLEANUP_HOME') || a.HOME || os.homedir();
+  const claudeDir = get('HUGINN_APPD_CLAUDE_DIR') || undefined;
+  const dataDir = get('HUGINN_APPD_DATA') || '/var/lib/huginn-appd';
   const tmp = (get('HUGINN_CLEANUP_TMP_DIRS') || '').split(':').filter((d) => d.startsWith('/'));
   const roots = {};
   if (tmp.length) { roots.tmp = tmp; roots.claudeTmp = tmp[0]; }
@@ -99,14 +130,30 @@ function makeCtx() {
   const procDir = get('HUGINN_CLEANUP_PROC_DIR') || '/proc';
   const liveFile = get('HUGINN_CLEANUP_LIVE_FILE') || '';
   const more = () => {
-    if (!liveFile) return {};
-    try { return JSON.parse(fs.readFileSync(liveFile, 'utf8')) || {}; } catch { return {}; }
+    if (!liveFile) {
+      return elsewhere && !get('HUGINN_APPD_DATA') ? { unread: `${elsewhere}, so its data folder is not known. Name it in front of the command: HUGINN_APPD_DATA=<folder> huginn-cleanup` } : {};
+    }
+    let o = null; let why = 'it is of another job';
+    try { o = JSON.parse(fs.readFileSync(liveFile, 'utf8')); } catch (e) { why = e.code || 'it is damaged'; }
+    const job = process.env.HUGINN_CLEANUP_LIVE_JOB || '';
+    if (o && typeof o === 'object' && (!job || o.job === job)) return o;
+    return { daemon: true, unread: `huginn-appd's list of the sessions that run is not there (${liveFile}: ${why}). Try again` };
+  };
+  // The processes are looked through four times a second at most: that takes some hundredths of a second, and this is asked
+  // before each conversation of thousands. One that the daemon opens again is in its file at once.
+  let running = null; let runningAt = 0;
+  const processes = () => {
+    if (!running || performance.now() - runningAt >= 250) {
+      running = lib.gatherLive({ stateDir: null, procDir, claudeDir: claudeDir || path.join(home, '.claude') });
+      runningAt = performance.now();
+    }
+    return running;
   };
   const list = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []);
   return {
     home,
-    claudeDir: get('HUGINN_APPD_CLAUDE_DIR') || undefined,
-    dataDir: get('HUGINN_APPD_DATA') || '/var/lib/huginn-appd',
+    claudeDir,
+    dataDir,
     roots,
     env: {
       HUGINN_CLEANUP: get('HUGINN_CLEANUP') || '',
@@ -114,18 +161,23 @@ function makeCtx() {
       PATH: process.env.PATH || '',
     },
     getLive: () => {
-      const a = lib.gatherLive({ stateDir, procDir });
-      const b = more();
+      const a = lib.gatherLive({ stateDir, procDir: null, dataDir });
+      const b = more(); const p = processes();
       return {
-        sessionIds: [...a.sessionIds, ...list(b.sessionIds)],
-        cwds: [...a.cwds, ...list(b.cwds)],
+        sessionIds: [...a.sessionIds, ...p.sessionIds, ...list(b.sessionIds)],
+        cwds: [...a.cwds, ...p.cwds, ...list(b.cwds)],
         transcripts: [...a.transcripts, ...list(b.transcripts)],
+        daemon: b.daemon === true || unit,
+        unread: b.unread || a.unread,
       };
     },
   };
 }
 
 const h = (n) => lib.human(n);
+/** The conversations left alone because one of the app's lists still opens them, with their size, or ''. */
+const keptText = (kept, bytes) => Object.entries({ chats: 'chats', rounds: 'rounds', projects: 'projects', archives: 'archived sessions' })
+  .filter(([k]) => kept && kept[k]).map(([k, name]) => `${kept[k]} of ${name}${bytes ? ` (${h(bytes[k])})` : ''}`).join(', ');
 
 function printReport(r) {
   const d = r.disk || {};
@@ -143,6 +195,8 @@ function printReport(r) {
   if (r.transcripts && r.transcripts.count) {
     lines.push(`Transcripts of ended sessions: ${h(r.transcripts.totalBytes)} in ${r.transcripts.count}.`);
   }
+  const kept = r.transcripts && keptText(r.transcripts.kept, r.transcripts.keptBytes);
+  if (kept) lines.push(`Transcripts kept because they are still in your lists: ${kept}.`);
   for (const e of r.errors || []) lines.push(`Note: ${e}`);
   process.stdout.write(`${lines.map(safe).join("\n")}\n`);
 }
@@ -161,6 +215,45 @@ function flag(args, name) {
   if (i < 0) return false;
   args.splice(i, 1);
   return true;
+}
+
+/** `run`, or `delete` with its [ids], in its own thread, with [stop] looked at between its steps. → what the library answers. */
+function runInThread(stop, settings, ids = null) {
+  return new Promise((resolve, reject) => {
+    const w = new Worker(__filename, { workerData: { stop, settings, ids } });
+    w.once('message', resolve);
+    w.once('error', reject);
+    w.once('exit', () => reject(new Error('it ended without an answer')));
+  });
+}
+
+/** A flag that SIGTERM and Ctrl-C set, a second Ctrl-C ending this at once; [wake] is called with each. */
+function stopFlag(wake = () => { }) {
+  const stop = new Int32Array(new SharedArrayBuffer(4));
+  const asked = (sig) => {
+    if (Atomics.exchange(stop, 0, 1) && sig === 'SIGINT') process.exit(130);
+    wake();
+  };
+  for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, asked);
+  return stop;
+}
+
+/** `run`: → {report}, or {left: a sentence} when nothing was done. */
+async function timedRun(ctx, calmMs) {
+  let wake = () => { };
+  const stop = stopFlag(() => wake());
+  const stopped = () => Atomics.load(stop, 0) === 1;
+  if (calmMs !== null && typeof lib.settledAfterBoot === 'function') {
+    const how = await lib.settledAfterBoot({
+      dataDir: ctx.dataDir, maxMs: calmMs, stopped, procDir: process.env.HUGINN_CLEANUP_PROC_DIR || undefined,
+      pressureFile: process.env.HUGINN_APPD_IO_PRESSURE_FILE || undefined,
+      checkMs: Number(process.env.HUGINN_CLEANUP_CALM_CHECK_MS) || undefined,
+      sleep: (ms) => new Promise((r) => { const t = setTimeout(r, ms); wake = () => { clearTimeout(t); r(); }; }),
+    });
+    if (how === 'busy') return { left: "The server started a short while ago and its disks are still busy, so nothing was cleaned. The next night's run does it." };
+    if (how === 'stopped') return { left: 'Stopped before it began; nothing was cleaned.' };
+  }
+  return { report: await runInThread(stop, ctx.settings) };
 }
 
 async function main() {
@@ -182,18 +275,27 @@ async function main() {
     args.splice(bi, 2);
     ctx.settings = { ...(ctx.settings || {}), budgetMs: Number(v) * 1000 };
   }
+  let calmMs = null;
+  const ci = args.indexOf('--when-calm');
+  if (ci >= 0) {
+    if (cmd !== 'run') die('--when-calm is for run.', 2);
+    const v = args[ci + 1];
+    if (v === undefined || !/^\d+$/.test(v)) die('give --when-calm <seconds>, a whole number.', 2);
+    args.splice(ci, 2);
+    calmMs = Number(v) * 1000;
+  }
   switch (cmd) {
     case 'scan': {
       if (args.length) die(`'scan' takes no arguments (got ${args[0]}).`, 2);
       const r = await lib.scan(ctx);
-      lib.writeReport(r, ctx);
+      try { lib.writeReport(r, ctx); } catch (e) { r.errors.push(`This report could not be written down: ${e.message}`); }
       if (json) out(r); else printReport(r);
       return 0;
     }
     case 'run': {
       if (args.length) die(`'run' takes no arguments (got ${args[0]}).`, 2);
-      const r = await lib.run(ctx);
-      if (json) out(r); else printReport(r);
+      const { report: r, left } = await timedRun(ctx, calmMs);
+      if (left) { if (json) out({ left }); else process.stdout.write(`${left}\n`); } else if (json) out(r); else printReport(r);
       return 0;
     }
     case 'list': {
@@ -209,7 +311,7 @@ async function main() {
       if (!args.length) die('give the id of at least one item (huginn-cleanup list shows them).', 2);
       const bad = args.find((a) => !/^[0-9a-f]{12}$/.test(a));
       if (bad) die(`${bad} is not an item id (12 hex characters, from huginn-cleanup list).`, 2);
-      const { results } = await lib.deleteItems(args, ctx);
+      const { results } = await runInThread(stopFlag(), ctx.settings, args);
       if (json) out({ results });
       else for (const r of results) process.stdout.write(r.ok ? `${r.id}: freed ${h(r.freedBytes)}\n` : `${r.id}: not deleted - ${safe(r.error)}\n`);
       return results.every((r) => r.ok) ? 0 : 1;
@@ -224,9 +326,12 @@ async function main() {
       if (args.length) die(`unexpected argument ${args[0]}.`, 2);
       const r = await lib.transcripts(days, del ? 'delete' : 'compress', ctx);
       if (json) out(r);
+      else if (r.refused) die(`${r.refused}.`);
       else {
         process.stdout.write(`${del ? 'Deleted' : 'Compressed'} ${r.count} transcript${r.count === 1 ? '' : 's'}, freed ${h(r.freedBytes)}; ${r.skippedLive} of live sessions left alone.\n`);
         for (const e of r.errors) process.stdout.write(`Note: ${safe(e)}\n`);
+        const kept = keptText(r.kept, r.keptBytes);
+        if (kept) process.stdout.write(`Left alone because they are still in your lists: ${kept}.\n`);
       }
       return r.ok ? 0 : 1;
     }
@@ -243,4 +348,8 @@ async function main() {
   return 2;
 }
 
-main().then((code) => process.exit(code), (e) => die(`it failed: ${String((e && e.message) || e).split('\n')[0]}`));
+if (!isMainThread) {
+  const { stop, settings, ids } = workerData;
+  const ctx = { ...makeCtx(), settings, stopped: () => Atomics.load(stop, 0) === 1 };
+  (ids ? lib.deleteItems(ids, ctx) : lib.run(ctx)).then((r) => parentPort.postMessage(r));
+} else main().then((code) => process.exit(code), (e) => die(`it failed: ${String((e && e.message) || e).split('\n')[0]}`));

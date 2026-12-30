@@ -76,9 +76,9 @@ if [ -n "$MEMPALACE_HOST" ]; then
       elif systemctl is-active --quiet mempalace-daemon; then echo daemon-active
       else echo daemon-DOWN; fi" 2>/dev/null)
   case "$MP" in
-    daemon-active) echo "  mempalace : ${G}connected${Z}  ($MEMPALACE_HOST, write daemon active)" ;;
+    daemon-active) echo "  mempalace : ${G}connected${Z}  ($MEMPALACE_HOST, saving works)" ;;
     rebuilding)    echo "  mempalace : ${Y}index rebuild in progress${Z} (vector search disabled until it finishes)" ;;
-    daemon-DOWN)   echo "  mempalace : ${R}reachable but write daemon down${Z} - writes are failing" ;;
+    daemon-DOWN)   echo "  mempalace : ${R}reachable, but it cannot save${Z} - writes are failing" ;;
     *)             echo "  mempalace : ${R}not reachable${Z} ($MEMPALACE_HOST)" ;;
   esac
 fi

@@ -163,7 +163,9 @@ function buildRecord(input = {}) {
  * (Claude Code's 21-day sweep) happens while this daemon is not looking.
  */
 function archiveRow(rec, { live = false, transcriptPresent = false } = {}) {
-  return { ...rec, live: !!live, transcriptPresent: !!transcriptPresent };
+  // `before` is the daemon's own (what a card that is not finished has in its place): not for a reader.
+  const { before, ...row } = rec;
+  return { ...row, live: !!live, transcriptPresent: !!transcriptPresent };
 }
 
 /**

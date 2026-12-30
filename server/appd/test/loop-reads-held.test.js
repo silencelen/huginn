@@ -204,7 +204,7 @@ test('/screen: the status part reads the /context table and the queue off the lo
     claudeSettingsFile: () => path.join(CLAUDE, 'settings.json'),
     readSessionState: () => sess, contextCeilingOf: () => null,
     capturePane: async () => ({ dim: `80\t${LINES.length}\t0\t2\t0\t0\t0\t80x${LINES.length}`, all: LINES }),
-    leases: new Map(), acquireSize: async () => ({ ok: false }), questionsFor: () => [],
+    leases: new Map(), acquireSize: async () => ({ ok: false }), questionsFor: () => [], overFor: () => ({}),
     sideLib: { sideQuestion: () => null, forgetIfGone: () => { } }, sideDismissed: new Map(),
     hashWithQuestions: (h) => h, screenHash: (s) => `h${s.length}`,
     promptFor: () => ({ prompt: null, ask: null, planPending: false }), forgetAnsweredIfGone: () => { },

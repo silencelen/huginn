@@ -33,7 +33,7 @@
 const fs = require('node:fs');
 const nodePath = require('node:path');
 const { Worker } = require('node:worker_threads');
-const { readTranscript, windowOf, WindowShort, DRAIN_LOOKBACK_BYTES } = require('./transcript');
+const { readTranscript, keepToolIds, windowOf, WindowShort, DRAIN_LOOKBACK_BYTES } = require('./transcript');
 
 const WORKER_FILE = nodePath.join(__dirname, 'transcript-worker.js');
 /** Pages read at once. Each holds at most one 64 MiB window. */
@@ -186,7 +186,7 @@ function createTranscriptPool({
     running.delete(w);
     clearTimeout(job.timer);
     if (msg.ok) {
-      job.resolve(msg.page);
+      job.resolve(keepToolIds(msg.page, msg.toolIds));
     } else {
       log(`transcript page could not be read: ${msg.error && msg.error.message}`);
       job.reject(failed(msg.error));

@@ -21,7 +21,7 @@ machines attach to this tmux session over SSH, or watch it through the daemon on
 | the sessions | tmux, in `huginn-tmux.service` when the daemon started the server | `tmux ls`; `huginn-status` |
 | per-session state the hooks write | `/run/huginn-claude-state/<session>` and the dot dirs `.ask`, `.plan`, `.perm`, `.compacting`, `.modelswitch`, `.status` | `cat` (read-only) |
 | the hooks | `/usr/local/bin/huginn-claude-title`, `/opt/huginn-appd/hooks/*`, wired in `~/.claude/settings.json` | `jq .hooks ~/.claude/settings.json` |
-| host tools | `/usr/local/bin/cc`, `huginn-status`, `huginn-ask`, `huginn-rounds`, `huginn-devices`, `huginn-headroom`, `huginn-archive`, `huginn-projects`, `huginn-llm`, `huginn-cleanup`; the state table in `/usr/local/lib/huginn/` | run them; `--help` on each |
+| host tools | `/usr/local/bin/cc`, `huginn-status`, `huginn-ask`, `huginn-sessions`, `huginn-rounds`, `huginn-devices`, `huginn-headroom`, `huginn-archive`, `huginn-projects`, `huginn-llm`, `huginn-cleanup`; the state table in `/usr/local/lib/huginn/` | run them; `--help` on each |
 | the release that was installed | `/usr/local/src/huginn` | `cat /usr/local/src/huginn/.huginn-ref` |
 | this skill | `/usr/local/share/huginn/skills/huginn-server`, linked from `~/.claude/skills/huginn-server` | |
 
@@ -47,7 +47,8 @@ bringing them back is the person's call.
 
 ## Safe without asking
 
-- Reading: `huginn-status`, `huginn-rounds`, `huginn-devices`, `huginn-headroom`,
+- Reading: `huginn-status`, `huginn-sessions` (list, show, wait), `huginn-rounds` (list),
+  `huginn-devices`, `huginn-headroom`,
   `huginn-archive` (list), `huginn-projects` (list, show), `tmux ls`, `journalctl`,
   `systemctl status`, `cat` of state files, `ls` under `/var/lib/huginn-appd`.
 - `huginn-ask ask` (a read-only headless turn), `huginn-llm` (the local tier; no Claude usage).

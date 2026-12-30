@@ -44,8 +44,6 @@ const KINDS = Object.freeze({
   'tests.now': { failing: 'count', passing: 'count', streak: 'count' },
   'prompt.waiting': { count: 'count', oldestMinutes: 'minutes' },
   'prompt.answered': { seconds: 'seconds' },
-  'context.used': { percent: 'pct' },
-  'context.compacted': {},
   'work.running': { count: 'count' },
   'session.started': {},
   'session.ended': {},
@@ -105,10 +103,10 @@ const SNAPSHOT = Symbol('buddy.feed.snapshot');
 /**
  * How long a reading stands for the present. The daemon looks at least once a minute
  * while there is something to see, so an older one is about something that has ended:
- * a session that closed with a full context, a plan reading that stopped coming.
+ * a question whose session closed, a plan reading that stopped coming.
  */
 const FRESH_MS = Object.freeze({
-  'usage.room': 20 * MINUTE, 'prompt.waiting': 5 * MINUTE, 'context.used': 5 * MINUTE, 'work.running': 3 * MINUTE, 'model.running': 10 * MINUTE,
+  'usage.room': 20 * MINUTE, 'prompt.waiting': 5 * MINUTE, 'work.running': 3 * MINUTE, 'model.running': 10 * MINUTE,
   'server.alerts': 20 * MINUTE, 'server.load': 5 * MINUTE, 'server.space': 5 * MINUTE, 'tests.now': 5 * MINUTE,
 });
 
@@ -176,7 +174,6 @@ function summarize(events, nowMs, { since = null, steady = nowMs } = {}) {
   const failing = !!tests && tests.failing > tests.passing;
 
   const waiting = latest(ok, 'prompt.waiting');
-  const ctx = latest(ok, 'context.used');
   const opened = latest(ok, 'client.opened');
   const back = latest(ok, 'person.back');
   const alerts = latest(ok, 'server.alerts');
@@ -231,10 +228,6 @@ function summarize(events, nowMs, { since = null, steady = nowMs } = {}) {
       oldestMinutes: waitedMs === null ? 0 : Math.round(waitedMs / MINUTE),
       // Which wait it is: the moment it began, the same at every look, also when the clock has been set in between.
       since: waitedMs === null ? null : Math.round(steady - waitedMs),
-    },
-    context: {
-      percent: ctx ? ctx.percent : null,
-      compactedRecently: within(ok, 'context.compacted', nowMs, 30 * MINUTE).length > 0,
     },
     sessions: {
       startedDay: counted('session.started', DAY).length,

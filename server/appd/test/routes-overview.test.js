@@ -307,6 +307,7 @@ test('the unchanged reply still carries the notes, or an idle session never lear
   const { size, agentBytes } = first.body.cursor;
   const again = await api(`/v1/sessions/${SESS}/graph?size=${size}&agentBytes=${agentBytes}`);
   assert.equal(again.body.unchanged, true, 'nothing moved, which is the whole point');
+  assert.ok(Math.abs(again.body.generatedAt - Date.now() / 1000) < 60, `it says what time it is on the server: ${again.body.generatedAt}`);
   assert.equal(again.body.meta.goals, 'typed on the phone');
   assert.equal(again.body.meta.notes, 'while nothing ran');
   assert.ok(again.body.meta.updatedAt > 0);

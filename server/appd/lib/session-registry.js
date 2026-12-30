@@ -1,5 +1,6 @@
 'use strict';
 const { nameFlag } = require('./session-names');
+const { launchFolder } = require('./seedstate');
 // A durable list of the tmux sessions worth bringing back after the box reboots.
 //
 // tmux keeps a session alive only as long as its server process lives, and the
@@ -416,11 +417,16 @@ function mergeLive(registry, live, now, nowMs = null, mono = null) {
     const prev = next[s.name];
     // The server this listing saw it in, whole, or the one recorded before.
     const server = serverFrom(s.serverPid, s.serverStart) || serverOf(prev);
+    const launchCwd = (prev && prev.launchCwd) || launchFolder({ transcript: s.transcript, cwd: s.cwd });
     next[s.name] = {
       name: s.name,
       createdAt: (prev && prev.createdAt) || s.createdAt || now,
       claudeSessionId: s.claudeSessionId || (prev && prev.claudeSessionId) || null,
       cwd: s.cwd || (prev && prev.cwd) || null,
+      // The folder it was STARTED in, set once and kept (#93): `cwd` follows
+      // every `cd` of the session, and a relaunch belongs in this one.
+      // For one this daemon did not start, read off its transcript's own folder.
+      ...(launchCwd ? { launchCwd } : {}),
       // When APPD last recreated this session (a reboot restore), or null for
       // one that has simply been running. Carried through the merge because
       // this function rebuilds an entry from an explicit field list and anything
@@ -574,6 +580,20 @@ function resumeCommand(entry, hasTranscript, { autocompact = null, name = null }
 const DAEMON_RUN = require('node:crypto').randomUUID();
 function runClock() { return { run: DAEMON_RUN, at: Math.floor(performance.now() * 1000) }; }
 
+/**
+ * The sessions whose rows this run took off for they have ended, and when (runClock).
+ *
+ * ⚠ A LISTING THAT WAS ASKED FOR BEFORE THAT STILL HAS THEM. It wrote them down again as running, for a minute or two; a machine that
+ * went down in that time brought them back at its next start, empty, though they had been ended or archived.
+ */
+const removedAt = new Map();
+function noteRemoved(name) { removedAt.set(name, runClock().at); }
+/** The names taken off since [asked] (runClock), when a listing was asked for. Those from before it are forgotten: listings come one by one. */
+function removedSince(asked) {
+  for (const [name, at] of removedAt) if (at < asked.at) removedAt.delete(name);
+  return [...removedAt.keys()];
+}
+
 /** The stamps mergeLive moves on every row a listing saw: a sighting, not a change. */
 const SIGHTING_FIELDS = ['updatedAt', 'updatedAtMs', 'updatedAtMono', 'updatedRun'];
 
@@ -655,7 +675,7 @@ function sightingWritten(seen, nowMs) { sightingWrite = { seen: seenKey(seen), a
 
 module.exports = {
   onlySightingsMoved, sightingWriteDue, sightingWritten, SIGHTING_REFRESH_S, SIGHTING_PASSES, SIGHTING_REFRESH_MS, SIGHTING_FIELDS,
-  mergeLive, runClock, pruneDead, restorePlan, newestFirst, resumeCommand, isReserved, RESERVED, UUID_RE,
+  mergeLive, runClock, noteRemoved, removedSince, pruneDead, restorePlan, newestFirst, resumeCommand, isReserved, RESERVED, UUID_RE,
   LOST_KEEP_S, serverOf, sameServer, parseServer, isLost, lostExpired, localTime, endedVerdict, markLost, lostRows,
   setLostFields, pendingRows, lostCauseOf, LOST_MARKS, ENDED_KEEP_S, endMemory,
 };

@@ -87,8 +87,10 @@ TEST_TIMEOUT_MS="${HUGINN_APPD_TEST_TIMEOUT_MS:-900000}"
 # were mended instead (their timed waits now wait on the event), so the default stays;
 # set the knob (6) on a host that other work keeps busy.
 TEST_CONCURRENCY="${HUGINN_APPD_TEST_CONCURRENCY:-}"
+# In a temp folder of its own, taken away when the run ends (test/own-tmp.sh).
+OWN_TMP="$SRC/test/own-tmp.sh"; [ -f "$OWN_TMP" ] || OWN_TMP=""
 TEST_LOG="$(mktemp)"
-if ! node --test ${TEST_CONCURRENCY:+--test-concurrency=$TEST_CONCURRENCY} --test-timeout="$TEST_TIMEOUT_MS" "$SRC"/test/*.test.js > "$TEST_LOG" 2>&1; then
+if ! ${OWN_TMP:+bash "$OWN_TMP"} node --test ${TEST_CONCURRENCY:+--test-concurrency=$TEST_CONCURRENCY} --test-timeout="$TEST_TIMEOUT_MS" "$SRC"/test/*.test.js > "$TEST_LOG" 2>&1; then
   # ONE flaky FILE gets ONE more chance, and only when it is the only one that
   # failed. Four suites have each failed exactly once on this host while parallel
   # gradle builds held it at load 11-23 on eight cores, each passing alone
@@ -106,7 +108,7 @@ EOF
   if [ "$RETRY_N" = 1 ] && [ -f "$RETRY" ]; then
     echo "[deploy] one test file failed — re-running $RETRY alone, once."
     RETRY_LOG="$(mktemp)"
-    if node --test --test-timeout="$TEST_TIMEOUT_MS" "$RETRY" > "$RETRY_LOG" 2>&1; then
+    if ${OWN_TMP:+bash "$OWN_TMP"} node --test --test-timeout="$TEST_TIMEOUT_MS" "$RETRY" > "$RETRY_LOG" 2>&1; then
       echo "[gate] retried once: $RETRY"
       echo "[gate] what the full run said about it:"
       failure_excerpt "$TEST_LOG" "$RETRY" || true

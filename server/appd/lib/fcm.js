@@ -16,6 +16,7 @@
 // exactly the case the Telegram fallback exists for.
 
 const { ServiceAccount } = require('./gtoken');
+const { hideInNotice } = require('./secrets');
 
 /**
  * A push's structured payload, as the one string FCM will carry.
@@ -66,7 +67,9 @@ class FcmSender {
    * @returns {Promise<{ok: boolean, dead: boolean, status: number, error: string|null}>}
    *   `dead` distinguishes "forget this token" from "try again later".
    */
-  async send(token, { title, text, kind, subject, options, payload, fingerprint }, fetchImpl = fetch) {
+  async send(token, alert, fetchImpl = fetch) {
+    // Other people's servers carry it: no password and no key goes with it (lib/secrets.js).
+    const { title, text, kind, subject, options, payload, fingerprint, waitsUntil } = hideInNotice(alert);
     return this.#post(fetchImpl, {
       message: {
         token,
@@ -91,6 +94,8 @@ class FcmSender {
           // dropped rather than failing the send.
           payload: payloadJson(payload),
           fingerprint: String(fingerprint ?? ''),
+          // Until when the question waits (ms), where that is known; an app that does not know the field has it in the text.
+          ...(Number.isFinite(waitsUntil) ? { waitsUntil: String(waitsUntil) } : {}),
         },
         android: {
           // The point of the exercise. Normal priority is batched until the

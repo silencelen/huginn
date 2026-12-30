@@ -241,6 +241,20 @@ function pressureLull(text, { avg10Max = 5 } = {}) {
   return v === null ? true : v < avg10Max;
 }
 
+/**
+ * Whether the disks are calm, from the container's `io.pressure`: for less than
+ * [max] % of the last ten seconds something waited for them — with [minute], of
+ * the last minute, too, which a queue of long reads that pauses for a moment does
+ * not pass. A file that is not there or says something else gates nothing.
+ */
+function pressureCalm(text, { max = 40, minute = false } = {}) {
+  const under = (key) => {
+    const m = new RegExp(`^some\\s.*\\b${key}=(\\d+(?:\\.\\d+)?)(?:\\s|$)`, 'm').exec(String(text || ''));
+    return !m || Number(m[1]) < max;
+  };
+  return under('avg10') && (!minute || under('avg60'));
+}
+
 // ------------------------------------------------------------- the process
 
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'fish', 'ksh', 'ash', 'login']);
@@ -706,7 +720,7 @@ function takesAccountSwitch(version) {
 module.exports = {
   stableStringify, settingsDigest, mcpDigest, claudeFingerprint, genOf, cliVersion, claudeVersionFromPath,
   assignGen, runtimeFor,
-  HOLD_WORDS, safePointHold, holdWord, pressureAvg10, pressureLull,
+  HOLD_WORDS, safePointHold, holdWord, pressureAvg10, pressureLull, pressureCalm,
   looksLikeClaude, isShell, pickClaudePid, claudeArgs, replayArgs, shellQuote, relaunchCommand,
   sweepCandidates, sweepPick, sweepBackoffMs, sweepBackoffAfter, sweepEarlyDue, autoUpdate, SWEEP_BACKOFF_STEPS,
   AUTOCOMPACT_MIN_CLI, cliAtLeast, takesAutocompact, NAME_MIN_CLI, takesName, withoutName,
