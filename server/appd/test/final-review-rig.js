@@ -150,7 +150,7 @@ function rig(label, extraEnv = {}, { root = null, bin: firstBin = null } = {}) {
 
 module.exports = { rig, wait, bashDialog, BOX, RULE };
 
-/** The daemon of the release before this one, where FINAL_REVIEW_OLD names it (`git archive appd-v3.32.0 server | tar -x -C <folder>`); else null, and its half is left out. */
+/** The daemon of the release before this one, where FINAL_REVIEW_OLD names it (`git archive appd-v3.33.0 server | tar -x -C <folder>`); else null, and its half is left out. */
 const OLD = (() => { const p = process.env.FINAL_REVIEW_OLD || ''; return p && fs.existsSync(p) ? p : null; })();
 module.exports.OLD = OLD;
 module.exports.NEW = path.join(__dirname, '..', 'huginn-appd.js');

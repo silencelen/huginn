@@ -594,7 +594,7 @@ test('GET/PATCH /v1/settings/claude: fastMode written through the link, mode kep
   fs.writeFileSync(real, '{"model": "x",\n');
   r = await api('/v1/settings/claude', { method: 'PATCH', body: JSON.stringify({ fastModeDefault: true }) });
   assert.equal(r.status, 409);
-  assert.match(r.body.error, /unparseable/);
+  assert.match(r.body.error, /settings\.json has a mistake in it, so nothing was changed there/);
   assert.equal(fs.readFileSync(real, 'utf8'), '{"model": "x",\n');
   fs.writeFileSync(real, `${JSON.stringify(original, null, 2)}\n`);
 });

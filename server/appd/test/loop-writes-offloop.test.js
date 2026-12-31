@@ -148,6 +148,7 @@ test('row 6 (unit): the heartbeat touch is kept, off the loop: touchAsync moves 
 // nothing (GUARDS: red before this piece's fix as sentinel-account test 40 and
 // projectbudget-appd tests 211-216, green here).
 const { lift: liftLadder } = require('./ladder-lift');
+const stateFileLib = require('../lib/statefile');
 const { lift: liftAppd } = require('./lift-appd');
 const planLib = require('../lib/plan');
 const headroomLib = require('../lib/headroom');
@@ -158,14 +159,17 @@ function headroomBox(dataDir, clock) {
   // The daemon's clock, moved by the test (the five-minute bound on the stamps).
   const FakeDate = class extends Date { static now() { return clock.now; } };
   const box = liftLadder(['hstate', 'saveHeadroomState', 'normalizeHeadroomState'], {
-    fs, path, sentinelsLib: require('../lib/sentinels'), keepAwakeLib: require('../lib/keepawake'),
+    fs, path, stateFileLib, sentinelsLib: require('../lib/sentinels'), keepAwakeLib: require('../lib/keepawake'),
     DATA_DIR: dataDir,
     HEADROOM_DIR: path.join(dataDir, 'headroom'),
     HEADROOM_STATE_FILE: path.join(dataDir, 'headroom.json'),
     log: (...a) => lines.push(a.join(' ')),
     Date: FakeDate,
   }, { extra: 'let headroomStateCache = null;' });
-  return { hstate: box.hstate, saveHeadroomState: box.saveHeadroomState, lines, file: path.join(dataDir, 'headroom.json') };
+  // Written off the loop (lib/statefile saveSoon): each save is waited for until it is on disk.
+  const file = path.join(dataDir, 'headroom.json');
+  const saveHeadroomState = async (st) => { box.saveHeadroomState(st); assert.equal(await stateFileLib.landed(file), true, 'the save has not landed'); };
+  return { hstate: box.hstate, saveHeadroomState, lines, file };
 }
 
 /** The endpoint's three rows as captured (test/plan.test.js), the reading's own sub-second part [frac]. */
@@ -189,9 +193,9 @@ test('row 3 (lifted, GUARD): ten ticks that move only the stamps write headroom.
   const d = headroomBox(dataDir, clock);
   const st = d.hstate();
   const windows = headroomLib.windowsOf(planLib.normalizePlan(usageBody('296172')).limits);
-  const n = await counting('renameSync', (p) => p === d.file, async () => {
-    for (let i = 0; i < 10; i++) { clock.now += 20_000; stampTick(st, clock, windows); d.saveHeadroomState(st); }
-  }, { argIndex: 1 });
+  const n = await counting('rename', (p) => p === d.file, async () => {
+    for (let i = 0; i < 10; i++) { clock.now += 20_000; stampTick(st, clock, windows); await d.saveHeadroomState(st); }
+  }, { promises: true, argIndex: 1 });
   assert.equal(n, 1, `${n} writes for ten ticks that moved only the stamps (${d.lines.join('; ')})`);
   assert.ok(!('__onDisk' in JSON.parse(fs.readFileSync(d.file, 'utf8'))), 'the memory of what is on disk is not in the file');
 
@@ -199,21 +203,21 @@ test('row 3 (lifted, GUARD): ten ticks that move only the stamps write headroom.
   st.sentinels.STOP = { account: 'acct-a', reason: 'weekly_all 99%' };
   clock.now += 20_000;
   stampTick(st, clock, windows);
-  d.saveHeadroomState(st);
+  await d.saveHeadroomState(st);
   const again = headroomBox(dataDir, clock).hstate();
   assert.deepEqual(again.sentinels.STOP, { account: 'acct-a', reason: 'weekly_all 99%' });
   assert.equal(again.accounts['acct-a'].readAt, clock.now, 'a write carries the stamps of its tick');
 
   // The heartbeat bound: stamps alone wait at most five minutes.
-  const m = await counting('renameSync', (p) => p === d.file, async () => {
-    for (let i = 0; i < 15; i++) { clock.now += 20_000; stampTick(st, clock, windows); d.saveHeadroomState(st); }
-  }, { argIndex: 1 });
+  const m = await counting('rename', (p) => p === d.file, async () => {
+    for (let i = 0; i < 15; i++) { clock.now += 20_000; stampTick(st, clock, windows); await d.saveHeadroomState(st); }
+  }, { promises: true, argIndex: 1 });
   assert.equal(m, 1, `${m} writes in five minutes of ticks that moved only the stamps`);
   const disk = JSON.parse(fs.readFileSync(d.file, 'utf8'));
   assert.ok(clock.now - disk.accounts['acct-a'].readAt <= 5 * 60_000, 'the stamps on disk are at most five minutes old');
   // A file that went is written by the next tick.
   fs.unlinkSync(d.file);
-  d.saveHeadroomState(st);
+  await d.saveHeadroomState(st);
   assert.ok(fs.existsSync(d.file));
 });
 
@@ -222,18 +226,18 @@ test('row 3 (lifted, live shape): ticks whose readings differ only in the readin
   const clock = { now: Date.parse('2026-12-09T02:10:00Z') };
   const d = headroomBox(dataDir, clock);
   const st = d.hstate();
-  const n = await counting('renameSync', (p) => p === d.file, async () => {
+  const n = await counting('rename', (p) => p === d.file, async () => {
     for (let i = 0; i < 10; i++) {
       clock.now += 7_500;
       const frac = String(100_000 + i * 87_731).padStart(6, '0');
       stampTick(st, clock, headroomLib.windowsOf(planLib.normalizePlan(usageBody(frac)).limits));
-      d.saveHeadroomState(st);
+      await d.saveHeadroomState(st);
     }
-  }, { argIndex: 1 });
+  }, { promises: true, argIndex: 1 });
   assert.ok(n <= 1, `${n} writes for ten readings of the same windows`);
   // A real move of a window is a change.
   stampTick(st, clock, headroomLib.windowsOf(planLib.normalizePlan(usageBody('512345', 51)).limits));
-  d.saveHeadroomState(st);
+  await d.saveHeadroomState(st);
   assert.equal(JSON.parse(fs.readFileSync(d.file, 'utf8')).accounts['acct-a'].windows.weekly_all.percent, 51);
 });
 

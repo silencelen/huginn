@@ -73,9 +73,15 @@ jobs:
       # tests — so the count is asserted too, exactly like the deploy gate.
       # Redirect, never pipe: `| tee` under bash-without-pipefail returns tee's 0
       # and a red suite reads green.
+      #
+      # A FILE THAT STANDS STILL IS ENDED AND NAMED: --test-timeout counts for each
+      # file as for each test, fifteen minutes as in the release gates (the slowest
+      # takes six and a half here). Without it one file held the run until the job's
+      # own bound on 2026-12-31, and nobody learned anything of the two thousand
+      # tests behind it.
       - name: node --test, with the count held to the shared floor
         run: |
-          node --test server/appd/test/*.test.js > /tmp/appd-tests.tap 2>&1 && RC=0 || RC=$?
+          node --test --test-timeout=900000 server/appd/test/*.test.js > /tmp/appd-tests.tap 2>&1 && RC=0 || RC=$?
           cat /tmp/appd-tests.tap
           [ "$RC" -eq 0 ] || exit "$RC"
           # The floor comes from scripts/test-floors.env, the ONE place it is

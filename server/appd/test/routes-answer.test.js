@@ -137,7 +137,7 @@ test('the fixture pane is seen as a live question, with a fingerprint', async ()
   assert.ok(body.prompt, 'detectPrompt found no question in the fixture pane');
   assert.equal(body.prompt.question, 'Do you want to create probe.txt?');
   assert.deepEqual(body.prompt.options.map((o) => o.number), [1, 2, 3]);
-  assert.match(body.prompt.fingerprint, /^[0-9a-f]{12}$/,
+  assert.match(body.prompt.fingerprint, /^[0-9a-f]{32}$/,
     'the prompt must ship with the fingerprint, so the client never computes one');
 });
 

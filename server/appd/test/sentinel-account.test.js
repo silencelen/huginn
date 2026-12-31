@@ -21,6 +21,7 @@ const os = require('node:os');
 const path = require('node:path');
 const headroomLib = require('../lib/headroom');
 const sentinelsLib = require('../lib/sentinels');
+const stateFileLib = require('../lib/statefile');
 const keepAwakeLib = require('../lib/keepawake');
 const { lift } = require('./ladder-lift');
 
@@ -39,7 +40,7 @@ function daemon(dataDir) {
   const { writeSentinels, hstate, saveHeadroomState } = lift(
     ['writeSentinels', 'hstate', 'saveHeadroomState', 'normalizeHeadroomState'],
     {
-      fs, path, sentinelsLib, keepAwakeLib,
+      fs, path, stateFileLib, sentinelsLib, keepAwakeLib,
       DATA_DIR: dataDir,
       HEADROOM_DIR: path.join(dataDir, 'headroom'),
       HEADROOM_STATE_FILE: path.join(dataDir, 'headroom.json'),
@@ -116,12 +117,13 @@ test('across a switch the daemon\'s own STOP-FABLE clears and a hand-armed STOP 
   assert.ok(!d.lines.some((l) => /^headroom: cleared STOP(?!-FABLE)/.test(l)), d.lines.join('\n'));
 });
 
-test('a restart keeps the login a hold was armed for, and with it the rule', () => {
+test('a restart keeps the login a hold was armed for, and with it the rule', async () => {
   const dataDir = scratch();
   const first = daemon(dataDir);
   const state = first.hstate();
   pass(first, state, { weekly_all: win(99) }, A);
   first.saveHeadroomState(state);
+  assert.equal(await stateFileLib.landed(path.join(dataDir, 'headroom.json')), true);   // it is written off the loop
 
   // A new process: nothing in memory, headroom.json and the sentinel files on disk.
   const second = daemon(dataDir);

@@ -493,3 +493,61 @@ test('a helper\'s question in a session that is over goes when its transcript sa
   s.show(COMPOSER);
   await until('it to be over', async () => (await word(s)) === 'idle');
 });
+
+// ---- answered on the card: the hook takes it, and Claude Code need say nothing after that ------------------------------------
+
+/** A real hook takes the answer, and its request goes with it. */
+const takes = (s, q) => until('the answer', () => {
+  try { fs.renameSync(path.join(s.dir, `${q.id}.ans`), path.join(s.dir, `${q.id}.taken`)); fs.rmSync(path.join(s.dir, `${q.id}.json`)); return true; } catch { return false; }
+});
+const said1 = (s, q, more) => api(`/v1/sessions/${s.name}/questions/${q.id}`, { method: 'POST', body: JSON.stringify({ fingerprint: q.fingerprint, ...more }) });
+
+test('a bare No on the card: the session is at rest at once and needs nobody, though no hook event follows', async () => {
+  const s = session(DIALOG);
+  const q = ask(s, 'npm test');
+  const [asked] = await questions(s);
+  const taken = takes(s, q);
+  assert.equal((await said1(s, asked, { behavior: 'deny' })).status, 200);
+  await taken;
+  s.show(COMPOSER);
+  assert.equal(await word(s), 'idle');
+  await rounds();
+  assert.equal(await word(s), 'idle');
+  // The next question is one.
+  await wait(1600);
+  s.says('attention');
+  assert.equal(await word(s), 'attention');
+});
+
+test('a Yes, and the command takes an hour: it works meanwhile. A No with a reason: it goes on', async () => {
+  for (const more of [{ behavior: 'allow' }, { behavior: 'deny', message: 'use the other one' }]) {
+    const s = session(DIALOG);
+    const q = ask(s, 'npm test');
+    const [asked] = await questions(s);
+    const taken = takes(s, q);
+    assert.equal((await said1(s, asked, more)).status, 200, JSON.stringify(more));
+    await taken;
+    assert.equal(await word(s), 'running', JSON.stringify(more));
+  }
+});
+
+test('No to one of two: the other still waits for somebody', async () => {
+  const s = session(DIALOG);
+  const [a] = [ask(s, 'npm test'), ask(s, 'npm run lint')];
+  const both = await questions(s);
+  assert.equal(both.length, 2);
+  const taken = takes(s, a);
+  assert.equal((await said1(s, both.find((q) => q.id === a.id), { behavior: 'deny' })).status, 200);
+  await taken;
+  assert.equal(await word(s), 'attention');
+});
+
+test('a helper\'s question answered: a question of the session\'s own on the screen stands', async () => {
+  const s = session(DIALOG);
+  const q = ask(s, 'touch x', { agentId: 'h1' });
+  const asked = (await questions(s)).find((x) => x.id === q.id);
+  const taken = takes(s, q);
+  assert.equal((await said1(s, asked, { behavior: 'allow' })).status, 200);
+  await taken;
+  assert.equal(await word(s), 'attention');
+});

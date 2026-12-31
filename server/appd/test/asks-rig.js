@@ -97,14 +97,15 @@ function rig(label, extraEnv = {}) {
   /**
    * A session whose pane draws what is in `frame` (r.draw changes it) and writes down each message that is sent (`typed`), and
    * what was typed where no prompt box was (`other`). [title]: what its program is called; [writes]: that writes the messages
-   * into its `transcript`, as Claude Code does; [then]: a command for when it has ended.
+   * into its `transcript`, as Claude Code does; [then]: a command for when it has ended. [asks]: a pane that asks these questions instead
+   * and takes an answer as Claude Code does (fixtures/stub-asks.js); `typed` are the answers, and `rows` stand for nothing then.
    */
-  r.session = async (rows, { name = `${label}-${process.pid}-${n++}`, state: word = 'attention', sid = crypto.randomUUID(), title = '', writes = false, then = '', ...more } = {}) => {
+  r.session = async (rows, { name = `${label}-${process.pid}-${n++}`, state: word = 'attention', sid = crypto.randomUUID(), title = '', writes = false, then = '', asks = null, ...more } = {}) => {
     const s = { name, sid, frame: path.join(tmp, `${name}.frame`), keys: path.join(tmp, `${name}.keys`) };
-    fs.writeFileSync(s.frame, rows.join('\n'));
+    fs.writeFileSync(s.frame, asks ? JSON.stringify(asks) : rows.join('\n'));
     fs.writeFileSync(s.keys, '');
     r.tmux('new-session', '-d', '-s', name, '-c', tmp, '-x', '100', '-y', '40',
-      `env FRAME='${s.frame}' KEYS='${s.keys}' TITLE='${title}' TRANSCRIPT='${writes ? more.transcript : ''}' '${process.execPath}' '${path.join(__dirname, 'fixtures', 'stub-frame.js')}'${then ? `; ${then}` : ''}`);
+      `env ${asks ? `ASKS='${s.frame}' TOOK='${s.keys}'` : `FRAME='${s.frame}' KEYS='${s.keys}'`} TITLE='${title}' TRANSCRIPT='${writes ? more.transcript : ''}' '${process.execPath}' '${path.join(__dirname, 'fixtures', asks ? 'stub-asks.js' : 'stub-frame.js')}'${then ? `; ${then}` : ''}`);
     s.draw = (to) => { fs.writeFileSync(`${s.frame}.new`, to.join('\n')); fs.renameSync(`${s.frame}.new`, s.frame); };
     /** Draws [to] and comes back once the pane shows it, all of it and nothing else. */
     s.shows = (to) => {
@@ -123,7 +124,7 @@ function rig(label, extraEnv = {}) {
       fs.renameSync(next, path.join(state, name));
     };
     s.word(word);
-    untilDrawn(sock, name, { test: (screen) => screen.includes(rows.filter((l) => l.trim()).pop().trim()) });
+    untilDrawn(sock, name, { test: (screen) => (asks ? !!screen.trim() : screen.includes(rows.filter((l) => l.trim()).pop().trim())) });
     return s;
   };
   let seq = 0;

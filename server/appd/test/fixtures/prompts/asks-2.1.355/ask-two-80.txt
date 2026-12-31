@@ -1,0 +1,60 @@
+
+[38;5;211m●[39m [1mWrite[0m(long.txt)
+[38;5;248m  ⎿  [1m[39mRejected[0m[38;5;248m write to [1mlong.txt[0m
+     [2m  1 [0mrow 1 of the plum trees
+     [2m  2 [0mrow 2 of the plum trees
+     [2m  3 [0mrow 3 of the plum trees
+     [2m  4 [0mrow 4 of the plum trees
+     [2m  5 [0mrow 5 of the plum trees
+     [2m  6 [0mrow 6 of the plum trees
+     [2m  7 [0mrow 7 of the plum trees
+     [2m  8 [0mrow 8 of the plum trees
+     [2m  9 [0mrow 9 of the plum trees
+     [2m 10 [0mrow 10 of the plum trees
+     [38;5;248m… +30 lines [39m
+
+[38;5;248m[48;5;236m❯ [38;5;231mGO-ON please[39m
+
+[49m  [38;5;248mRead [1m1[0m[38;5;248m file[39m
+
+[38;5;211m●[39m [1mUpdate[0m(notes.txt)
+[38;5;248m  ⎿  [1m[39mRejected[0m[38;5;248m update to [1mnotes.txt[0m
+     [38;5;174m[48;5;52m 1 -[38;5;231mplum                                                            [39m[49m
+     [38;5;114m[48;5;22m 1 +[38;5;231mpear                                                            [39m[49m
+     [2m 2 [0m apple
+
+[38;5;248m[48;5;236m❯ [38;5;231mGO-ON please[39m
+
+[49m  [38;5;248mRead [1m1[0m[38;5;248m file[39m
+[38;5;248m  ⎿  Interrupted · What should Claude do instead?[39m
+
+[38;5;248m[48;5;236m❯ [38;5;231mGO-ON please[39m
+
+[38;5;211m[49m●[39m [1mFetch[0m(https://example.net/trees.json)
+[38;5;248m  ⎿  Interrupted · What should Claude do instead?[39m
+
+[38;5;248m[48;5;236m❯ [38;5;231mGO-ON please[39m
+
+[38;5;248m[49m●[39m Declined to answer Claude's questions:
+[38;5;248m  ⎿  · Which trees shall be watered first today, the old ones at the wall or the
+[39m     [38;5;248myoung ones behind the house? (Plum / Apple)[39m
+
+[38;5;248m[48;5;236m❯ [38;5;231mGO-ON please[39m
+
+[38;5;248m[49m●[39m Declined to answer Claude's questions:
+[38;5;248m  ⎿  · Shall the plum trees be watered tonight? (Yes / No)[39m
+
+[38;5;248m[48;5;236m❯ [38;5;231mGO-ON please[39m
+
+[49m────────────────────────────────────────────────────────────────────────────────
+  [1mAsk[0m [1;7m Trees [0m  Time   Submit
+
+  [2m│[0m Which trees shall be watered first today, the old ones at the wall or the
+  [2m│[0m young ones behind the house?
+  [38;5;153m❯[39m [38;5;248m1.[39m [38;5;153mPlum[39m
+       [38;5;248mThe old ones at the wall[39m
+    [38;5;248m2.[39m Apple
+       [38;5;248mThe young ones[39m
+    [38;5;248m3. Type something else[39m
+
+  [38;5;248m↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel[39m

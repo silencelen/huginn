@@ -1,0 +1,24 @@
+ │ print("row 1")
+ │ print("row 2")
+ │ print("row 3")
+ │ print("row 4")
+ │ print("row 5")
+ │ print("row 6")
+ │ print("row 7")
+ │ print("row 8")
+ │ print("row 9")
+ │ print("row 10")
+ │ print("row 11")
+ │ print("row 12")
+ │ print("row 13")
+ │ print("row 14")
+ │ EOF
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ │ Auto mode can't check actions in this session, so this one needs your
+ │ approval
+
+ Do you want to proceed?
+ ❯ No
+   Yes
+ ↑ 5 more lines
+ tab to amend · esc to cancel

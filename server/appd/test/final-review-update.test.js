@@ -1,5 +1,5 @@
 'use strict';
-// The final review: one data folder, the released daemon (3.32.0), then this one, then the released one again, then this one.
+// The final review: one data folder, the released daemon, then this one, then the released one again, then this one.
 // What each lists is written to FINAL_REVIEW_OUT where that is set.
 const fs = require('node:fs');
 const path = require('node:path');
@@ -58,7 +58,7 @@ function open(dir, but = () => false) {
   return out;
 }
 
-test('3.32.0, this one, 3.32.0 again and this one on one data folder', { skip: !OLD && 'the released daemon is not there' }, async (t) => {
+test('the released daemon, this one, the released one again and this one on one data folder', { skip: !OLD && 'the released daemon is not there' }, async (t) => {
   const r = rig('frup', {}, { bin: OLD });
   const at = (...p) => path.join(r.tmp, ...p);
   for (const d of ['bin', 'home', 'claude/projects', 'projects', 'work', 'work2']) fs.mkdirSync(at(d), { recursive: true });
@@ -103,7 +103,10 @@ test('3.32.0, this one, 3.32.0 again and this one on one data folder', { skip: !
     await next('update', NEW);
     const two = await look('two', IDS);
     t.diagnostic(`held by the released daemon: ${one.typing.queued}; there after the update: ${two.typing.queued}`);
-    assert.equal(one.asker.questions[0].fingerprint, two.asker.questions[0].fingerprint, 'a card of before is good after');
+    const [was, is] = [one.asker.questions[0], two.asker.questions[0]];
+    assert.equal(was.id, is.id, 'it is the same question');
+    // From 3.33.1 on fingerprints are made another way (final-review-answers.test.js).
+    if (was.fingerprint.length === is.fingerprint.length) assert.equal(was.fingerprint, is.fingerprint, 'a card of before is good after');
     assert.ok(JSON.stringify(two.slow).includes('waits behind the slow one'), 'what waited in a chat went on');
     // the new one writes everything
     await r.post('/v1/sessions/asker/keys', { text: 'held in the new one', keys: ['Enter'] });
@@ -129,7 +132,7 @@ test('3.32.0, this one, 3.32.0 again and this one on one data folder', { skip: !
     t.diagnostic(JSON.stringify(count(three)));
     assert.deepEqual(count(four), count(three), 'the released daemon reads all that the new one has written');
     assert.deepEqual(count(five), count(three));
-    assert.deepEqual(five.typing.held.map((m) => m.text), ['held in the new one']);
+    assert.deepEqual(five.typing.held.map((m) => m.text), ['held in the old one', 'held in the new one'], 'the released daemon keeps them, too, since 3.33.0');
     assert.deepEqual([asker.typed(), asker.other()], [[], []], 'nothing was typed into the question');
     req.end();
   } finally { await r.end(); }

@@ -56,9 +56,9 @@ test('a plan, a folder and an account are said whole', () => {
   assert.match(body(load('account-dialog-80.txt'))[0], /^This session belongs to another account\n\nStarted as/);
 });
 
-test('a question in two rows is there in both, and what each answer means with it', () => {
+test('a question in two rows is said in one, and what each answer means with it', () => {
   assert.deepEqual(body(load('ask-wrapped-desc-46.txt')), [[
-    'Which deployment strategy should we use for', 'the staging rollout this weekend?', '',
+    'Which deployment strategy should we use for the staging rollout this weekend?', '',
     '1. Blue-green with an automated smoke-test', '   gate before cutting traffic over to the', '   new pods', '   Safest but slowest; needs double capacity', '   during the switch.',
     '2. Rolling update', '   Fast, no extra capacity, brief', '   mixed-version window.', '3. Recreate', '   Brief downtime while pods restart.',
   ].join('\n'), undefined]);
@@ -185,8 +185,8 @@ after(async () => {
 });
 
 test('the screen carries those words where they were asked for, and only there', async () => {
-  const get = async (q) => {
-    const r = await fetch(`${base}/v1/sessions/${NAME}/screen${q}`, { headers: { authorization: `Bearer ${token}` } });
+  const get = async (q, name = NAME) => {
+    const r = await fetch(`${base}/v1/sessions/${name}/screen${q}`, { headers: { authorization: `Bearer ${token}` } });
     assert.equal(r.status, 200);
     return (await r.json()).prompt;
   };
@@ -195,14 +195,22 @@ test('the screen carries those words where they were asked for, and only there',
   assert.equal(said.body, 'Bash command\nCreate empty file probe.txt\n\ntouch probe.txt\n\nDo you want to proceed?');
   assert.ok(!('bodyCut' in said));
   assert.equal(said.fingerprint, plain.fingerprint);
-  // The hook has a question with these very answers, and one of them shows something on the session's screen.
-  const sidecar = path.join(tmp, 'state', '.ask', NAME);
-  fs.mkdirSync(path.dirname(sidecar), { recursive: true });
-  const options = said.options.map((o, n) => ({ label: o.label, ...(n ? {} : { preview: 'like this' }) }));
-  fs.writeFileSync(sidecar, JSON.stringify({ v: 1, tool: 'AskUserQuestion', ts: Math.floor(Date.now() / 1000), input: { questions: [{ question: 'Which one?', options }] } }));
-  try {
-    const [bare, more] = [await get(''), await get('?body=1')];
-    assert.deepEqual([more.source, more.bodyCut, 'bodyCut' in bare], ['hook', true, false]);
-    assert.equal(more.fingerprint, bare.fingerprint);
-  } finally { fs.rmSync(sidecar); }
+  const labelled = (list) => list.map((o, n) => ({ label: o.label, ...(n ? {} : { preview: 'like this' }) }));
+  const known = (name, options) => {
+    const sidecar = path.join(tmp, 'state', '.ask', name);
+    fs.mkdirSync(path.dirname(sidecar), { recursive: true });
+    fs.writeFileSync(sidecar, JSON.stringify({ v: 1, tool: 'AskUserQuestion', ts: Math.floor(Date.now() / 1000), input: { questions: [{ question: 'Which one?', options }] } }));
+  };
+  // The hook has a question with these very answers, but what stands there is a command's dialog: it stays that.
+  known(NAME, labelled(said.options));
+  const still = await get('?body=1');
+  assert.deepEqual([still.source, still.body, still.fingerprint], [said.source, said.body, said.fingerprint]);
+  // One that is a question, of whose answers one shows something on the session's screen.
+  const ASKED = `${NAME}-asked`;
+  tmux(['new-session', '-d', '-s', ASKED, '-c', tmp, '-x', '80', '-y', '60', `sh -c 'stty -echo; cat "${file('ask-simple-v2-80.txt')}"; exec cat'`]);
+  untilDrawn(TMUX_SOCK, ASKED, /Type something/);
+  known(ASKED, labelled((await get('', ASKED)).options.filter((o) => !/^(Type something|Chat about)/.test(o.label))));
+  const [bare, more] = [await get('', ASKED), await get('?body=1', ASKED)];
+  assert.deepEqual([more.source, more.bodyCut, 'bodyCut' in bare], ['hook', true, false]);
+  assert.equal(more.fingerprint, bare.fingerprint);
 });

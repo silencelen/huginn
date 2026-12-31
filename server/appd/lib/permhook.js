@@ -38,6 +38,8 @@
 
 const fs = require('fs');
 const path = require('path');
+const { askTitle } = require('./pane');
+const { isDrawnAs, withoutEdge, answersFrom, isBareAnswer } = require('./drawn');
 
 const PERM_DIRNAME = '.perm';
 const ID_RE = /^[0-9]{6,25}-[0-9]{1,10}$/;
@@ -53,23 +55,33 @@ function pidAlive(pid) {
 const stripAnsi = (s) => String(s || '').replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '');
 const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
 /**
- * The dialog's wrapped command lines, butted back into one string so the same
- * command wrapped across pane rows compares equal to the one on a single line.
- * The TUI hard-wraps a long command mid-token (no hyphen) and pads each line by
- * one column, so drop that one-space pad and the line breaks and keep EVERY
- * other character — spaces and case included.
+ * ⚠ THE COMMAND BLOCK IS THE AUTHORIZATION BINDING, and it is told by DRAWING the request's command as Claude Code would in a window that
+ * wide (lib/drawn.js isDrawnAs), never by reading the rows back. Every looser form let a tap for the dialog on screen approve another
+ * request, one that nobody saw: without its blanks `rm -rf ~/tmp/x` was `rm -rf ~ /tmp/x`, and without its line breaks a remark with a
+ * command under it was that remark alone.
  *
- * ⚠ THIS IS THE AUTHORIZATION BINDING; it must be LOSSLESS about spaces and
- * case. The old `squash()` deleted all whitespace and lowercased, which made
- * different commands — `rm -rf ~/tmp/x` and `rm -rf ~ /tmp/x` — compare equal, so
- * a tap meant for the dialog on screen could approve a different, unseen live
- * request. `joinBlock` strips the dialog pad;
- * `joinLines` does not. A wrapped-but-identical command still matches; a command
- * that differs by a single space no longer does.
+ * One thing no drawing can tell: a line that is broken into rows looks like as many lines that end where those do. So `sure` asks for more:
+ * that no other command would look like it. Where an answer, or the words over it, go by the request and not by the dialog, that is asked.
  */
-const joinLines = (s) => String(s || '').split('\n').map((l) => l.replace(/\s+$/, '')).join('');
-const joinBlock = (s) => String(s || '').split('\n')
-  .map((l) => l.replace(/\s+$/, '').replace(/^ /, '')).join('');
+function showsCommand(region, command, { sure = false } = {}) {
+  const block = dialogCommandBlock(region);
+  if (!command || block == null) return false;
+  const rows = String(region).split('\n').map((r) => r.trim());
+  const wide = Math.max(...rows.filter((r) => /^(?:─{10,}|╌{10,})$/.test(r)).map((r) => r.length));
+  const as = isDrawnAs(command, block.split('\n'), wide);
+  return sure ? as.sure : as.it;
+}
+/** Without what Claude Code draws in place of a sign that is not seen (`<U+200B>`). */
+const lettersOf = (s) => String(s || '').replace(/<U\+[0-9A-F]{4,6}>/g, '').normalize('NFC').replace(/[^\p{L}\p{N}]+/gu, '');
+/**
+ * Has the dialog the letters of this command, however it draws its signs? For a WARNING that it has: said of one too many it does no harm, and
+ * said of none somebody says yes without it. Never for an answer.
+ */
+function mayShow(region, command) {
+  const block = dialogCommandBlock(region);
+  const its = block == null ? '' : lettersOf(withoutEdge(block.split('\n')).rows.join(''));
+  return !!its && its === lettersOf(command);
+}
 
 /** Requests whose hook process is still alive, oldest first. Never throws. */
 function liveRequests(stateDir, name, { alive = pidAlive, now = Date.now() } = {}) {
@@ -90,7 +102,6 @@ function liveRequests(stateDir, name, { alive = pidAlive, now = Date.now() } = {
   return out.sort((a, b) => a.ts - b.ts);
 }
 
-const OPTION_ONE_RE = /^\s*(?:❯\s*)?1\.\s/;
 const OPTION_ROW_RE = /^\s*(?:❯\s*)?\d{1,2}[.)]\s/;
 const indentOf = (s) => /^\s*/.exec(String(s))[0].length;
 
@@ -110,7 +121,7 @@ const indentOf = (s) => /^\s*/.exec(String(s))[0].length;
 function optionIndent(rows, first) {
   let min = Infinity;
   for (let i = first; i < rows.length; i++) {
-    if (OPTION_ROW_RE.test(rows[i])) min = Math.min(min, indentOf(rows[i]));
+    if (OPTION_ROW_RE.test(rows[i]) || isBareAnswer(rows[i])) min = Math.min(min, indentOf(rows[i]));
   }
   return Number.isFinite(min) ? min : 0;
 }
@@ -123,13 +134,10 @@ const structuralIn = (optIndent) => (row) => optIndent === 0 || indentOf(row) < 
  */
 function dialogRegion(lines) {
   const plain = (lines || []).map(stripAnsi);
-  let first = -1;
-  for (let i = plain.length - 1; i >= 0; i--) {
-    if (OPTION_ONE_RE.test(plain[i])) { first = i; break; }
-  }
+  const first = answersFrom(plain.map((l) => l.trimEnd()));
   if (first < 0) return plain.slice(-30).join('\n');
   const structural = structuralIn(optionIndent(plain, first));
-  for (let i = first - 1; i >= 0 && i >= first - 60; i--) {
+  for (let i = first - 1; i >= 0; i--) {
     if (/^\s*─{20,}\s*$/.test(plain[i]) && structural(plain[i])) return plain.slice(i).join('\n');
   }
   return plain.slice(Math.max(0, first - 30)).join('\n');
@@ -142,10 +150,7 @@ function dialogRegion(lines) {
  */
 function dialogCommandBlock(region) {
   const lines = String(region || '').split('\n');
-  let first = -1;
-  for (let i = lines.length - 1; i >= 0; i--) {
-    if (OPTION_ONE_RE.test(lines[i])) { first = i; break; }
-  }
+  const first = answersFrom(lines.map((l) => l.trimEnd()));
   // ⚠ A BASH DIALOG PADS ITS CONTENT ONE COLUMN IN, so a region with no option
   // row, or with options at the very edge, has no command block at all. An
   // AskUserQuestion draws its first option at the edge, and read with no pad
@@ -166,15 +171,31 @@ function askQuestion(req) {
   return qs.length === 1 && qs[0] && typeof qs[0].question === 'string' ? qs[0] : null;
 }
 
-/** Rows the TUI adds under every AskUserQuestion; not part of the tool's options. */
-const TUI_ASK_ROWS = new Set(['type something.', 'chat about this']);
-const drawsAskRows = (prompt) => prompt.options.some((o) => TUI_ASK_ROWS.has(norm(o && o.label)));
+/** Rows the TUI adds under every AskUserQuestion; not part of the tool's options. The last is the only one since 2.1.355. */
+const TUI_ASK_ROWS = new Set(['type something.', 'chat about this', 'type something else']);
+const isAskRow = (o) => TUI_ASK_ROWS.has(norm(o && o.label));
+const drawsAskRows = (prompt) => prompt.options.some(isAskRow);
+/** Has the dialog (dialogRegion) the title of a question? Its rows alone do not say so while somebody writes an answer into one of them. */
+function hasAskTitle(region) {
+  const rows = String(region || '').split('\n');
+  return /^─{20,}$/.test(rows[0].trim()) && !!askTitle(rows, 0, rows.length);
+}
+
+/** Does it ask for a permission: with a plain Yes first and a plain No, or with these two alone, in either order, where they have no numbers? */
+function permits(prompt) {
+  const labels = prompt.options.map((o) => o.label);
+  return labels.includes('No') && (prompt.unnumbered ? labels.length === 2 && labels.includes('Yes') : labels[0] === 'Yes');
+}
+/** The same for one that is only looked at: the No of a page from the web has more words, and nobody is answered by that here. */
+const wantsLeave = (prompt) => permits(prompt)
+  || (prompt.options[0].label === 'Yes' && prompt.options.some((o) => o.label.startsWith('No, and tell Claude')));
 
 /**
  * Is this request EXACTLY the dialog on screen?
  * @param opts.askPending the session's hook says a question is waiting
+ * @param opts.sure       no other command would be drawn like this one (showsCommand)
  */
-function matchesPrompt(req, prompt, region, { askPending = false } = {}) {
+function matchesPrompt(req, prompt, region, { askPending = false, sure = false } = {}) {
   if (!req || !prompt || !Array.isArray(prompt.options)) return false;
   if (req.tool === 'AskUserQuestion') {
     // One question only: a tabbed dialog is answered a tab at a time on the
@@ -193,21 +214,23 @@ function matchesPrompt(req, prompt, region, { askPending = false } = {}) {
   // QUESTION went to a live, unseen Bash request for it (a background agent's,
   // queued behind the question). While a question is on screen, by its own TUI
   // rows or by the hook's word that one is waiting, nothing here answers Bash.
-  if (askPending || drawsAskRows(prompt)) return false;
-  const labels = prompt.options.map((o) => o.label);
-  if (labels[0] !== 'Yes' || !labels.includes('No')) return false;
-  const cmd = req.input && typeof req.input.command === 'string' ? req.input.command : '';
-  const block = dialogCommandBlock(region);
-  return !!cmd && block != null && joinBlock(block) === joinLines(cmd);
+  if (askPending || drawsAskRows(prompt) || hasAskTitle(region)) return false;
+  if (!permits(prompt)) return false;
+  return showsCommand(region, req.input && typeof req.input.command === 'string' ? req.input.command : '', { sure });
 }
 
 /**
  * The ONE request a tap on this dialog answers, or null. Zero matches or more
  * than one: null, and the tap goes to the keys.
+ *
+ * ⚠ AND NONE WHERE ONE THAT WAS HANDED BACK (`back`) ASKED FOR THE SAME: the dialog
+ * is that one's, and those that wait here still are drawn nowhere. A Yes for the
+ * first helper let the second one go on, and a No stopped it, with the question of
+ * the first still on the screen.
  */
-function pickRequest(reqs, prompt, region, opts = {}) {
+function pickRequest(reqs, prompt, region, { back = [], ...opts } = {}) {
   const hits = reqs.filter((r) => matchesPrompt(r, prompt, region, opts));
-  return hits.length === 1 ? hits[0] : null;
+  return hits.length === 1 && !back.some((r) => matchesPrompt(r, prompt, region)) ? hits[0] : null;
 }
 
 function exactLabel(q, paneLabel) {
@@ -235,7 +258,7 @@ function decisionFor(req, prompt, choice) {
       if (q.multiSelect) return null;
       picked = [exactLabel(q, (byNum(choice.option) || {}).label)];
     }
-    // "Type something." / "Chat about this" and anything we could not map: keys.
+    // "Type something else" / "Chat about this" and anything we could not map: keys.
     if (!picked.length || picked.some((l) => !l)) return null;
     return {
       behavior: 'allow',
@@ -312,8 +335,8 @@ function drop(stateDir, name, id) {
 // daemon, and to the new name. `<id>.back.json` is a request that was handed back undecided and still stands, asked by Claude Code
 // itself now; the title hook's own rules (its tool ran, its helper stopped) take it away like any other `*.json` there.
 const BACK = '.back.json';
-/** `.over`: how the last question ended. `.declined`: a helper's that was refused, and whether the session stands still since. */
-const NOTES = new Set(['over', 'declined']);
+/** `.over`: how the last question ended. `.declined`: a helper's that was refused, and whether the session stands still since. `.alike`: lib/alike.js. */
+const NOTES = new Set(['over', 'declined', 'alike']);
 
 /** Only into a folder that is there: a session that has ended meanwhile gets none back. */
 function put(stateDir, name, file, value) {
@@ -425,7 +448,7 @@ function pass(stateDir, name, req, opts = {}) {
 }
 
 module.exports = {
-  PERM_DIRNAME, permDir, liveRequests, dialogRegion, dialogCommandBlock, matchesPrompt, pickRequest,
+  PERM_DIRNAME, permDir, liveRequests, dialogRegion, dialogCommandBlock, matchesPrompt, mayShow, permits, wantsLeave, isAskRow, drawsAskRows, hasAskTitle, pickRequest,
   decisionFor, deliver, pass, clearRequests,
   names, ofSession, drop, note, setNote, keepHandedBack, handedBack, moveRequests, sweepLinks,
 };

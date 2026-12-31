@@ -135,7 +135,7 @@ test('a heartbeat look while tmux is not answering is a 503, not an empty host',
   try {
     const r = await watch('');
     assert.equal(503, r.status, `got ${r.status} ${JSON.stringify(r.body)}`);
-    assert.match(r.body.error, /tmux is not answering/);
+    assert.match(r.body.error, /the sessions on the server do not answer right now/);
     assert.equal(undefined, r.body.sessions, 'and no session map at all, empty or otherwise');
   } finally { fs.rmSync(breakFile, { force: true }); }
 

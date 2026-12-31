@@ -684,7 +684,7 @@ test('sessionProjectTag is the five fields a list row carries, and lead is a fac
 test('the lead is told where the owner approves, in words, before the block', () => {
   const text = projects.leadPersona({ name: 'Stick', kind: 'software', slug: 'stick', manifest: { tag: TAG } });
   assert.match(text, /Before the block, tell the owner/);
-  assert.match(text, /open\nProjects, this project, and press Spawn/);
+  assert.match(text, /open\nProjects, this project, and press Start them/);
   assert.match(text, /huginn projects spawn stick/);
   assert.match(projects.MANIFEST_CONTRACT, /huginn projects spawn <slug>/);
 });

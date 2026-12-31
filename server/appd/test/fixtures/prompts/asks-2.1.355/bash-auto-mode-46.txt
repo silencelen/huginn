@@ -1,0 +1,60 @@
+
+[38;5;174m ▐[48;5;16m▛███▛█[39m[49m   [1mClaude Code[0m [38;5;248mv2.1.355[39m
+[38;5;174m▝▜[48;5;16m█████[49m█▀[39m  [38;5;248mOpus 5.6 · API Usage Billing[39m
+[38;5;174m ▝▝   ▝▝ [39m  [38;5;248m/tmp/huginn-q/orchard[39m
+
+
+[38;5;248m[48;5;236m❯ [38;5;231mGO-ON please[39m
+[38;5;248m[49m  ⎿  [38;5;211mInvalid tool parameters[39m
+
+[38;5;231m●[39m Done.
+
+[38;5;248m✻[39m [38;5;248mBrewed for 0s · done 1:42 AM[39m
+
+[38;5;248m[48;5;236m❯ [38;5;231mGO-ON please[39m
+
+[38;5;248m[49m [39m Counting the trees
+[38;5;248m  ⎿  $ python3 -c "print(6 * 7)"[39m
+
+[38;5;220m∷[39m [3m[38;5;248mAuto mode can't check actions in [0m
+  [3m[38;5;248mthis session. Its safety check runs [0m
+  [3m[38;5;248mon the server, and your requests go [0m
+  [3m[38;5;248mthrough 127.0.0.1:37091, which [0m
+  [3m[38;5;248mdoesn't pass it through. Actions [0m
+  [3m[38;5;248mthat need the check now ask for your[0m
+  [3m[38;5;248mapproval. To work without these [0m
+  [3m[38;5;248mprompts, use another permission mode[0m
+  [3m[38;5;248m(shift+tab to switch). To use auto [0m
+  [3m[38;5;248mmode, use a Claude model and ask [0m
+  [3m[38;5;248mwhoever runs 127.0.0.1:37091 to pass[0m
+  [3m[38;5;248mClaude Code's server-side safety [0m
+  [3m[38;5;248mcheck through: https://code.claude.c[0m
+  [3m[38;5;248mom/docs/en/llm-gateway-protocol#feat[0m
+  [3m[38;5;248mure-pass-through[0m
+
+
+
+
+
+
+
+
+
+
+[38;5;153m──────────────────────────────────────────────
+[39m [1m[38;5;153mBash command[0m
+ [38;5;248mCount the trees[39m
+
+[38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+[39m python3 -c "print(6 * 7)"
+[38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+[39m [2m│[0m Auto mode can't check actions in this
+ [2m│[0m session, so this one needs your
+ [2m│[0m approval
+
+ Do you want to proceed?
+ [38;5;153m❯[39m [38;5;153mNo[39m
+   Yes
+
+ [38;5;248mtab to amend · esc to cancel[39m

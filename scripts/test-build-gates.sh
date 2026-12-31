@@ -13,7 +13,7 @@
 #   [1/4] no fixed name in shared /tmp (a mktemp template is not a fixed name);
 #   [2/4] the gradle lock lives in the tree, 0700, and a wait on it ends with a
 #         sentence that names it - run, against a held lock;
-#   [3/4] every `node --test` gate carries --test-timeout;
+#   [3/4] every `node --test` gate carries --test-timeout, GitHub's too;
 #   [4/4] a hang fails fast and the retry-once path takes it: run, each gate cut
 #         out of its script, against a suite whose one test hangs once. The
 #         retried file's tests must all be counted (the full run never saw the
@@ -101,8 +101,9 @@ for f in "$BUILD" "$REL"; do
 done
 
 echo "[3/4] every node --test gate is bounded"
-for f in "${GATES[@]}" "$TREE/mobile/scripts/ship.sh"; do
+for f in "${GATES[@]}" "$TREE/mobile/scripts/ship.sh" "$TREE/.github/workflows/ci.yml"; do
   n="${f#"$TREE"/}"
+  [ -f "$f" ] || { skip "$n: not in this tree"; continue; }
   RUNS="$(code_lines "$f" | grep -E 'node --test( |$)')"
   [ -n "$RUNS" ] || { ok "$n: runs no node --test of its own"; continue; }
   UNB="$(grep -v -- '--test-timeout=' <<<"$RUNS")"

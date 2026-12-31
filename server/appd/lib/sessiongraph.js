@@ -1857,9 +1857,17 @@ function stillWanted(entry) {
   return false;
 }
 
-/** Which of the holds is next: the one with the least left to read, or in its turn the one that asked first. */
-function coldNext(holds) {
+/**
+ * Whether somebody looks at `entry` now: a question for it not long ago, or a walk under way whose `wanted` says `now`.
+ * The other walks are only finished for whoever comes back (a closed project page's), and go when none of these waits.
+ */
+const lookedAt = (entry) => entry.wantedUntil > mono() || [...entry.wants].some((w) => w() === 'now');
+
+/** Which of the holds is next: of those that somebody looks at, else of all, the one with the least left to read, or in its turn the one that asked first. */
+function coldNext(all) {
   coldTurns += 1;
+  const seen = all.filter((h) => lookedAt(h.entry));
+  const holds = seen.length ? seen : all;
   const by = coldTurns % COLD_OLDEST === 0 ? (h) => h.asked : (h) => h.left;
   return holds.reduce((best, h) => (by(h) < by(best) ? h : best));
 }
@@ -1888,8 +1896,8 @@ function coldGrant(hold) {
  * lease runs while a step is out (`renew()` as a step begins, `rest()` when it
  * is back), and when it runs out the turn passes on and `has` is false: the walk
  * takes it again before it reads on (coldPace). `yields()` is asked after every
- * step: when its turn is over and another is next, that one has the turn, and this
- * one waits again. `end()` gives it up, if held. `left` is what the walk has to
+ * step: when its turn is over (at once, if nobody looks at this one and somebody at
+ * one that waits) and another is next, that one has the turn, and this one waits again. `end()` gives it up, if held. `left` is what the walk has to
  * read, as last counted.
  */
 function coldHold(entry, left) {
@@ -1907,7 +1915,7 @@ function coldHold(entry, left) {
       });
     },
     async yields(count) {
-      if (!hold.has || ++hold.made < COLD_TURN) return;
+      if (!hold.has || (++hold.made < COLD_TURN && (lookedAt(entry) || !coldWaiting.some((w) => lookedAt(w.hold.entry))))) return;
       hold.made = 0;
       coldSift();
       if (!coldWaiting.length) return;

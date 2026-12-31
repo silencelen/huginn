@@ -662,7 +662,7 @@ test('screen fuses the hook sidecar: hook labels + descriptions, TUI extras flag
   assert.deepEqual(body.prompt.options.slice(0, 3).map((o) => o.label), ['Red', 'Green', 'Blue']);
   assert.equal(body.prompt.options[0].description, 'warm', 'hook descriptions come through');
   assert.ok(body.prompt.options.slice(3).every((o) => o.extra === true), 'Type something / Chat about this flagged');
-  assert.match(body.prompt.fingerprint, /^[0-9a-f]{12}$/);
+  assert.match(body.prompt.fingerprint, /^[0-9a-f]{32}$/);
 });
 
 test('a multi-part AskUserQuestion is NOT tappable — served as a Screen-tab card', async () => {

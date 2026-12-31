@@ -326,7 +326,7 @@ test('nothing to answer has no fingerprint', () => {
 });
 
 test('a fingerprint is short enough to travel in a notification payload', () => {
-  assert.ok(promptFingerprint(PROMPT_A).length <= 12);
+  assert.ok(promptFingerprint(PROMPT_A).length <= 32);
 });
 
 
@@ -1149,9 +1149,9 @@ test('a prompt with no body fingerprints exactly as before (the hook-fused quest
   // The fused AskUserQuestion and the degraded card are computed from the same
   // sidecar and must keep agreeing with each other — neither carries a body.
   const { createHash } = require('node:crypto');
-  const old = createHash('sha1').update(JSON.stringify([
+  const old = createHash('sha256').update(JSON.stringify([
     PROMPT_A.question, PROMPT_A.options.map((o) => [o.number, o.label]),
-  ])).digest('hex').slice(0, 12);
+  ])).digest('hex').slice(0, 32);
   assert.equal(promptFingerprint(PROMPT_A), old);
 });
 

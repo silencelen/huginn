@@ -25,6 +25,8 @@ M._load = function (what, ...more) { const it = load.call(this, what, ...more);
   done ||= { ...it, keepCopy: async (src, dst, ...a) => { const id = path.basename(path.dirname(dst)); fs.appendFileSync(path.join(T, 'copying-' + id), 'x');
     while (!fs.existsSync(path.join(T, 'go')) && !fs.existsSync(path.join(T, 'go-' + id))) await new Promise((ok) => setTimeout(ok, 20));
     return it.keepCopy(src, dst, ...a); } }; return done; };
+const later = fs.promises.writeFile;   // the list of those that a start brings back, on a disk that is busy
+fs.promises.writeFile = async function (f, ...a) { while (/active-sessions/.test(String(f)) && fs.existsSync(path.join(T, 'late'))) await new Promise((ok) => setTimeout(ok, 20)); return later.call(this, f, ...a); };
 const write = fs.writeFileSync;
 fs.writeFileSync = function (f, ...a) { let code = null; try { code = /record\\.json/.test(String(f)) && fs.readFileSync(path.join(T, 'nocard'), 'utf8'); } catch { /* it may */ }
   if (code) throw Object.assign(new Error(code + ': no card today'), { code }); return write.call(this, f, ...a); };`);
@@ -60,12 +62,14 @@ fs.writeFileSync = function (f, ...a) { let code = null; try { code = /record\\.
   w.wraps = async (s) => {
     const a = await r.post(`/v1/sessions/${s.name}/archive`, {});
     assert.deepEqual([a.status, a.body.pending], [202, true], a.text);
-    // Nothing says that the daemon has seen it run, and on a busy machine it may miss a short one: then it runs once more.
+    // Nothing says that the daemon has seen it run, and on a busy machine it may miss a short one: then it runs once more. Not
+    // before the daemon would have settled it: it is to be idle for 3 s, and that is looked at every 10 s. One that ran again
+    // earlier began its 3 s anew each time, and now and then it ran right into the archive that had just begun.
     const begun = () => new RegExp(`soft-end: ${s.name} settled, archiving`).test(r.log.slice(from));
     const from = r.log.length;
     for (const by = Date.now() + 90_000; !begun() && Date.now() < by;) {
       s.word('running'); await wait(700); s.word('idle');
-      for (const end = Date.now() + 8000; !begun() && Date.now() < end;) await wait(40);
+      for (const end = Date.now() + 20_000; !begun() && Date.now() < end;) await wait(40);
     }
     assert.ok(begun(), `it never settled\n${r.log.split('\n').slice(-12).join('\n')}`);
   };

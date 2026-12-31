@@ -87,6 +87,8 @@ const {
 } = require('./lib/alerts');
 const alertHoldLib = require('./lib/alerthold');
 const stateWatch = require('./lib/statewatch');
+const stillAsksLib = require('./lib/stillasks');
+const alikeLib = require('./lib/alike');
 const { createLoopLag } = require('./lib/looplag');
 const stateFileLib = require('./lib/statefile');
 /** A plain-JSON copy: what a save and a later read from disk would give back. */
@@ -121,6 +123,7 @@ const { suggestionContext, buildPrompt, parseSuggestions } = require('./lib/sugg
 const { createApiLane } = require('./lib/apilane');
 const permhook = require('./lib/permhook');
 const requestEnd = require('./lib/requestend');
+const turnStopLib = require('./lib/turnstop');
 const askWords = require('./lib/askwords');
 // The request registry: every parked PermissionRequest (lib/questions.js), the
 // list behind GET/POST /v1/sessions/:name/questions and the notification buttons.
@@ -276,6 +279,10 @@ const TOKEN_FILE = process.env.HUGINN_APPD_TOKEN_FILE || '/etc/huginn-appd/token
 // at a scratch dir so they never write state files into the live daemon's
 // watched directory on the same host.
 const STATE_DIR = process.env.HUGINN_APPD_STATE_DIR || '/run/huginn-claude-state';
+/** Which sessions need somebody where no request says so. */
+/** Does a request, or a question, wait there for somebody? One that was answered on the screen does not: it is there until its command has run. */
+const waitsFor = (name, sessionId) => askPendingSince(name, sessionId) || permPendingSince(name, sessionId, (r) => !alike.isDone(name, r.id));
+const stillAsks = stillAsksLib.book(STATE_DIR, { waits: waitsFor });
 // A test knob only, empty in production. When set, EVERY tmux invocation this
 // daemon makes is pinned to a private `-L <name>` server instead of the default
 // socket that the interactive `cc` sessions (and the live daemon) share. The
@@ -1566,7 +1573,9 @@ function renamedTitle(transcript) {
  * so from then on the file is read like any other. A file ALWAYS wins: the
  * derivation is only ever asked when there is none.
  */
-function readSessionState(name) {
+function readSessionState(name, { said = false } = {}) {
+  // For whatever tells somebody of a session (lib/stillasks.js). The send gate does not ask for this.
+  if (said) return withQuestionOnScreen(name, readSessionState(name));
   let raw;
   try { raw = fs.readFileSync(path.join(STATE_DIR, name), 'utf8').trim(); } catch { return derivedSessionState(name); }
   if (!raw) return null;
@@ -1589,6 +1598,9 @@ function readSessionState(name) {
         cwd: o.cwd || null,
         stateSince: stamp == null ? null : Math.floor(stamp / 1000),
         stateSinceMs: stamp == null ? null : stamp,
+        // The hook's own: a note is of this word, and the word before one that asks nothing (lib/stillasks.js, withoutNews).
+        ...(o.noted ? { noted: true } : {}),
+        ...(o.was && o.was.state ? { was: { state: o.was.state, stateSinceMs: typing.stateStampMs({ stateSince: o.was.ts }) ?? stamp, ...(o.was.noted ? { noted: true } : {}) } } : {}),
       })));
     } catch { /* fall through to the bare-word path */ }
   }
@@ -1762,7 +1774,7 @@ function ofThisIncarnation(name, st) {
  * dialog was disabled host-wide. A leading dot is outside NAME_RE, so no session
  * can address one. The names are reserved too (lib/session-registry RESERVED).
  */
-const SIDECAR_DIRS = ['.ask', '.plan', '.compacting', statuslineLib.DIRNAME];
+const SIDECAR_DIRS = ['.ask', '.plan', '.compacting', stillAsksLib.DIRNAME, stillAsksLib.OVER_DIRNAME, statuslineLib.DIRNAME];
 
 /**
  * The pre-3.3 spelling. Still READ and still CLEARED, because /run survives a
@@ -2948,7 +2960,7 @@ async function createSession({ name: rawName, cwd: rawCwd } = {}) {
   // check tmux could not answer is not "free": the name may be a live session's,
   // and the clear below would take its state.
   const taken = await sessionExists(name, null, { fresh: true });
-  if (taken === null) return { ok: false, status: 503, error: 'tmux is not answering right now' };
+  if (taken === null) return { ok: false, status: 503, error: 'the sessions on the server do not answer right now. Try again in a moment' };
   if (taken) return { ok: false, status: 409, error: `session '${name}' already exists` };
   // Whatever the last holder of this name left behind goes now, before the new
   // session can be observed. The born-time guard would reject it anyway, but
@@ -3696,6 +3708,13 @@ async function listSessions({ preview = false, shared = false, queue = 'items', 
   // which reads readSessionState, does not). After the archive filter, which
   // reads `stateSince` as the run's own.
   for (const r of rows) {
+    // A question that no request tells of (lib/stillasks.js).
+    let need;
+    let before;
+    ({ state: r.state = null, stateSince: r.stateSince = null, need, alike: before } = withQuestionOnScreen(r.name, stateOf.get(r.name)) || {});
+    // For the alerts alone (lib/questions.js askedNow): no client is told.
+    if (need) Object.defineProperty(r, 'need', { value: need });
+    if (before) Object.defineProperty(r, 'alike', { value: before });
     const asked = startRequestSince(r.name, r.state);
     if (asked != null) { r.state = 'attention'; r.stateSince = Math.floor(asked / 1000); }
     // So does one that Claude Code stopped over its account, and `needs` says why: there is no question on its
@@ -3703,11 +3722,13 @@ async function listSessions({ preview = false, shared = false, queue = 'items', 
     const wait = asked == null ? waits.get(r.name) : null;
     if (wait && wait.stop) { r.needs = 'account'; listedStops.set(r.name, { ...wait.stop, word: r.state }); }
     if (wait) { r.state = 'attention'; r.stateSince = Math.floor(wait.since / 1000); }
+    const cut = wait ? null : interruptedSince(r.name, r.state);
+    if (cut != null) { r.state = 'idle'; r.interrupted = true; r.stateSince = Math.floor(cut / 1000); }
     // A session that a refused question of a helper stopped (standsStill), and one in which a helper's question is asked now
     // because nobody answered it from the apps: what the notice says of them is not what is on their screen.
     const stop = asked == null && !wait && r.state !== 'idle' ? helperStops.get(r.name) : null;
     if (stop) { r.state = 'attention'; r.stateSince = Math.floor(stop.at / 1000); r.helperStopped = true; }
-    if (r.state === 'attention' && permhook.ofSession(permhook.handedBack(STATE_DIR, r.name), r.claudeSessionId).length) r.helperAsks = true;
+    if (r.state === 'attention' && permhook.ofSession(permhook.handedBack(STATE_DIR, r.name), r.claudeSessionId).some((q) => !(before && before.isDone(q.id)))) r.helperAsks = true;
     // A background agent waiting on an approval: a mark of its own, never the
     // session's attention (see agentReqTick). Absent when there is none.
     const waiting = agentRequestsOf(r.name).length;
@@ -3840,8 +3861,11 @@ async function listSessions({ preview = false, shared = false, queue = 'items', 
  * A name missing from the map was not captured: tmux abandons the rest of a
  * command list at its first error (a session that ended after it was listed),
  * so the caller reads those one at a time, which is what it always did.
+ *
+ * `paneOf`: a pane of that session (`%7`), wherever in it that is, in place of the one that is in front. Of another session tmux says that
+ * it cannot be found.
  */
-async function capturePanes(names, per = 16) {
+async function capturePanes(names, per = 16, paneOf = () => null) {
   const out = new Map();
   for (let i = 0; i < names.length; i += per) {
     const part = names.slice(i, i + per);
@@ -3849,7 +3873,9 @@ async function capturePanes(names, per = 16) {
     const args = [];
     for (const n of part) {
       if (args.length) args.push(';');
-      args.push('capture-pane', '-p', '-t', `=${n}:`, ';', 'display-message', '-p', '-t', `=${n}:`, mark);
+      const pane = paneOf(n);
+      const target = `=${n}:${pane ? `.${pane}` : ''}`;
+      args.push('capture-pane', '-p', '-t', target, ';', 'display-message', '-p', '-t', target, mark);
     }
     const r = await run('tmux', args);
     const lines = String(r.stdout || '').split('\n');
@@ -4603,7 +4629,7 @@ async function requireSession(res, name, seen = null, { shared = false } = {}) {
   const found = await sessionExists(name, seen, { fresh: !shared });
   if (found === true) return true;
   if (found === false) { sendErr(res, 404, 'no such session'); return false; }
-  sendErr(res, 503, 'tmux is not answering right now');
+  sendErr(res, 503, 'the sessions on the server do not answer right now. Try again in a moment');
   return false;
 }
 
@@ -5069,7 +5095,7 @@ async function paneReadFailed(res, name) {
   // Fresh: a shared answer from before the session ended would call it alive.
   const found = await sessionExists(name, null, { fresh: true });
   if (found === false) return sendErr(res, 404, 'no such session');
-  return sendErr(res, 503, 'tmux is not answering right now');
+  return sendErr(res, 503, 'the sessions on the server do not answer right now. Try again in a moment');
 }
 
 // ---- pane sizing, as an expiring lease -------------------------------------
@@ -9088,6 +9114,15 @@ async function settleCards({ start = false } = {}) {
     }
     openCards.delete(id);
   } catch (e) { log(`archive: ${id}: ${e.message}`); }
+}
+
+/** At the start, before anything is brought back: who has been archived is on no list for that, though the disk still says so. */
+async function archivedOffTheList() {
+  const rows = Object.values(loadRegistry()).filter((r) => sessreg.UUID_RE.test(r.claudeSessionId || '') && archivingLib.endedByCard(loadArchive(r.claudeSessionId), r));
+  if (!rows.length) return;
+  const live = await liveSessionIds();
+  if (live === null) return;
+  for (const { name } of rows) if (!live.has(name)) { registryRemove(name); log(`archive: ${name} is archived, and is not brought back`); }
 }
 
 /** Once after a start: what is left of copies that were being made when the daemon before this one ended. */
@@ -13157,13 +13192,13 @@ async function goOnTick() {
  * PreToolUse rewrites the flat state file to `running` while a permission
  * dialog waits, exactly as it does under an AskUserQuestion.
  */
-function permPendingSince(name, sessionId) {
+function permPendingSince(name, sessionId, waits = () => true) {
   let reqs;
   try { reqs = permhook.liveRequests(STATE_DIR, name); } catch { return null; }
   let since = null;
   for (const r of reqs) {
     if (r.tool === 'AskUserQuestion' || r.tool === 'ExitPlanMode') continue;
-    if (sessionId && r.sessionId && r.sessionId !== sessionId) continue;
+    if ((sessionId && r.sessionId && r.sessionId !== sessionId) || !waits(r)) continue;
     // A SUBAGENT's request counts only once its dialog has been seen on the
     // pane (agentReqTick). A background agent's never is: it is not a question
     // on this session's screen, and treating it as one turned the row yellow and
@@ -13172,7 +13207,7 @@ function permPendingSince(name, sessionId) {
     const s = Math.floor(Number(r.ts) / 1000);
     if (s && (!since || s < since)) since = s;
   }
-  const back = handedBackSince(name, sessionId);
+  const back = handedBackSince(name, sessionId, waits);
   return back && (!since || back < since) ? back : since;
 }
 
@@ -13180,9 +13215,9 @@ function permPendingSince(name, sessionId) {
  * Since when a helper's question that was handed back stands, in seconds, or null: Claude Code asks it in this session itself now,
  * where nothing says so but the pane. The word stayed `running` while one waited there for two hours (#65).
  */
-function handedBackSince(name, sessionId) {
+function handedBackSince(name, sessionId, waits = () => true) {
   const [first] = permhook.ofSession(permhook.handedBack(STATE_DIR, name), sessionId)
-    .filter((r) => Date.now() - r.at >= AGENT_REQ_SETTLE_MS);     // a Claude Code that declines it by itself has done so by then
+    .filter((r) => waits(r) && Date.now() - r.at >= AGENT_REQ_SETTLE_MS);     // a Claude Code that declines it by itself has done so by then
   return first ? Math.floor(first.at / 1000) : null;
 }
 
@@ -13251,8 +13286,11 @@ async function agentReqTick() {
     const seen = new Set();
     for (const name of permhook.names(STATE_DIR)) {
       let reqs;
+      let own;
       try {
-        reqs = permhook.liveRequests(STATE_DIR, name)
+        const all = permhook.liveRequests(STATE_DIR, name);
+        own = all.filter((r) => !r.agentId);
+        reqs = all
           .filter((r) => r.agentId && r.tool !== 'AskUserQuestion' && r.tool !== 'ExitPlanMode');
         if (reqs.length) reqs = permhook.ofSession(reqs, (readSessionState(name) || {}).sessionId);
       } catch { continue; }
@@ -13264,10 +13302,14 @@ async function agentReqTick() {
       const region = lines ? permhook.dialogRegion(lines) : '';
       const next = { attached: new Set(), detached: new Map() };
       const now = Date.now();
+      // Of two that ask for the same the dialog is that of the one that went back to Claude Code, or of the session's own: the other one is drawn
+      // nowhere, and waits for the apps.
+      const taken = !!prompt && permhook.ofSession([...permhook.handedBack(STATE_DIR, name), ...own], reqs[0].sessionId)
+        .some((r) => permhook.matchesPrompt(r, prompt, region));
       for (const r of reqs) {
         // Once drawn, the pane's for good: a dialog scrolled out of a reading is
         // still the keyboard's to answer.
-        if (prev.attached.has(r.id) || (prompt && permhook.matchesPrompt(r, prompt, region))) {
+        if (prev.attached.has(r.id) || (prompt && !taken && permhook.matchesPrompt(r, prompt, region))) {
           next.attached.add(r.id);
           continue;
         }
@@ -13535,6 +13577,20 @@ function tellOfEnds() {
   questionsEnded = false;
   alertTickSoon();
 }
+/**
+ * The hook of `req` took `decision`: the question is over, and nothing else here would find that out. Its request is gone
+ * before a look comes by, and no hook event need follow: Claude Code stops at a bare No, and after a Yes it has nothing to say
+ * until the command has ended. The session "needed you" until then, and its notice stood on every device.
+ */
+function answeredByHook(name, req, decision) {
+  if (req.agentId) return;   // the session's word may be of a question of its own; endQuestions sees to a helper's
+  const at = Date.now();
+  permhook.setNote(STATE_DIR, name, 'over', { sessionId: req.sessionId || (readSessionState(name) || {}).sessionId || null, at, stopped: decision.behavior === 'deny' && !!decision.interrupt });
+  dropSidecar(name, req, at);
+  questionsEnded = true;
+  tellOfEnds();
+  wakePane(name);
+}
 /** `done`, or that much time. */
 async function atMost(ms, done) {
   let t;
@@ -13564,20 +13620,212 @@ async function requestEndTick() {
     tellOfEnds();
   }
 }
+/**
+ * The sessions whose turn was interrupted, which no hook event tells (lib/turnstop.js): of each that reads as running the end of
+ * its transcript, once that has been the same for a whole tick, and no second time until it grows.
+ */
+const turnStops = new Map();     // name -> { sessionId, file, size, read, at }
+let turnStopBusy = false;
+async function turnStopTick() {
+  if (turnStopBusy) return;
+  turnStopBusy = true;
+  try {
+    let went = false;
+    const names = fs.readdirSync(STATE_DIR).filter((n) => NAME_RE.test(n));
+    for (const name of turnStops.keys()) if (!names.includes(name)) turnStops.delete(name);
+    for (const name of names) {
+      const st = readSessionState(name, { said: true });
+      if (!st || st.state !== 'running' || !st.transcript) { turnStops.delete(name); continue; }
+      let size;
+      try { ({ size } = await fs.promises.stat(st.transcript)); } catch { turnStops.delete(name); continue; }
+      const had = turnStops.get(name);
+      if (!had || had.file !== st.transcript || had.size !== size) {
+        turnStops.set(name, { sessionId: st.sessionId, file: st.transcript, size, read: false, at: null });
+        continue;
+      }
+      if (had.read) continue;
+      had.read = true;
+      try { had.at = await turnStopLib.stoppedAt(had.file, size); } catch { had.at = null; }
+      if (interruptedSince(name, 'running') == null) continue;
+      went = true;
+      wakePane(name);
+      log(`state: ${name}: its turn was interrupted`);
+    }
+    if (went) alertTickSoon();
+  } catch (e) {
+    log(`state: the look for interrupted turns failed: ${e.message}`);
+  } finally { turnStopBusy = false; }
+}
+/**
+ * Since when (ms) the turn of `name` stands interrupted, or null. For what is SHOWN of a session, like startRequestSince: the send
+ * gate reads readSessionState and the pane, and holds what it held. Not where somebody is still needed: a helper's request stands
+ * when the turn is interrupted, and so does what a refused question of one left standing.
+ */
+function interruptedSince(name, word) {
+  const stop = word === 'running' ? turnStops.get(name) : null;
+  if (!stop || stop.at == null || helperStops.has(name) || startRequestSince(name, word) != null) return null;
+  if ((readSessionState(name, { said: true }) || {}).state !== 'running') return null;
+  const st = withoutNews(name, readSessionState(name));   // since when, by the hooks: a run that began after that stop is another one
+  if (!st || st.sessionId !== stop.sessionId) return null;
+  return st.stateSinceMs == null || st.stateSinceMs > stop.at + OVER_SLACK_MS ? null : stop.at;
+}
+
+// ---- a question that only Claude Code's own word tells of --------------------
+//
+// In auto mode no request says how long a question stands (lib/stillasks.js). The hook's note does, and the end of it is seen on the screen: of
+// the sessions that need somebody, and of no other, a look every few seconds and after each event, all of them in one tmux process.
+const SCREEN_LOOK_MS = Number(process.env.HUGINN_APPD_SCREEN_LOOK_MS) || 4_000;
+/** An event brings a look no sooner than so long after the last one: a helper that goes on working has one every moment. */
+const SCREEN_REST_MS = SCREEN_LOOK_MS / 2;
+let screenBusy = false;
+let screenAt = 0;
+let screenSoon = null;          // { at, timer }
+
+/**
+ * `st` without a notification that asks nothing, such as "signed in": the word before it goes on (`was`, server/bin/huginn-claude-title). For
+ * what somebody is told, too: what is sent waits for the next event after one, as it did.
+ */
+function withoutNews(name, st) {
+  if (!st || !st.was) return st;
+  const { was, ...rest } = st;
+  if (st.state !== 'attention') return rest;     // an answer since then has said more
+  return withPendingQuestion(name, withQuestionOver(name, { ...rest, ...was, stateSince: was.stateSinceMs == null ? null : Math.floor(was.stateSinceMs / 1000) }));
+}
+/**
+ * `st` for whoever is told of the session, with which `need` it is, and what is known of dialogs that look `alike`, for the alerts alone. A declaration:
+ * readSessionState is far above.
+ */
+function withQuestionOnScreen(name, st) {
+  const said = stillAsks.say(name, withoutNews(name, st));
+  return said && alike.knows(name) ? { ...said, alike: { ...alike.of(name), justAnswered: (lines) => justAnswered(name, lines) } } : said;
+}
+
+/** One look at the screens of all sessions that need somebody. */
+async function screenTick() {
+  if (screenBusy) return;
+  screenBusy = true;
+  try {
+    let names;
+    try { names = new Set(fs.readdirSync(STATE_DIR).filter((n) => NAME_RE.test(n))); } catch { return; }   // no session yet
+    stillAsks.keep(names);
+    alike.keep(names);
+    const at = Date.now();
+    const looks = new Map();
+    for (const name of names) {
+      const st = withoutNews(name, readSessionState(name));
+      if (stillAsks.watched(name, st, at)) looks.set(name, st.sessionId);
+    }
+    let went = false;
+    // What was answered and looks as before: the next one, unless nothing at all has been written there since.
+    for (const { name, at: then, out } of alike.late()) {
+      if (out === null || await lastOutput(name) !== out) went = await lookAfter(name, then) || went;
+    }
+    if (!looks.size) { if (went) alertTickSoon(); return; }
+    screenAt = at;
+    const panes = await capturePanes([...looks.keys()], 16, stillAsks.paneOf);
+    for (const [name, sessionId] of looks) {
+      // One that ended took the rest of its row with it (capturePanes).
+      const lines = panes.get(name) || await paneLines(name, stillAsks.paneOf(name)) || await paneLines(name);
+      if (!lines) { stillAsks.blind(name, at); continue; }
+      const st = withoutNews(name, readSessionState(name));
+      if (!st || st.sessionId !== sessionId) continue;
+      went = stillAsks.look(name, st, lines, at) || went;
+      if (stillAsks.unsure(name)) screenTickSoon(500);
+    }
+    if (went) alertTickSoon();
+  } catch (e) {
+    log(`state: the look at the screens failed: ${e.message}`);
+  } finally { screenBusy = false; }
+}
+/** Something happened there: a look in `ms`, and not with the next beat, but `rest` after the last one at the soonest. */
+function screenTickSoon(ms = 300, rest = 0) {
+  const at = Math.max(Date.now() + ms, screenAt + rest);
+  if (screenSoon && screenSoon.at <= at) return;
+  if (screenSoon) clearTimeout(screenSoon.timer);
+  const timer = setTimeout(() => {
+    screenSoon = null;
+    if (screenBusy) screenTickSoon(); else screenTick();
+  }, at - Date.now());
+  timer.unref();
+  screenSoon = { at, timer };
+}
+
 /** The sessions with a question or a plan of their own on the screen, by the title hook's notes. */
 function sidecarNames() {
   return ['.ask', '.plan', 'ask', 'plan'].flatMap((d) => { try { return fs.readdirSync(path.join(STATE_DIR, d)); } catch { return []; } })
     .filter((n) => fs.existsSync(path.join(STATE_DIR, n)));
 }
 {
-  const t = setInterval(marked('agent requests', async () => { await requestEndTick(); await agentReqTick(); }), AGENT_REQ_TICK_MS);
+  const t = setInterval(marked('agent requests', async () => { turnStopTick(); await requestEndTick(); await agentReqTick(); }), AGENT_REQ_TICK_MS);
   if (t.unref) t.unref();
+  setInterval(marked('screens', screenTick), SCREEN_LOOK_MS).unref();
+  setImmediate(marked('screens', screenTick));
 }
 
 // The pane module by name, for the two helpers the import block at the top does
 // not destructure (drawsAskRows in promptFor, stripAnsi in the ladder's
 // transcript read).
 const paneLib = require('./lib/pane');
+
+const alike = alikeLib.book(STATE_DIR);
+/** The requests that the dialog on the screen may be of, the one that has waited there longest first. A command's says whether a helper asks. */
+function requestsAlike(name, prompt, lines) {
+  const sid = (readSessionState(name) || {}).sessionId;
+  const region = permhook.dialogRegion(lines);
+  const { title, helper } = askWords.dialogOf(region) || {};
+  return permhook.ofSession([...permhook.handedBack(STATE_DIR, name), ...permhook.liveRequests(STATE_DIR, name)], sid)
+    .filter((r) => !alike.isDone(name, r.id) && !(title === 'Bash command' && helper !== !!r.agentId) && permhook.matchesPrompt(r, prompt, region));
+}
+/** What this look at the screen shows (lib/alike.js lookOf). Once what was answered there is gone, the same may be asked anew: its memo ends. */
+function seenThere(name, prompt, lines) {
+  const on = prompt && alikeLib.lookOf(lines);
+  if (alike.sees(name, on, () => requestsAlike(name, prompt, lines).map((r) => r.id))) answeredMemo.delete(name);
+  return on;
+}
+/** The fingerprint of the dialog on the screen: another one, once it is the next that looks just like the one that was answered (lib/alike.js). */
+function dialogPrint(name, prompt, lines) {
+  const print = promptFingerprint(prompt);
+  return alike.knows(name) ? alike.printOf(name, print, seenThere(name, prompt, lines)) : print;
+}
+/**
+ * An answer went in there at `then`, and nobody has seen another dialog since. This look does, or what stands there is the next one. False where nobody
+ * could look: with the next beat then, and for a minute, as the session may be gone.
+ */
+async function lookAfter(name, then) {
+  const lines = await paneLines(name);
+  if (!lines && Date.now() - then < alikeLib.STILL_MS) return false;
+  let prompt = null;
+  try { prompt = lines && detectPrompt(lines); } catch { /* unreadable */ }
+  if (lines) seenThere(name, prompt, lines);
+  alike.passed(name, then, prompt ? requestsAlike(name, prompt, lines).map((r) => r.id) : []);
+  return true;
+}
+/** Has an answer just gone into what these rows show, so that it may be that one still, or the next that looks so? lookAfter tells. */
+function justAnswered(name, lines) {
+  let prompt = null;
+  try { prompt = detectPrompt(lines); } catch { /* unreadable */ }
+  return alike.unsure(name, seenThere(name, prompt, lines));
+}
+/**
+ * When this session's pane had its last output (s), or null. tmux has one time for all panes of a window: where there are more, the pane's own terminal
+ * tells, in steps of 8 s, of which the end counts.
+ */
+async function lastOutput(name) {
+  const r = await run('tmux', ['display-message', '-p', '-t', `=${name}:`, '#{window_activity} #{window_panes} #{pane_tty}']);
+  const [at, panes, tty] = r.err ? [] : r.stdout.trim().split(' ');
+  if (!(panes > 1)) return Number(at) || null;
+  try { return Math.floor(fs.statSync(tty).mtimeMs / 8_000) * 8 + 7; } catch { return null; }
+}
+/** What was written so shortly before an answer may as well be what it did. */
+const ANSWER_READ_MS = 2_500;
+/** An answer was typed into the dialog on the screen. */
+function typedInto(name, prompt, lines) {
+  const at = Date.now();
+  alike.answered(name, alikeLib.lookOf(lines), requestsAlike(name, prompt, lines).map((r) => r.id));
+  stillAsks.answered(name);
+  // A Claude Code that stands still has not read it, and writes nothing before it has.
+  lastOutput(name).then((out) => { if (out && at - out * 1000 > ANSWER_READ_MS) alike.quiet(name, out); }).catch(() => {});
+}
 
 /**
  * The one place "what question is on this pane" is decided, so /screen, /answer
@@ -13594,6 +13842,7 @@ const paneLib = require('./lib/pane');
  */
 function promptFor(name, lines, { body = false } = {}) {
   const panePrompt = detectPrompt(lines, { body });
+  const print = dialogPrint(name, panePrompt, lines);
   promptSettling(name, lines).catch(() => {});
   noteArrow(name, lines, panePrompt);
   const sidecar = parseAskSidecar(readSidecar('ask', name));
@@ -13628,17 +13877,18 @@ function promptFor(name, lines, { body = false } = {}) {
         // onto that dialog and drop its command from the fingerprint. Only a pane
         // drawing the TUI's own AskUserQuestion rows hands its identity to the
         // hook's exact text — which is what keeps a fused question width-stable.
-        const keep = panePrompt.bodyDigest && !paneLib.drawsAskRows(panePrompt)
-          ? { bodyDigest: panePrompt.bodyDigest, ...(panePrompt.body ? { body: panePrompt.body } : {}), ...(panePrompt.bodyCut ? { bodyCut: true } : {}) } : {};
+        const keep = panePrompt.bodyDigest && !panePrompt.asks
+          ? { bodyDigest: panePrompt.bodyDigest, ...(panePrompt.body ? { body: panePrompt.body } : {}), ...(panePrompt.bodyCut ? { bodyCut: true } : {}),
+            ...(panePrompt.place ? { place: panePrompt.place } : {}) } : {};
         const base = { ...fused.prompt, ...keep, ...(body && askGoesOn(sidecar, fused.questionIndex) ? { bodyCut: true } : {}) };
         prompt = { ...base, fingerprint: promptFingerprint(base) };
       }
     }
   }
   if (!prompt && !ask && panePrompt) {
-    prompt = { ...panePrompt, fingerprint: promptFingerprint(panePrompt) };
+    prompt = { ...panePrompt, fingerprint: print };
   }
-  if (!prompt && sidecar) {
+  if (!prompt && !ask && sidecar) {
     // The hook has a question but the pane run is unreadable. Offer it as a
     // degraded card only while the session is actually asking (state=attention)
     // and the sidecar is fresh, so a stale file cannot resurrect buttons.
@@ -13661,7 +13911,7 @@ function promptFor(name, lines, { body = false } = {}) {
     const waitsUntil = waitsUntilOf(name, prompt);
     prompt = { ...rest, ...(waitsUntil ? { waitsUntil } : {}) };
     // The words are read in a notice, and say first what is wanted (lib/askwords.js).
-    if (body && !sidecar) Object.assign(prompt, askWords.bodyWords({ ...prompt, tail }, { command: tail ? commandOnPane(name, tail) : null }));
+    if (body && prompt.source !== 'hook') Object.assign(prompt, askWords.bodyWords({ ...prompt, tail }, { command: tail ? commandOnPane(name, tail) : null }));
   }
 
   const planPending = parsePlanSidecar(readSidecar('plan', name));
@@ -13694,21 +13944,26 @@ function commandOnPane(name, tail) {
 }
 
 /**
- * What only the dialog says of a request: until when it waits (`waitsUntil`), and that Claude Code asks because of what the
- * command deletes (`removes`). It is said of the one request whose dialog this can be, else of none.
+ * What only the dialog says of a request: until when it waits (`waitsUntil`), that Claude Code asks because of what the command
+ * deletes (`removes`), and what else it says of why it asks (`note`). It is said of the one request whose dialog this can be, else of
+ * none; but for the last: of a tool's whose dialog nobody can tell apart, too, for a warning of another is better than none.
  */
 function saidOnPane(name, lines, questions) {
   const asked = questions.filter((q) => q.kind === 'permission' && (!q.agentId || agentReqAttached(name, q.id)));
   if (!lines || !asked.length) return questions;
   let prompt = null;
   try { prompt = detectPrompt(lines, { body: true }); } catch { /* unreadable: nothing is said */ }
-  if (!prompt || !(prompt.removes || Number.isFinite(prompt.waitsMs))) return questions;
+  if (!prompt || !(prompt.removes || prompt.note || Number.isFinite(prompt.waitsMs))) return questions;
   const region = permhook.dialogRegion(lines);
-  // Also when it is the only one: the dialog may be that of one which has just ended. A command of several rows is drawn beside a
-  // margin, and of a tall one only the end is there.
-  const drawn = prompt.tail || (permhook.dialogCommandBlock(region) || '').replace(/^\s*│ ?/gm, '');
-  const its = asked.filter((q) => permhook.matchesPrompt({ tool: q.toolName, input: q.input }, prompt, region)
-    || askWords.endsWith(q.input.command, drawn));
+  // Also when it is the only one: the dialog may be that of one which has just ended. Of a tall one only the end is there.
+  const drawn = asked.filter((q) => (prompt.tail ? askWords.endsWith(q.input.command, prompt.tail)
+    : permhook.matchesPrompt({ tool: q.toolName, input: q.input }, prompt, region)));
+  // A sign that is drawn in another way than we know takes the warning from nobody.
+  const its = drawn.length || prompt.tail ? drawn : asked.filter((q) => q.toolName === 'Bash' && permhook.mayShow(region, q.input.command));
+  // What a command's dialog says is said of that command, whether anybody knows it or not.
+  const { title = 'Bash command' } = askWords.dialogOf(region) || {};
+  const others = title === 'Bash command' ? [] : asked.filter((q) => q.toolName !== 'Bash');
+  if (prompt.note) for (const q of its.length ? its : others) q.note = prompt.note;
   if (its.length !== 1) return questions;
   const waitsUntil = waitsUntilOf(name, prompt);
   if (waitsUntil) its[0].waitsUntil = waitsUntil;
@@ -13781,13 +14036,7 @@ function whoAsked(reqs, questions) {
 }
 /** Is an answer with `fingerprint` about what `q` asks, whoever asked it? */
 const asksTheSame = (q, fingerprint) => q.fingerprint === fingerprint
-  || (q.kind === 'permission' && q.asked === (askedPrints.get(fingerprint) || { asked: fingerprint }).asked);
-/**
- * And is it for `q`, and for no other's question that reads the same? The daemon before this one sent fingerprints without the asker:
- * such an answer counts for what was already asked then, and for nothing newer.
- */
-const isAnswerTo = (q, fingerprint) => q.fingerprint === fingerprint
-  || (q.asked === fingerprint && q.since < Date.now() - process.uptime() * 1000);
+  || (q.kind === 'permission' && q.asked === (askedPrints.get(fingerprint) || {}).asked);
 
 /**
  * What a session that waits asks, for its row in the list: `{text, since, waitsUntil?}` (ms), or null. The words are the notice's,
@@ -13811,7 +14060,7 @@ function asksOf(r, lines) {
   const now = Date.now();
   if (!(same && (!lines || lines === had.lines) && now - had.at < ROW_ASKS_MS)) {
     let it = askedOnRow(r, lines);
-    const kept = !lines && same && had.it && (it ? it.id === had.it.id : had.it.pane) ? had : null;
+    const kept = !lines && same && had.it && (it ? [had.it.id, had.it.behind].includes(it.id) : had.it.pane) ? had : null;
     if (kept) it = kept.it;
     // The hook hands its question back to the terminal after an hour, and the very same dialog goes on standing there: nobody has
     // answered, and it is asked since then in those words.
@@ -13822,7 +14071,10 @@ function asksOf(r, lines) {
   return it && { text: it.text, since: it.since, ...(it.waitsUntil ? { waitsUntil: it.waitsUntil } : {}) };
 }
 
-/** The look itself: `{id, text, since, waitsUntil?, pane?, print?}` or null. `pane`: nothing but the pane says it; `print`: of the dialog it stands in. */
+/**
+ * The look itself: `{id, text, since, waitsUntil?, pane?, print?, behind?}` or null. `pane`: nothing but the pane says it; `print`: of the dialog it
+ * stands in; `behind`: the request that waits behind it.
+ */
 function askedOnRow(r, lines) {
   const since = (r.stateSince || Math.floor(Date.now() / 1000)) * 1000;
   if (r.helperStopped) return { id: 'stopped', text: questionsLib.HELPER_STOPPED, since };
@@ -13836,14 +14088,18 @@ function askedOnRow(r, lines) {
   const q = on.length === 1 ? on[0] : all[0];
   // The dialog it stands in: only a command's shows for certain whose it is. Of another tool's it is the last one seen while it alone waited.
   const its = q && prompt && on.length === 1 && (q.toolName === 'Bash' ? shown([q]).length > 0 : all.length === 1);
-  if (q) return { id: q.id, text: questionsLib.lineOf(q), since: q.since || since, waitsUntil: q.waitsUntil, print: its ? promptFingerprint(prompt) : null };
-  const waitsUntil = lines ? waitsUntilOf(r.name, prompt) : null;
   // A helper's that nobody answered from the apps, and that Claude Code asks here now: named only where it is that very one.
-  const back = r.helperAsks ? permhook.ofSession(permhook.handedBack(STATE_DIR, r.name), r.claudeSessionId) : [];
+  const back = r.helperAsks ? permhook.ofSession(permhook.handedBack(STATE_DIR, r.name), r.claudeSessionId).filter((x) => !(r.alike && r.alike.isDone(x.id))) : [];
+  // With its dialog on the screen, what this session asks itself waits `behind` that.
+  const behind = q && shown(back).length && !shown([q]).length ? q.id : null;
+  if (q && !behind) {
+    return { id: q.id, text: questionsLib.lineOf(q), since: q.since || since, waitsUntil: q.waitsUntil, print: its ? promptFingerprint(prompt) : null };
+  }
+  const waitsUntil = lines ? waitsUntilOf(r.name, prompt) : null;
   if (back.length) {
     const its = lines ? shown(back) : back;
     const one = its.length === 1 && its[0];
-    return { id: one ? one.id : 'back', since: one ? one.at : back[0].at, waitsUntil,
+    return { id: one ? one.id : 'back', behind, since: one ? one.at : back[0].at, waitsUntil,
       text: one ? questionsLib.lineOf({ ...one, kind: 'permission', toolName: one.tool, agentId: one.agentId || 'helper' }) : questionsLib.HELPER_ASKS };
   }
   const note = readSidecar('ask', r.name);
@@ -13853,7 +14109,7 @@ function askedOnRow(r, lines) {
   // Its rows are the person's e-mail addresses.
   if (lines && accountDialogUp(lines)) return { id: 'account', pane: true, text: 'Was started with another account, and asks how to go on.', since };
   if (!prompt || !prompt.question) return null;
-  return { id: 'pane', pane: true, text: askWords.dialogLine(region, permhook.dialogCommandBlock(region), prompt) || askWords.row(prompt.question), since, waitsUntil, print: promptFingerprint(prompt) };
+  return { id: 'pane', pane: true, text: questionsLib.paneLine(prompt, lines), since, waitsUntil, print: promptFingerprint(prompt) };
 }
 
 /** A chat's questions: only start_session requests — a `claude -p` run draws no dialog. */
@@ -13865,11 +14121,12 @@ function chatQuestionsFor(chatId) {
 
 /**
  * The screen hash with the registry folded in, so a parked long poll wakes when a question arrives or leaves, and when it becomes known
- * how one of `name` ended: that may be a moment after it is gone, with nothing new on the pane.
+ * how one of `name` ended, or that the next one stands there: that may be a moment after it is gone, with nothing new on the pane.
  */
 function hashWithQuestions(hash, questions, name) {
   const over = overOf(name).map(([id, o]) => `${id} ${o.how}`).join('|');
-  const d = [questionsLib.digest(questions), over && screenHash(over)].filter(Boolean).join('-');
+  const gone = alike.gone(name);
+  const d = [questionsLib.digest(questions), over && screenHash(over), gone && `next${gone}`].filter(Boolean).join('-');
   return d ? `${hash}-${d}` : hash;
 }
 
@@ -17604,7 +17861,7 @@ async function launchProjectSession(tmuxName, cwd, command) {
   const taken = await sessionExists(tmuxName, null, { fresh: true });
   if (taken !== false) {
     return taken ? { error: `duplicate session: ${tmuxName}` }
-      : { error: 'tmux is not answering right now', unavailable: true };
+      : { error: 'the sessions on the server do not answer right now. Try again in a moment', unavailable: true };
   }
   // Whatever the last holder of this name left behind goes before the new
   // session can be observed.
@@ -17774,7 +18031,7 @@ async function spawnMembers(project, sessions, { leaving = [] } = {}) {
  */
 async function softEndMember(project, member) {
   const here = await sessionExists(member.name);
-  if (here === null) return { ok: false, why: 'tmux is not answering right now' };
+  if (here === null) return { ok: false, why: 'the sessions on the server do not answer right now. Try again in a moment' };
   if (!here) return { ok: false, why: 'the session is not running' };
   const blocked = await dialogRefusal(member.name);
   if (blocked) {
@@ -18471,7 +18728,7 @@ function liveNotices(projectId, reg, nowMs = Date.now(), project = null, workAt 
     now: nowMs,
     gone: (n) => !!n.name && !runs(n.name),
     still: (n) => {
-      const st = n.name && Number.isFinite(n.sinceAt) ? readSessionState(n.name) : null;
+      const st = n.name && Number.isFinite(n.sinceAt) ? readSessionState(n.name, { said: true }) : null;
       if (!st) return null;
       if (n.kind === 'stalled') {
         if (st.state !== 'running') return false;
@@ -18839,7 +19096,7 @@ async function watchProject(project, nowMs, reg) {
   const members = [];
   for (const m of projectsLib.liveRoster(project).filter((x) => x.name)) {
     const lost = reportsLib.lostState(reg && reg[m.name]);
-    const st = lost ? null : readSessionState(m.name);
+    const st = lost ? null : readSessionState(m.name, { said: true });
     const file = st && st.transcript ? st.transcript : null;
     let size = null;
     // Which file it is (path and inode): a `/clear` or a relaunch in place is
@@ -19177,7 +19434,7 @@ async function reopenProjectHeld(projectId, project) {
   const server = await ensureTmuxServer();
   if (!server.ok) return { status: 503, error: server.error };
   const look = await tmuxLookNow();
-  if (!look.here) return { status: 503, error: 'tmux is not answering right now' };
+  if (!look.here) return { status: 503, error: 'the sessions on the server do not answer right now. Try again in a moment' };
   // Which conversations run now, for the look below (the test every restore runs).
   const ids = await knownSessionIds();
   if (ids === null) return { status: 503, error: 'it could not be seen which conversations run now. Try again in a moment' };
@@ -19330,17 +19587,23 @@ const DASHBOARD_WALKS_AT_ONCE = 4;
  * (the walks share their cache entry between callers; this spares the second
  * caller even the call.)
  *
- * Every poll says that the walk is still wanted; a dashboard nobody has looked at
- * for a minute and a half stops its cold walks (sessiongraph's stillWanted).
+ * Every poll says that the walk is still wanted, and it stays so for a while after
+ * the last one (sessiongraph's stillWanted). ⚠ IT WAS A MINUTE AND A HALF, and a
+ * large project was never counted to the end: twelve sessions of 25 GB take most of
+ * an hour at the pace that spares the disk, and nobody leaves the page open that
+ * long. What a walk came to is kept on disk, so this is read once. With the page
+ * closed it goes behind whatever somebody looks at (projects' stillCounted).
  */
 const overviewWalks = new Map();   // sessionId (or file) -> promise of an overview
-function sharedOverview(file, id) {
+function sharedOverview(file, id, at = Date.now()) {
   const key = id || file;
   const running = overviewWalks.get(key);
-  if (running) { running.asked.at = Date.now(); return running; }
-  const asked = { at: Date.now() };
-  const p = sessionOverviewAsync(file, id, { wanted: () => Math.abs(Date.now() - asked.at) < 90_000 }).catch(() => null)
+  if (running) { running.asked.at = Math.max(running.asked.at, at); return running; }
+  const asked = { at };
+  // Given up and failed go on to whoever asked: neither has counted anything (rollupMembersConcurrent).
+  const p = sessionOverviewAsync(file, id, { wanted: () => projectsLib.stillCounted(asked.at) })
     .finally(() => { if (overviewWalks.get(key) === p) overviewWalks.delete(key); });
+  p.catch(() => { });
   p.asked = asked;
   overviewWalks.set(key, p);
   return p;
@@ -19958,7 +20221,7 @@ async function askPlan() {
      * `forgetPlan` lets go of together (it nulls `data`).
      *
      * Best effort: an identity lookup that fails leaves `account` null and the
-     * bars simply say "signed-in account", which is what an older daemon's
+     * bars simply say "account in use", which is what an older daemon's
      * clients already render.
      */
     const id = await resolveIdentity(creds);
@@ -21903,8 +22166,13 @@ function saveHeadroomState(st) {
     // and nothing reads the file's mtime. So the stamps every tick moves (an
     // account row's readAt, keepAwake.evaluatedAt) are not a change by
     // themselves: they go to disk with the next real change, or at the latest
-    // five minutes after the last write. Any other change is written at once,
-    // so a restart reads back everything a tick changed but those stamps. (The
+    // five minutes after the last write. Any other change is handed to the disk
+    // at once, so a restart reads back everything a tick changed but those stamps.
+    //
+    // ⚠ NOT ON THE LOOP. Written here, it was the one state file that held the
+    // daemon for as long as the disk took: 53 and 85 seconds in two nights, when
+    // a backup froze the filesystem at its start. lib/statefile saveSoon writes
+    // it, tries again after a failure, and has it on disk before a stop. (The
     // reading's own jitter in a window's resetsAt is steadied where it is read,
     // lib/plan.) What is on disk is remembered on the state object itself,
     // hidden from JSON and from a spread: the tests lift this function without
@@ -21913,9 +22181,7 @@ function saveHeadroomState(st) {
     const nowMs = Date.now();
     const was = st.__onDisk;
     if (was && was.key === key && Math.abs(nowMs - was.atMs) < 5 * 60_000 && fs.existsSync(HEADROOM_STATE_FILE)) return;
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-    fs.writeFileSync(`${HEADROOM_STATE_FILE}.tmp`, JSON.stringify(st, null, 2), { mode: 0o600 });
-    fs.renameSync(`${HEADROOM_STATE_FILE}.tmp`, HEADROOM_STATE_FILE);
+    stateFileLib.saveSoon(HEADROOM_STATE_FILE, JSON.stringify(st, null, 2), { log, label: 'headroom state' });
     Object.defineProperty(st, '__onDisk', { value: { key, atMs: nowMs }, writable: true, configurable: true, enumerable: false });
   } catch (e) { log('headroom: could not persist state', e.message); }
 }
@@ -22234,7 +22500,7 @@ function readClaudeSettings(what = 'read') {
   let raw;
   try { raw = fs.readFileSync(file, 'utf8'); } catch { return { error: `no settings.json to ${what}` }; }
   let settings;
-  try { settings = JSON.parse(raw); } catch { return { error: 'settings.json is unparseable — refusing to rewrite it' }; }
+  try { settings = JSON.parse(raw); } catch { return { error: 'Claude Code\'s settings.json has a mistake in it, so nothing was changed there' }; }
   if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
     return { error: 'Claude Code\'s settings.json has a mistake in it, so nothing was changed there' };
   }
@@ -22312,8 +22578,8 @@ function claudeSettingsView(o) {
 
 // ---- the ladder ------------------------------------------------------------
 
-async function paneLines(name) {
-  const c = await run('tmux', ['capture-pane', '-p', '-t', `=${name}:`]);
+async function paneLines(name, pane = null) {
+  const c = await run('tmux', ['capture-pane', '-p', '-t', `=${name}:${pane ? `.${pane}` : ''}`]);
   if (c.err) return null;
   return c.stdout.replace(/\n$/, '').split('\n');
 }
@@ -22336,8 +22602,8 @@ function noteArrow(name, lines, prompt) {
 }
 
 /**
- * Answer an UNNUMBERED dialog (today: the folder-trust dialog, pane.js
- * detectTrustDialog) by moving its caret with arrow keys and pressing Enter —
+ * Answer an UNNUMBERED dialog (the folder-trust dialog, and a permission Claude
+ * Code would rather not give: pane.js detectTrustDialog, detectBarePermission) by moving its caret with arrow keys and pressing Enter —
  * a digit typed there does nothing useful. Same discipline as the ladder's
  * picker walk: re-read after EVERY key, require the same question
  * (fingerprint) throughout, and one last read before Enter, so a dialog that
@@ -22361,6 +22627,7 @@ async function answerByArrows(name, fingerprint, chosen) {
   };
   const CHANGED = 'the dialog changed while the caret was moving';
   const caretOf = (p) => (p && p.options.find((o) => o.selected)) || null;
+  await sleep(DIALOG_FRESH_MS);
   const first = await look();
   if (!first) return { ok: false, reason: CHANGED };
   let cur = caretOf(first);
@@ -22439,6 +22706,16 @@ const ANSWER_SETTLE_MS = 1500;
 const ANSWER_SETTLE_POLL_MS = 50;
 
 /**
+ * ⚠ A DIALOG THAT HAS JUST COME UP TAKES NO ANSWER. In its first 200 ms (measured on Claude Code 2.1.355) a digit moves its caret and an
+ * Enter does nothing, so that nobody answers it who was typing something else. An answer that came in that moment was lost and
+ * remembered as given: the question stood there, and refused the next one for a minute. So before the first key a question is looked at
+ * once more, this much later.
+ */
+const DIALOG_FRESH_MS = 400;
+/** So long after a session's word that it needs somebody its dialog may take to be drawn. */
+const DIALOG_LATE_MS = Number(process.env.HUGINN_APPD_DIALOG_LATE_MS) || 700;
+
+/**
  * What a typed option digit did, read off the pane after it went in.
  *
  *   'gone'     the question left the screen: the digit answered it
@@ -22507,12 +22784,16 @@ async function tryHookAnswer(name, prompt, lines, choice) {
     // Yes tapped on the first would approve the second unseen (security review
     // F1, 2026-10-27). Any other tool's dialog types its digit instead, which
     // answers exactly the dialog that was tapped.
-    const req = permhook.pickRequest(reqs, prompt, permhook.dialogRegion(lines), { askPending });
+    // And only where no other command would look like it (`sure`), and no helper whose request was handed back asked for the same: the keys
+    // answer the dialog itself.
+    const back = permhook.ofSession(permhook.handedBack(STATE_DIR, name), sid);
+    const req = permhook.pickRequest(reqs, prompt, permhook.dialogRegion(lines), { askPending, sure: true, back });
     if (!req) return null;
     const decision = permhook.decisionFor(req, prompt, choice);
     if (!decision) return null;
     const ok = await permhook.deliver(STATE_DIR, name, req, decision);
-    if (!ok) log(`answer: ${name} hook for ${req.tool} did not take the decision — falling back to keys`);
+    if (ok) answeredByHook(name, req, decision);
+    else log(`answer: ${name} hook for ${req.tool} did not take the decision — falling back to keys`);
     return ok ? { tool: req.tool, behavior: decision.behavior } : null;
   } catch (e) {
     log(`answer: ${name} hook path failed (${e.message}) — falling back to keys`);
@@ -22533,7 +22814,9 @@ async function tryHookAnswer(name, prompt, lines, choice) {
  */
 async function typeDigit(name, live, option, { text = null } = {}) {
   const target = `=${name}:`;
-  const fresh = await questionNow(name);
+  await sleep(DIALOG_FRESH_MS);
+  const now = await freshPrompt(name);
+  const fresh = now && now.prompt;
   const moved = movedOnFrom(fresh, live);
   if (moved) return { ok: false, status: 409, body: moved };
   const tmuxErr = (r) => ({ ok: false, status: 500, body: { error: `tmux: ${r.stderr.trim()}` } });
@@ -22543,6 +22826,7 @@ async function typeDigit(name, live, option, { text = null } = {}) {
   } else {
     const typed = await run('tmux', ['send-keys', '-t', target, '-l', '--', String(option)]);
     if (typed.err) return tmuxErr(typed);
+    typedInto(name, fresh, now.lines);
     took = await watchAnswer(name, live, { option, caretWas: caretRow(fresh) });
   }
   if (took === 'focused') {
@@ -22553,6 +22837,7 @@ async function typeDigit(name, live, option, { text = null } = {}) {
     }
     const enter = await run('tmux', ['send-keys', '-t', target, 'Enter']);
     if (enter.err) return tmuxErr(enter);
+    typedInto(name, fresh, now.lines);
     await settleAnswer(name, live);
   } else if (took === 'still') {
     if (text) return { ok: false, status: 409, body: { ok: false, reason: 'changed', error: 'your words could not be typed in there. Nothing was sent' } };
@@ -22587,6 +22872,7 @@ async function answerQuestion(name, q, body) {
     const ok = await permhook.deliver(STATE_DIR, name, req, d.decision);
     if (ok) {
       questionOver(name, q.id, q.fingerprint, d.decision.behavior === 'deny' ? 'refused' : 'answered');
+      answeredByHook(name, req, d.decision);
       log(`questions: ${name} <- ${q.kind} ${q.toolName} ${d.decision.behavior} via hook`);
       return { status: 200, body: { ok: true, via: 'hook' } };
     }
@@ -22622,9 +22908,8 @@ async function keysFallback(name, q, decision) {
     row = prompt.options.find((o) => !o.extra && o.label === want) || null;
     if (!row) return unbound('a typed answer is delivered through the hook only');
   } else {
-    if (paneLib.drawsAskRows(prompt)) return unbound('a question is on screen, not this permission prompt');
-    const labels = prompt.options.map((o) => o.label);
-    if (labels[0] !== 'Yes' || !labels.includes('No')) return unbound('the dialog on screen is not a permission prompt');
+    if (paneLib.drawsAskRows(prompt) || permhook.hasAskTitle(permhook.dialogRegion(fp.lines))) return unbound('a question is on screen, not this permission prompt');
+    if (!permhook.permits(prompt)) return unbound('the dialog on screen is not a permission prompt');
     if (decision.behavior === 'allow' && decision.updatedPermissions) {
       return unbound('a standing permission is granted through the hook only');
     }
@@ -22632,14 +22917,21 @@ async function keysFallback(name, q, decision) {
     // Any other tool's dialog has no captured shape, and "the one live request"
     // is no proof the dialog is its: a digit typed here could approve a
     // different, hookless dialog nobody answered (security review F1).
-    const same = q.toolName === 'Bash'
-      && permhook.matchesPrompt({ tool: 'Bash', input: q.input }, prompt, permhook.dialogRegion(fp.lines));
+    const region = permhook.dialogRegion(fp.lines);
+    const same = q.toolName === 'Bash' && permhook.matchesPrompt({ tool: 'Bash', input: q.input }, prompt, region, { sure: true })
+      && !permhook.handedBack(STATE_DIR, name).some((r) => r.id !== q.hookId && permhook.matchesPrompt(r, prompt, region));
     if (!same) return unbound('the dialog on screen could not be tied to this request');
     row = prompt.options.find((o) => o.label === (decision.behavior === 'allow' ? 'Yes' : 'No')) || null;
     if (!row) return unbound('the dialog offers no plain Yes / No row');
   }
-  const r = await typeDigit(name, prompt.fingerprint, row.number);
-  if (!r.ok) return { status: r.status, body: r.body };
+  if (prompt.unnumbered) {
+    const r = await answerByArrows(name, promptFingerprint(prompt), row);
+    if (!r.ok) return { status: 409, body: { ok: false, reason: 'changed', error: r.reason } };
+    typedInto(name, prompt, fp.lines);
+  } else {
+    const r = await typeDigit(name, prompt.fingerprint, row.number);
+    if (!r.ok) return { status: r.status, body: r.body };
+  }
   questionOver(name, q.id, q.fingerprint, decision.behavior === 'deny' ? 'refused' : 'answered');
   log(`questions: ${name} <- ${q.kind} ${q.toolName} via keys (${typing.withoutAddresses(row.label).slice(0, 60)})`);
   return { status: 200, body: { ok: true, via: 'keys' } };
@@ -22740,6 +23032,7 @@ async function answerPlanQuestion(name, q, plan) {
       const ok = await permhook.deliver(STATE_DIR, name, req,
         { behavior: 'deny', message: plan.feedback, interrupt: false });
       if (ok) {
+        answeredByHook(name, req, { behavior: 'deny' });
         log(`questions: ${name} <- plan feedback via hook`);
         return { status: 200, body: { ok: true, via: 'hook' } };
       }
@@ -23587,8 +23880,12 @@ async function headroomTickInner() {
   // for all at once: one slow transcript holds the others' decisions no longer than its own
   // set-aside, and the main thread opens none of them.
   const tails = new Map();
+  // And the family that each was on then: a move that has waited for the end of a turn may land before its transcript is back (resolvePendingLadder).
+  const familyAt = new Map();
   for (const s of live) {
-    if (s.claudeSessionId && !tails.has(s.claudeSessionId)) tails.set(s.claudeSessionId, headroomSessionTail(s).catch(() => null));
+    if (!s.claudeSessionId || tails.has(s.claudeSessionId)) continue;
+    familyAt.set(s.claudeSessionId, (state.sessions[s.claudeSessionId] || {}).family || null);
+    tails.set(s.claudeSessionId, headroomSessionTail(s).catch(() => null));
   }
   for (const s of live) {
     if (!s.claudeSessionId) continue;
@@ -23599,7 +23896,9 @@ async function headroomTickInner() {
     // No model or stall is noted (noteStall marks it undecided: applyResumes passes it by), and it
     // is no row of the arbiter's: no heads-up, no ladder move, no resume.
     if (!read) { await noteStall(rec, s, settings, activeWindows, now, null).catch(() => null); continue; }
-    noteSessionModel(rec, readSessionModel(s.name, read), now, settings);
+    // ⚠ NOT WHAT WAS READ BEFORE A MOVE. Written over it, the old family took the session off its rung until the next tick, and the apps said that it had
+    // moved back.
+    if ((rec.family || null) === familyAt.get(s.claudeSessionId)) noteSessionModel(rec, readSessionModel(s.name, read), now, settings);
 
     // Stall detection on EVERY tick (design §4), on the tail that same read brought.
     try { await noteStall(rec, s, settings, activeWindows, now, read.records); }
@@ -25496,6 +25795,8 @@ async function alertTickInner(st, hold = null, readChats = null) {
     sessions: d.sessions, sessionsSince, sessionsAttached, sessionsProject, projectBursts,
     chats: d.chats, chatAsks: chatAsksNow(),
   };
+  // Whoever interrupted it knows that it stopped: that is no run that finished.
+  for (const s of sessions) if (s.interrupted) (observation.interrupted = observation.interrupted || {})[s.name] = true;
   // The sessions that Claude Code stopped over their account, and what has been
   // said of it: kept with the observation, so a restart neither repeats a notice
   // nor loses one that waits for its minute.
@@ -25506,16 +25807,21 @@ async function alertTickInner(st, hold = null, readChats = null) {
   // What each of those that wait is asking. A session goes on needing somebody when one question ends and another stands there, and
   // that one is said, too (lib/questions askedNow).
   const screens = new Map();
-  for (const s of sessions) {
-    if (d.sessions[s.name] !== 'attention' || s.needs === 'account') continue;
+  /** Those where an answer has just gone into what stands there. */
+  const answering = new Set();
+  /** One look at its screen, and what that session asks then. */
+  const readAsked = async (s) => {
     observation.asked = observation.asked || {};
-    if (s.helperStopped) { observation.asked[s.name] = { id: 'stopped', shown: null }; continue; }
+    answering.delete(s.name);
+    if (s.helperStopped) { observation.asked[s.name] = { id: 'stopped', shown: null }; return; }
     const screen = await captureScreen(s.name);
     screens.set(s.name, screen);
     const lines = screen ? screen.lines : null;
+    if (lines && s.alike && s.alike.justAnswered && s.alike.justAnswered(lines)) answering.add(s.name);
     observation.asked[s.name] = questionsLib.askedNow(questionsFor(s.name, lines), lines,
-      s.helperAsks ? permhook.ofSession(permhook.handedBack(STATE_DIR, s.name), s.claudeSessionId) : [], ((st.prev && st.prev.asked) || {})[s.name] || null);
-  }
+      s.helperAsks ? permhook.ofSession(permhook.handedBack(STATE_DIR, s.name), s.claudeSessionId) : [], ((st.prev && st.prev.asked) || {})[s.name] || null, s.need, s.alike);
+  };
+  for (const s of sessions) if (d.sessions[s.name] === 'attention' && s.needs !== 'account') await readAsked(s);
 
   const { alerts: decided, sentUpdates } = decideAlerts(st.prev, observation, st.sent, now, st.prevAt || 0);
   // A stop may stand for days. While nobody can be reached, its notice is tried every minute and in the journal once.
@@ -25566,25 +25872,93 @@ async function alertTickInner(st, hold = null, readChats = null) {
   // three seconds for every watching phone, and capturing panes at that rate to
   // collect text that changes only on a transition would be pure waste. This runs
   // once, when something actually happened.
+  /** A session's alert that is not sent now: this observation goes back to the last one of it, which leaves its edge to the next tick. */
+  const asBefore = (a) => {
+    const prevObs = st.prev || {};
+    // One question after another: the session's word is no edge then, what it asks is.
+    if (a.kind === 'session_attention' && observation.asked) {
+      const asked = (prevObs.asked || {})[a.subject];
+      if (asked) observation.asked[a.subject] = asked; else delete observation.asked[a.subject];
+    }
+    const before = (prevObs.sessions || {})[a.subject];
+    if (before === undefined) delete observation.sessions[a.subject];
+    else observation.sessions[a.subject] = before;
+    // The run-start ledger has to roll back with it, or a re-decided
+    // session_finished would measure a zero-length run and stay silent.
+    const since = (prevObs.sessionsSince || {})[a.subject];
+    if (since === undefined) delete observation.sessionsSince[a.subject];
+    else observation.sessionsSince[a.subject] = since;
+  };
+  const later = new Map();     // the rows of a second look
+  const aboutOf = (a) => later.get(a.subject) || sessions.find((s) => s.name === a.subject) || {};
+  const boundTo = (a) => { const on = screens.get(a.subject); return questionsFor(a.subject, on ? on.lines : null).filter((q) => q.kind !== 'plan'); };
+  /** The helpers' that nobody answered from the apps, and that Claude Code asks here now (#65). */
+  const handedOf = (a) => {
+    const { helperAsks, alike: before } = aboutOf(a);
+    return helperAsks ? permhook.handedBack(STATE_DIR, a.subject).filter((r) => !(before && before.isDone(r.id))) : [];
+  };
+  /** Does the dialog of one of those stand on the screen, and this request wait behind it? */
+  const behind = (a, q) => {
+    const on = screens.get(a.subject);
+    const handed = on ? handedOf(a) : [];
+    const { prompt } = handed.length ? promptFor(a.subject, on.lines) : {};
+    const is = (r) => permhook.matchesPrompt(r, prompt, permhook.dialogRegion(on.lines));
+    return !!prompt && handed.some(is) && !is({ tool: q.toolName, input: q.input });
+  };
+  // One request says what is asked, but where a helper's question is on this screen: that one is what this session needs somebody for.
+  const saysIt = (a, bound) => bound.length === 1 && !(aboutOf(a).helperAsks && (bound[0].agentId || behind(a, bound[0])));
+  const asking = alerts.filter((a) => a.kind === 'session_attention' && !aboutOf(a).helperStopped);
+  for (const a of asking) if (!screens.has(a.subject)) screens.set(a.subject, await captureScreen(a.subject));
+  // The word that somebody is needed, and the request, come a moment before the dialog is drawn, and only that says why it is asked: that something is
+  // deleted, for one. A second look, one wait for all of them; and what is over by then is not said at all.
+  const undrawn = asking.filter((a) => {
+    const on = screens.get(a.subject);
+    if (!on || promptFor(a.subject, on.lines).prompt) return false;
+    const bound = boundTo(a);
+    return !saysIt(a, bound) || bound[0].kind === 'permission';
+  });
+  if (undrawn.length) {
+    for (const a of undrawn) log(`alerts: ${a.subject} draws no question yet, looking again`);
+    await sleep(DIALOG_LATE_MS);
+    const rows = await listSessions({ shared: true });
+    for (const a of undrawn) {
+      const row = rows ? rows.find((s) => s.name === a.subject) || { state: null } : aboutOf(a);
+      if (row.state === 'attention') {
+        later.set(a.subject, row);
+        await readAsked(row);     // whose dialog it is, only that shows
+        continue;
+      }
+      log(`alerts: ${a.subject} needs nobody any more, nothing is sent`);
+      alerts = alerts.filter((x) => x !== a);
+      delete sentUpdates[a.key];
+      asBefore(a);     // the next tick has what it became, and what was said before this one is taken back then
+    }
+  }
+  // Is it that one still, or the next that looks so? Nobody is told before that is known: the notice would name the one that was answered.
+  for (const a of alerts.filter((x) => x.kind === 'session_attention' && answering.has(x.subject))) {
+    log(`alerts: an answer has just gone into what ${a.subject} asks, looking again`);
+    alerts = alerts.filter((x) => x !== a);
+    delete sentUpdates[a.key];
+    asBefore(a);
+  }
   for (const a of alerts) {
     if (a.kind !== 'session_attention') continue;
-    const about = sessions.find((s) => s.name === a.subject) || {};
+    const about = aboutOf(a);
     // Nothing is asked on that screen: what happened is all there is to say, and a message is what sets it going (#65).
     if (about.helperStopped) {
       a.text = questionsLib.HELPER_STOPPED;
       log(`alerts: ${a.subject} stands still since a helper's question was refused`);
       continue;
     }
-    const screen = screens.has(a.subject) ? screens.get(a.subject) : await captureScreen(a.subject);
+    const screen = screens.get(a.subject);
     // THE REGISTRY FIRST (lib/questions.js). One bound request means the buttons
     // can be its exact labels — width-stable, never the TUI's own "Type
     // something." row — and its fingerprint is what /answer resolves through the
     // request's hook. A multi-question or multi-select ask gets no buttons: one
     // tap cannot answer it. Several live requests fall through to the pane, which
     // shows one of them.
-    const bound = questionsFor(a.subject, screen ? screen.lines : null).filter((q) => q.kind !== 'plan');
-    // But for a helper's in the background while another's is on this screen: that one is what this session needs somebody for.
-    if (bound.length === 1 && !(about.helperAsks && bound[0].agentId)) {
+    const bound = boundTo(a);
+    if (saysIt(a, bound)) {
       const q = bound[0];
       const said = questionsLib.noticeOf(q);
       a.question = said.text;
@@ -25598,7 +25972,7 @@ async function alertTickInner(st, hold = null, readChats = null) {
     // promptFor, not a second detectPrompt call: the notification's labels and
     // fingerprint must be the FUSED ones, or a lock-screen answer would carry a
     // fingerprint the /answer route (also fused) rejects as changed.
-    const prompt = screen ? promptFor(a.subject, screen.lines).prompt : null;
+    const prompt = screen ? promptFor(a.subject, screen.lines, { body: true }).prompt : null;
     if (!prompt) continue;                 // waiting on something unparsed; keep the plain text
     // The account question's rows are the person's e-mail addresses, and what is sent here goes through other
     // people's servers: it is announced in words of ours, and answered in the app.
@@ -25607,18 +25981,18 @@ async function alertTickInner(st, hold = null, readChats = null) {
       log(`alerts: ${a.subject} asks about its account; its rows are not sent`);
       continue;
     }
-    a.question = prompt.question || '';
     // A notification button is one tap; a multi-select answer is a SET. Buttons
     // are only offered when one tap can honestly answer, and never for the TUI's
     // own rows ("Type something.", "Chat about this"), which a tap cannot finish.
-    a.options = prompt.multiSelect ? []
-      : prompt.options.filter((o) => !o.extra).map((o) => ({ number: o.number, label: o.label }));
+    const handed = handedOf(a);
+    const said = questionsLib.paneNotice(prompt, screen.lines, [...bound, ...handed]);
+    a.question = said.text;
+    a.options = said.options;
     a.fingerprint = prompt.fingerprint;
     if (prompt.waitsUntil) a.waitsUntil = prompt.waitsUntil;
-    // A helper's that nobody answered from the apps, and that Claude Code asks here now (#65).
     // ⚠ Its command is named only when the dialog shows that very one: the answers under it are the dialog's.
-    const back = about.helperAsks ? questionsLib.handedBackNotice(permhook.handedBack(STATE_DIR, a.subject)
-      .filter((r) => permhook.matchesPrompt(r, prompt, permhook.dialogRegion(screen.lines))), prompt) : null;
+    const back = about.helperAsks ? questionsLib.handedBackNotice(handed
+      .filter((r) => permhook.matchesPrompt(r, prompt, permhook.dialogRegion(screen.lines), { sure: true })), prompt, said) : null;
     if (back) { a.question = back.text; if (!back.whole) a.options = []; }
     if (a.question) a.text = a.question;
     log(`alerts: enriched ${a.subject} q=${JSON.stringify((a.question||'').slice(0,40))} opts=${(a.options||[]).length}`);
@@ -25748,19 +26122,7 @@ async function alertTickInner(st, hold = null, readChats = null) {
         const before = (prevObs.projectBursts || {})[a.subject];
         if (before) observation.projectBursts[a.subject] = before;
       } else {
-        // One question after another: the session's word is no edge then, what it asks is.
-        if (a.kind === 'session_attention' && observation.asked) {
-          const asked = (prevObs.asked || {})[a.subject];
-          if (asked) observation.asked[a.subject] = asked; else delete observation.asked[a.subject];
-        }
-        const before = (prevObs.sessions || {})[a.subject];
-        if (before === undefined) delete observation.sessions[a.subject];
-        else observation.sessions[a.subject] = before;
-        // The run-start ledger has to roll back with it, or a re-decided
-        // session_finished would measure a zero-length run and stay silent.
-        const since = (prevObs.sessionsSince || {})[a.subject];
-        if (since === undefined) delete observation.sessionsSince[a.subject];
-        else observation.sessionsSince[a.subject] = since;
+        asBefore(a);
       }
       log(`alerts: ${a.kind} for ${a.subject} reached nobody — edge kept for retry`);
     }
@@ -25846,7 +26208,9 @@ function startStateWatch() {
         watchNames.clear();
         // A session that changed state is about to redraw: its parked screen
         // polls look now (lib/screenwait).
-        for (const n of names) if (n && NAME_RE.test(n)) wakePane(n);
+        for (const n of names) if (n && NAME_RE.test(n)) { wakePane(n); stillAsks.awake(n); }
+        // One that needs somebody, by the hook that has just run or since before: is it so still?
+        if (names.some((n) => n && NAME_RE.test(n) && stillAsks.watched(n, withoutNews(n, readSessionState(n))))) screenTickSoon(0, SCREEN_REST_MS);
         // Only a burst that changes what an alert turns on ticks the alerts at
         // once; the hook's rewrite on every tool call mostly does not
         // (lib/statewatch).
@@ -25856,7 +26220,8 @@ function startStateWatch() {
           // blocked on a start_session request was observed as `attention`, and
           // comparing that with the file's `running` would tick on every rewrite.
           stateOf: (name) => {
-            const word = (readSessionState(name) || {}).state ?? null;
+            const word = (readSessionState(name, { said: true }) || {}).state ?? null;
+            if (interruptedSince(name, word) != null) return 'idle';
             return startRequestSince(name, word) != null ? 'attention' : word;
           },
           seen: lastAlertStates,
@@ -26617,7 +26982,7 @@ async function handleRequest(req, res) {
       // cancelled, the widget emptied, and the next good look re-posted them all
       // as new. GET /v1/sessions answers this failure with a 503, and each of
       // those callers keeps its baseline when the call fails.
-      if (sess === null) return sendErr(res, 503, 'tmux is not answering right now');
+      if (sess === null) return sendErr(res, 503, 'the sessions on the server do not answer right now. Try again in a moment');
       const pushSt = installId ? loadPushState() : null;
       return sendJson(res, 200, {
         ...d,
@@ -26810,7 +27175,7 @@ async function handleRequest(req, res) {
         before.orgName ? { orgName: before.orgName } : {});
       loginStartedFrom = fingerprint(cur);
       const existed = await sessionExists(name);
-      if (existed === null) return sendErr(res, 503, 'tmux is not answering right now');
+      if (existed === null) return sendErr(res, 503, 'the sessions on the server do not answer right now. Try again in a moment');
       if (!existed) {
         const server = await ensureTmuxServer();
         if (!server.ok) return sendErr(res, 503, server.error);
@@ -26844,7 +27209,7 @@ async function handleRequest(req, res) {
     // Where the sign-in has got to, so the app can host the whole flow.
     if (req.method === 'GET' && p === '/v1/account/login/state') {
       const state = await readLoginState();
-      if (!state) return sendErr(res, 503, 'tmux is not answering right now');
+      if (!state) return sendErr(res, 503, 'the sessions on the server do not answer right now. Try again in a moment');
       return sendJson(res, 200, state);
     }
 
@@ -26858,7 +27223,7 @@ async function handleRequest(req, res) {
         return sendErr(res, 400, 'that does not look like a sign-in code');
       }
       const signingIn = await sessionExists('login');
-      if (signingIn === null) return sendErr(res, 503, 'tmux is not answering right now');
+      if (signingIn === null) return sendErr(res, 503, 'the sessions on the server do not answer right now. Try again in a moment');
       if (!signingIn) return sendErr(res, 409, 'no sign-in is in progress');
 
       const before = fingerprint(accounts.readActive());
@@ -26919,7 +27284,7 @@ async function handleRequest(req, res) {
       }
       // Still nothing: hand back what the pane says rather than a bare timeout.
       const state = await readLoginState();
-      if (!state) return sendErr(res, 503, 'tmux is not answering right now');
+      if (!state) return sendErr(res, 503, 'the sessions on the server do not answer right now. Try again in a moment');
       return sendJson(res, 200, { ...state, done: false });
     }
 
@@ -26981,7 +27346,7 @@ async function handleRequest(req, res) {
       {
         const noted = {};
         const sess = await listSessions({ preview, queue, noted, asks: true });
-        if (sess === null) return sendErr(res, 503, 'tmux is not answering right now');
+        if (sess === null) return sendErr(res, 503, 'the sessions on the server do not answer right now. Try again in a moment');
         // A list that saved a description answers once its own save landed, or
         // 503 after 5 s with it kept (registryAnswerHeld, for the generation that
         // save took: a newer save still out never holds it). A list that wrote
@@ -27046,7 +27411,7 @@ async function handleRequest(req, res) {
         const made = await ensureTmuxServer();
         if (!made.ok) return sendErr(res, 503, made.error);
         const look = await tmuxLookNow();
-        if (!look.here) return sendErr(res, 503, 'tmux is not answering right now');
+        if (!look.here) return sendErr(res, 503, 'the sessions on the server do not answer right now. Try again in a moment');
         startRestoreRun({ reason: 'route', auto: false, names: pick.names, server: look.here });
       } finally {
         lostRestore.starting = false;
@@ -27063,7 +27428,7 @@ async function handleRequest(req, res) {
       const { err, absent } = await hardEndSession(name, meant.id);
       // The kill was never attempted, or tmux would not say whether it worked:
       // 404 here told a client the session had gone while it was still running.
-      if (err) return sendErr(res, 503, 'tmux is not answering right now');
+      if (err) return sendErr(res, 503, 'the sessions on the server do not answer right now. Try again in a moment');
       if (absent) return sendErr(res, 404, 'no such session');
       return sendJson(res, 200, { ok: true });
     }
@@ -27207,11 +27572,14 @@ async function handleRequest(req, res) {
       }, req.headers['x-huginn-tool-ids'] === '1');
       if (!t) return;
       const wait = await accountWait(name, st, seen.paneAt);
+      const { state } = withQuestionOnScreen(name, st);
+      const cut = interruptedSince(name, state) != null;
       return sendJson(res, 200, {
         ...t,
         modelDisplay: formatModel(t.model),
-        state: wait ? 'attention' : st.state,
+        state: wait ? 'attention' : cut ? 'idle' : state,
         ...(wait && wait.stop ? { needs: 'account' } : {}),
+        ...(cut && !wait ? { interrupted: true } : {}),
         claudeSessionId: st.sessionId,
         // What the tail says is in flight — an unresolved tool, active subagents —
         // so the conversation can show work happening rather than going silent
@@ -27616,7 +27984,7 @@ async function handleRequest(req, res) {
         // A name tmux could not say is free is not free: renaming onto it could
         // land on a live session's state.
         const toTaken = await sessionExists(to, null, { fresh: true });
-        if (toTaken === null) return sendErr(res, 503, 'tmux is not answering right now');
+        if (toTaken === null) return sendErr(res, 503, 'the sessions on the server do not answer right now. Try again in a moment');
         if (toTaken) return sendErr(res, 409, `session '${to}' already exists`);
       }
       // ⚠ A PROJECT MEMBER'S NAME IS NOT ITS OWN (3.5.2). The project record
@@ -27711,6 +28079,8 @@ async function handleRequest(req, res) {
       }
       // And the questions that wait there, with a way back for the hooks that were started under the old name.
       permhook.moveRequests(STATE_DIR, from, actual);
+      stillAsks.move(from, actual);
+      alike.move(from, actual);
       // ⚠ EVERY MOVE BELOW IS `set(new) THEN delete(old)`, WHICH ERASES THE ROW
       // WHEN THE TWO NAMES ARE THE SAME. A rename to the name it already has is a
       // legitimate no-op — the desktop's rename field answers with whatever is in
@@ -28464,7 +28834,7 @@ async function handleRequest(req, res) {
         // which answers whichever dialog is on screen, as the keyboard would.
         if (typeof body.fingerprint === 'string' && body.fingerprint && !isMulti) {
           const asked = questionsFor(name, screen ? screen.lines : null).filter((q) => q.kind !== 'plan');
-          // The one that it names. Only where that is gone, whoever asks the same: the answer is refused then, and says so (isAnswerTo).
+          // The one that it names. Only where that is gone, whoever asks the same: the answer is refused then, and says so.
           const named = asked.filter((q) => q.fingerprint === body.fingerprint);
           const hits = named.length ? named : asked.filter((q) => asksTheSame(q, body.fingerprint));
           if (hits.length === 1) {
@@ -28477,7 +28847,7 @@ async function handleRequest(req, res) {
             if (q.kind === 'session') {
               return sendJson(res, 409, { ok: false, reason: 'unsupported', error: questionsLib.SESSION_CARD_REQUIRED });
             }
-            if (!isAnswerTo(q, body.fingerprint)) {
+            if (q.fingerprint !== body.fingerprint) {
               return sendJson(res, 409, {
                 ok: false, reason: 'changed', error: 'The same was asked twice, and one of them is over. Open the session to answer.',
               });
@@ -28564,6 +28934,7 @@ async function handleRequest(req, res) {
           }
           // A second look before the first key: the hook attempt above can take
           // seconds, and the toggles are typed into whatever is up by then.
+          await sleep(DIALOG_FRESH_MS);
           const movedMulti = await answerMovedOn(name, live);
           if (movedMulti) return sendJson(res, 409, movedMulti);
           const digits = multiToggleDigits(prompt.options, desired);
@@ -28606,27 +28977,31 @@ async function handleRequest(req, res) {
           });
         }
 
-        if (prompt.unnumbered) {
-          const r = await answerByArrows(name, live, chosen);
-          if (!r.ok) {
-            return sendJson(res, 409, { ok: false, reason: 'changed', error: r.reason, prompt, fingerprint: live });
-          }
-          await settleAnswer(name, live);
-          log(`answer: ${name} <- ${option} by arrows (${typing.withoutAddresses(chosen.label).slice(0, 60)})`);
-          return sendJson(res, 200, { ok: true, option, label: chosen.label, via: 'arrows' });
-        }
-
         const viaHook = await tryHookAnswer(name, prompt, screen.lines, { option });
         if (viaHook) {
           await settleAnswer(name, live);
           log(`answer: ${name} <- ${option} via hook (${typing.withoutAddresses(chosen.label).slice(0, 60)})`);
           return sendJson(res, 200, { ok: true, option, label: chosen.label, via: 'hook' });
         }
+        if (prompt.unnumbered) {
+          const r = await answerByArrows(name, promptFingerprint(prompt), chosen);
+          if (!r.ok) {
+            return sendJson(res, 409, { ok: false, reason: 'changed', error: r.reason, prompt, fingerprint: live });
+          }
+          typedInto(name, prompt, screen.lines);
+          await settleAnswer(name, live);
+          stillAsks.awake(name);
+          screenTickSoon();
+          log(`answer: ${name} <- ${option} by arrows (${typing.withoutAddresses(chosen.label).slice(0, 60)})`);
+          return sendJson(res, 200, { ok: true, option, label: chosen.label, via: 'arrows' });
+        }
         // The second look before the digit, the digit, and the Enter only when
         // the digit merely focused its row: typeDigit, shared with the registry's
         // keystroke fallback so the two paths cannot drift.
         const r = await typeDigit(name, live, option);
         if (!r.ok) return sendJson(res, r.status, r.body);
+        stillAsks.awake(name);
+        screenTickSoon();
         log(`answer: ${name} <- ${option} (${typing.withoutAddresses(chosen.label).slice(0, 60)})`);
         return sendJson(res, 200, { ok: true, option, label: chosen.label });
       });
@@ -28822,7 +29197,7 @@ async function handleRequest(req, res) {
       // A picture that may be under the session's folder is not "not there"
       // because tmux could not say whether the session is: 503, so the client
       // asks again instead of drawing it as missing.
-      if (!found.ok && sessHere === null) return sendErr(res, 503, 'tmux is not answering right now');
+      if (!found.ok && sessHere === null) return sendErr(res, 503, 'the sessions on the server do not answer right now. Try again in a moment');
       if (!found.ok) return sendErr(res, found.status, found.error);
 
       // Private, because the token is the only thing between this and the host's
@@ -29703,7 +30078,7 @@ async function handleRequest(req, res) {
       const body = await readJsonBody(req);
 
       const liveIds = await liveSessionIds();
-      if (liveIds === null) return sendErr(res, 503, 'tmux is not answering right now');
+      if (liveIds === null) return sendErr(res, 503, 'the sessions on the server do not answer right now. Try again in a moment');
       // Already back. Reviving again would put a SECOND Claude on one transcript,
       // and two processes appending to one jsonl is how a conversation becomes
       // unreadable to both of them. The same test every restore runs
@@ -29952,7 +30327,7 @@ async function handleRequest(req, res) {
 
       const leadTmux = projectsLib.tmuxNameFor(slug, projectsLib.LEAD_ROLE);
       const leadTaken = await sessionExists(leadTmux);
-      if (leadTaken === null) return sendErr(res, 503, 'tmux is not answering right now');
+      if (leadTaken === null) return sendErr(res, 503, 'the sessions on the server do not answer right now. Try again in a moment');
       if (leadTaken) {
         return sendJson(res, 409, { error: `a session called '${leadTmux}' already exists`, reason: 'name-taken' });
       }
@@ -30130,7 +30505,7 @@ async function handleRequest(req, res) {
         const unread = await projectsDecide('an adopt');
         if (unread) return sendErr(res, 503, unread);
         const found = await sessionExists(name);
-        if (found === null) return sendErr(res, 503, 'tmux is not answering right now');
+        if (found === null) return sendErr(res, 503, 'the sessions on the server do not answer right now. Try again in a moment');
         if (!found) return sendErr(res, 404, `there is no session called '${name}' to adopt`);
         const owner = projectOfSession(name);
         if (owner) {
@@ -30308,7 +30683,7 @@ async function handleRequest(req, res) {
         if (!description) return sendErr(res, 400, 'description is required — it is the member\'s new task');
         if (description.length > projectsLib.MAX_PROMPT) return sendErr(res, 400, `a description is at most ${projectsLib.MAX_PROMPT} characters`);
         const memberHere = await sessionExists(member.name);
-        if (memberHere === null) return sendErr(res, 503, 'tmux is not answering right now');
+        if (memberHere === null) return sendErr(res, 503, 'the sessions on the server do not answer right now. Try again in a moment');
         if (!memberHere) return sendErr(res, 409, `${member.claudeName} is not running`);
         const saved = updateProject(projectId, (proj) => {
           const x = (proj.members || []).find((y) => y.role === roleInPath);
@@ -30697,7 +31072,7 @@ async function handleRequest(req, res) {
         if (!text) return sendErr(res, 400, 'text is required');
         if (text.length > projectsLib.MAX_PROMPT) return sendErr(res, 400, 'text too long');
         const toHere = await sessionExists(to.name);
-        if (toHere === null) return sendErr(res, 503, 'tmux is not answering right now');
+        if (toHere === null) return sendErr(res, 503, 'the sessions on the server do not answer right now. Try again in a moment');
         if (!toHere) return sendErr(res, 409, `${to.claudeName} is not running`);
         const r = await enqueueSend(to.name, projectsLib.peerMessageFrame(from.claudeName, text, project), {
           automated: true, origin: 'project', kind: 'peerMessage',
@@ -30728,7 +31103,7 @@ async function handleRequest(req, res) {
             // Cannot tell: not ended, and said so — the member may well be
             // running on with no project behind it.
             if (here === null) {
-              refused.push({ name: member.name, claudeName: member.claudeName, why: 'tmux is not answering right now' });
+              refused.push({ name: member.name, claudeName: member.claudeName, why: 'the sessions on the server do not answer right now. Try again in a moment' });
               continue;
             }
             if (end === 'graceful') {
@@ -31930,6 +32305,7 @@ resolveBind().then(async (bind) => {
   for (const rec of listArchives()) if (!rec.endedAt && !rec.revivedAt) openCards.add(rec.id);
   readCutOff();
   await settleCards({ start: true }).catch((e) => log(`archive: ${e.message}`));
+  await archivedOffTheList().catch((e) => log(`archive: ${e.message}`));
   // The current runtime generation, BEFORE the restore below: every session it
   // brings back is launched under it and records it (lib/runtime.js).
   await refreshRuntimeGen('start').catch((e) => log(`runtime: could not read the generation: ${e.message}`));

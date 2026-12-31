@@ -626,7 +626,7 @@ test('when the prompt does not come back a message is given back as an error, an
     await answer(name, row);
     await wait(500);
     then(name);
-    await wait(1_500);
+    await wait(2_500);
     await message(name, `${HARM}, all of them`);
     const one = await until('the first is given back', async () => { const t = await typingOf(name); return t.lastError && t; });
     assert.match(one.lastError, GIVEN_BACK);

@@ -3,8 +3,7 @@
 // for the question it was shown with, also when the same was asked elsewhere a moment ago, and for no other.
 //
 // Why it cannot land on another's: the fingerprint of a permission has the agent and its folder in it, so an answer says itself for
-// whom it is. Nothing is told by how long ago something ended, and nothing has to be remembered. A fingerprint without that (the
-// daemon before the update sent them) counts only for what was asked before this daemon began: no newer question was shown with one.
+// whom it is. Nothing is told by how long ago something ended, and nothing has to be remembered.
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -62,15 +61,10 @@ test('while both wait each is known by its own, and its card answers it', async 
   one.end();
 });
 
-test('a fingerprint from before the update: what was asked then is answered, what is newer is not', async () => {
+test('a fingerprint that does not say who asks is no answer, however long ago that was asked', async () => {
   const s = await r.session(bashDialog(COMMAND));
   const old = ask(s, '/srv/a', { ts: Date.now() - 3600_000 / 2 });
-  const plain = fingerprintFor('permission', 'Bash', { command: COMMAND });
-  const hook = taking(old);
-  assert.equal((await yes(s, plain)).status, 200);
-  clearInterval(hook);
-  const fresh = ask(s, '/srv/b');
-  const late = await yes(s, plain);
-  assert.deepEqual([late.status, given(fresh), s.other()], [409, false, []], late.text);
-  fresh.end();
+  const late = await yes(s, fingerprintFor('permission', 'Bash', { command: COMMAND }));
+  assert.deepEqual([late.status, given(old), s.other()], [409, false, []], late.text);
+  old.end();
 });

@@ -11,7 +11,7 @@ const { world, real } = require('./archiving-rig');
 
 const scene = (what, label, fn) => test(what, async () => {
   const w = world(label);
-  try { await w.start(); await fn(w, w.r); } finally { for (const f of ['keep', 'refuse', 'nocard']) w.take(f); w.put('go'); await w.r.end(); }
+  try { await w.start(); await fn(w, w.r); } finally { for (const f of ['keep', 'refuse', 'nocard', 'late']) w.take(f); w.put('go'); await w.r.end(); }
 });
 const names = async (r) => (await r.api('/v1/sessions')).body.sessions.map((x) => x.name);
 /** It stands in the list of those that a start brings back. */
@@ -62,6 +62,82 @@ scene('the same, and the machine went down with it: archived, and the restore af
   await w.archived(s);
   await wait(2500);
   assert.ok(!(await names(r)).includes(s.name), r.log.split('\n').slice(-15).join('\n'));
+});
+
+scene('archived, and killed before the list of those to bring back was on the disk: the start leaves it out', 'arcw', async (w, r) => {
+  const [s, other] = [await w.session(), await w.session()];
+  await listed(r, s); await listed(r, other);
+  w.put('late'); w.go(s);
+  await w.wraps(s);
+  await w.archived(s);
+  await r.kill();
+  real(r, 'kill-server');
+  w.take('late');
+  assert.ok(fs.readFileSync(path.join(r.tmp, 'data', 'active-sessions.json'), 'utf8').includes(s.sid), 'the list on the disk has it still');
+  await w.start();
+  // The other one is brought back, as after every reboot, so the start has been through its list.
+  await r.until('the other one', async () => (await names(r)).includes(other.name));
+  await wait(1200);
+  assert.deepEqual([(await names(r)).includes(s.name), !!(await w.card(s)).endedAt], [false, true], r.log.split('\n').slice(-15).join('\n'));
+});
+
+/** The machine starts anew: whoever ran then is on the list of those to bring back. */
+const reboot = async (w, r) => { await r.kill(); real(r, 'kill-server'); await w.start(); };
+
+scene('opened again by hand under its name while its last words were still being copied: that one is brought back', 'arhc', async (w, r) => {
+  const [s, other] = [await w.session(), await w.session()];
+  await listed(r, s); await listed(r, other);
+  w.put('keep'); w.go(s);
+  await w.wraps(s);
+  await r.until('the end of it', () => w.has('killing'));
+  w.take(`go-${s.sid}`);
+  fs.appendFileSync(s.file, `${JSON.stringify({ type: 'user', message: { role: 'user', content: 'last words' } })}\n`);
+  w.take('keep');
+  await r.until('its end', () => !w.lives(s));
+  await r.until('the second copy', () => fs.readFileSync(w.at(`copying-${s.sid}`), 'utf8').length >= 2);
+  const again = await w.session({ sid: s.sid, name: s.name });
+  await wait(2500);   // the times are in whole seconds: its end is written well after it was opened
+  w.go(s);
+  await r.until('its card', async () => ((await w.card(s)) || {}).endedAt);
+  again.word('running'); await wait(1500); again.word('idle'); await wait(1500);
+  await listed(r, again);
+  await reboot(w, r);
+  await r.until('the other one', async () => (await names(r)).includes(other.name));
+  await wait(1200);
+  assert.ok((await names(r)).includes(s.name), r.log.split('\n').slice(-15).join('\n'));
+});
+
+scene('an older session has got its name, and the conversation was opened again in there: that one is brought back', 'arho', async (w, r) => {
+  const [s, old] = [await w.session(), await w.session()];
+  await listed(r, s); await listed(r, old);
+  await wait(1100);
+  w.go(s);
+  await w.wraps(s);
+  await w.archived(s);
+  assert.equal((await r.api(`/v1/sessions/${old.name}/rename`, { method: 'POST', body: JSON.stringify({ name: s.name }) })).status, 200);
+  await wait(1500);
+  fs.writeFileSync(path.join(r.state, s.name), JSON.stringify({ state: 'idle', sessionId: s.sid, cwd: r.tmp, ts: Date.now(), transcript: s.file }));
+  await listed(r, s);
+  await wait(1500);
+  await reboot(w, r);
+  await r.until('it again', async () => (await names(r)).includes(s.name));
+});
+
+scene('the same, and its conversation was opened again by hand under that name since: that one is brought back', 'arch', async (w, r) => {
+  const s = await w.session();
+  await listed(r, s);
+  w.go(s);
+  await w.wraps(s);
+  await w.archived(s);
+  await wait(1100);   // the two times are in whole seconds
+  const again = await w.session({ sid: s.sid, name: s.name });
+  await r.until('it in the list again', () => {
+    try { const row = JSON.parse(fs.readFileSync(path.join(r.tmp, 'data', 'active-sessions.json'), 'utf8')).sessions[s.name]; return row && row.claudeSessionId === s.sid; } catch { return false; }
+  });
+  await r.kill();
+  real(r, 'kill-server');
+  await w.start();
+  await r.until('it again', async () => (await names(r)).includes(again.name));
 });
 
 scene('killed between the card and the end, and it lives: the card is taken back, and what the archive had before is there again', 'arcl', async (w, r) => {

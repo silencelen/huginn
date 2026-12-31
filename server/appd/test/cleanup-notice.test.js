@@ -55,7 +55,7 @@ test('a report over the threshold pushes once; a second within 24 h does not; a 
   const p = r.pushes[0];
   assert.equal(p.kind, 'storage');
   assert.equal(p.title, 'Huginn server storage');
-  assert.equal(p.text, 'Disk 92% full. 38 GB can be freed — open Server storage to choose.');
+  assert.equal(p.text, 'Disk 92% full. 38 GB can be freed: open Server storage to choose.');
 
   await box.cleanupNoticeTick();
   assert.equal(r.pushes.length, 1, 'the same report is not judged twice');

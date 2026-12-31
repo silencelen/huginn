@@ -94,6 +94,7 @@ test('fable-sessions (GUARD): ticks with the same list and the file as written w
 // ---- headroom.json: a hand edit (lifted, as loop-writes-offloop lifts it) ------
 
 const { lift: liftLadder } = require('./ladder-lift');
+const stateFileLib = require('../lib/statefile');
 const planLib = require('../lib/plan');
 const headroomLib = require('../lib/headroom');
 
@@ -101,14 +102,17 @@ function headroomBox(dataDir, clock) {
   const lines = [];
   const FakeDate = class extends Date { static now() { return clock.now; } };
   const box = liftLadder(['hstate', 'saveHeadroomState', 'normalizeHeadroomState'], {
-    fs, path, sentinelsLib: require('../lib/sentinels'), keepAwakeLib: require('../lib/keepawake'),
+    fs, path, stateFileLib, sentinelsLib: require('../lib/sentinels'), keepAwakeLib: require('../lib/keepawake'),
     DATA_DIR: dataDir,
     HEADROOM_DIR: path.join(dataDir, 'headroom'),
     HEADROOM_STATE_FILE: path.join(dataDir, 'headroom.json'),
     log: (...a) => lines.push(a.join(' ')),
     Date: FakeDate,
   }, { extra: 'let headroomStateCache = null;' });
-  return { hstate: box.hstate, saveHeadroomState: box.saveHeadroomState, lines, file: path.join(dataDir, 'headroom.json') };
+  // Written off the loop (lib/statefile saveSoon): each save is waited for until it is on disk.
+  const file = path.join(dataDir, 'headroom.json');
+  const saveHeadroomState = async (st) => { box.saveHeadroomState(st); assert.equal(await stateFileLib.landed(file), true, 'the save has not landed'); };
+  return { hstate: box.hstate, saveHeadroomState, lines, file };
 }
 
 const usageBody = (frac) => ({
@@ -123,24 +127,24 @@ function stampTick(st, clock, windows) {
   st.keepAwake = { ...st.keepAwake, why: 'a 5-hour window is already running', evaluatedAt: clock.now };
 }
 
-test('headroom.json (lifted, GUARD): a hand edit is overwritten by the next real change, and by the stamps within five minutes when nothing else changes', () => {
+test('headroom.json (lifted, GUARD): a hand edit is overwritten by the next real change, and by the stamps within five minutes when nothing else changes', async () => {
   const dataDir = scratch('lwf-hr-');
   const clock = { now: Date.parse('2026-12-09T02:10:00Z') };
   const d = headroomBox(dataDir, clock);
   const st = d.hstate();
   const windows = headroomLib.windowsOf(planLib.normalizePlan(usageBody('296172')).limits);
   stampTick(st, clock, windows);
-  d.saveHeadroomState(st);
+  await d.saveHeadroomState(st);
   fs.writeFileSync(d.file, '{"hand":"edit"}\n');
   st.sentinels.STOP = { account: 'acct-a', reason: 'weekly_all 99%' };
   clock.now += 20_000;
   stampTick(st, clock, windows);
-  d.saveHeadroomState(st);
+  await d.saveHeadroomState(st);
   let disk = JSON.parse(fs.readFileSync(d.file, 'utf8'));
   assert.ok(!('hand' in disk), 'a hand edit outlived a real change');
   assert.deepEqual(disk.sentinels.STOP, { account: 'acct-a', reason: 'weekly_all 99%' });
   fs.writeFileSync(d.file, '{"hand":"edit"}\n');
-  for (let i = 0; i < 16; i++) { clock.now += 20_000; stampTick(st, clock, windows); d.saveHeadroomState(st); }
+  for (let i = 0; i < 16; i++) { clock.now += 20_000; stampTick(st, clock, windows); await d.saveHeadroomState(st); }
   disk = JSON.parse(fs.readFileSync(d.file, 'utf8'));
   assert.ok(!('hand' in disk), 'a hand edit outlived five minutes of ticks');
   assert.ok(clock.now - disk.accounts['acct-a'].readAt <= 5 * 60_000);

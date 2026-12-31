@@ -161,7 +161,7 @@ test('GET lists every parked request as a bound question; /screen carries the sa
   assert.equal(q.fallback, null);
   assert.deepEqual(q.input, { command: 'touch probe.txt', description: 'Create empty file probe.txt' });
   assert.equal(q.suggestions.length, 1);
-  assert.match(q.fingerprint, /^[0-9a-f]{12}$/);
+  assert.match(q.fingerprint, /^[0-9a-f]{32}$/);
   assert.ok(q.since > 0);
   assert.ok(!('hookId' in q) && !('pid' in q), 'server-side fields stay there');
   const { body: scr } = await api(`/v1/sessions/${name}/screen`);

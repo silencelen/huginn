@@ -176,7 +176,7 @@ test('tmux refusing to answer is 503, not "no such session" (#14)', async () => 
       method: 'POST', body: JSON.stringify({ text: 'hello', keys: ['Enter'] }),
     });
     assert.equal(503, r.status, JSON.stringify(r.body));
-    assert.match(r.body.error, /tmux is not answering/i);
+    assert.match(r.body.error, /the sessions on the server do not answer right now/i);
   } finally { fixTmux(); }
   assert.equal(true, sessionAlive(name), 'the session was alive the whole time');
 });

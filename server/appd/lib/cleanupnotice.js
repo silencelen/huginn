@@ -20,7 +20,7 @@ function noticeText(report) {
   const free = Number(report && report.reclaimableBytes) || 0;
   const head = pct === null ? '' : `Disk ${pct}% full. `;
   return free > 0
-    ? `${head}${human(free)} can be freed — open Server storage to choose.`
+    ? `${head}${human(free)} can be freed: open Server storage to choose.`
     : `${head}Open Server storage to see what fills it.`;
 }
 

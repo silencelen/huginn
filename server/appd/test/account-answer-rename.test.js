@@ -41,7 +41,7 @@ function world() {
       if (args[0] === 'send-keys') keys.push({ key: args.at(-1), at: now + LAG_MS });
       return { err: null, stdout: `${screen().join('\n')}\n`, stderr: '' };
     },
-  }, { constants: ['exitAsked', 'arrowOwed', 'ARROW_OWED_MS'], extra: `function renamed(from, actual) {\n${moves}\n}`, exports: ['renamed', 'exitAsked'] });
+  }, { constants: ['exitAsked', 'arrowOwed', 'ARROW_OWED_MS', 'DIALOG_FRESH_MS'], extra: `function renamed(from, actual) {\n${moves}\n}`, exports: ['renamed', 'exitAsked'] });
   return Object.assign(w, {
     later,
     exitAsked: fns.exitAsked,

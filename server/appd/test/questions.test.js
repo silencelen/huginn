@@ -47,7 +47,7 @@ test('every parked tool is a question: a permission, an ask confirmed by its sid
   assert.equal(list[1].agentType, 'Explore');
   assert.deepEqual(list[3].input, { plan: '# P', planFilePath: '/p.md' }, 'the plan text and file path travel');
   assert.equal(list[3].hookId, 'plan', 'the plan rides the live ExitPlanMode hook when there is one');
-  for (const x of list) assert.match(x.fingerprint, /^[0-9a-f]{12}$/);
+  for (const x of list) assert.match(x.fingerprint, /^[0-9a-f]{32}$/);
   assert.equal(new Set(list.map((x) => x.fingerprint)).size, 4, 'four different requests, four identities');
   assert.equal(list.every((x) => x.since > 0), true);
   assert.ok(!('hookId' in q.publicQuestion(list[0])), 'the hook\'s file id stays on the server');

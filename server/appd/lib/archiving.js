@@ -84,4 +84,14 @@ function unfinished(rec, live, recorded) {
   return ours || !recorded ? 'end' : null;
 }
 
-module.exports = { WORDS, wordOf, goesOn, book, unfinished };
+/**
+ * Whether [row] of the restore list is the session that the card [rec] says has ended: the list reaches the disk a moment
+ * after the card, and a daemon that was killed in between leaves the row. Not one that was opened again, by the archive
+ * (`revivedAt`) or by hand: that one was made after its archiving began (its end is written once its last words are
+ * copied), or goes by another name, or by this one since then, and its row has been written after the end.
+ */
+function endedByCard(rec, row) {
+  return !!(rec && rec.endedAt && !rec.revivedAt && row.name === rec.tmuxName && row.createdAt < rec.archivedAt && !(row.updatedAt > rec.endedAt));
+}
+
+module.exports = { WORDS, wordOf, goesOn, book, unfinished, endedByCard };

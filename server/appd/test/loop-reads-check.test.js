@@ -193,7 +193,7 @@ function listOnce() {
     sessionBorn: new Map(), panePids: new Map(), derivedStates: new Map(), previewMemo: { prune: () => { } },
     lastWorkAtAsync: async () => null, readNativeRegistry: () => [], sessionNames: { peerNameFor: () => null },
     claudeProcessOf: () => null, runtimeLib: { autoUpdate: () => ({ auto: false }) }, CYCLE_ON_DEPLOY: false,
-    restartGaveUp: new Set(), archivedIds: new Map(), startRequestSince: () => null, interruptedSince: () => null, agentRequestsOf: () => [],
+    restartGaveUp: new Set(), archivedIds: new Map(), startRequestSince: () => null, interruptedSince: () => null, withQuestionOnScreen: (_, st) => st, agentRequestsOf: () => [],
   }, {
     constants: ['contextCache', 'contextLooks', 'ccQueueTracker', 'NAME_RE'],
     extra: 'function looksInFlight() { return contextLooks.size; }', exports: ['looksInFlight'],

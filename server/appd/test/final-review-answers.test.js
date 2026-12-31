@@ -76,7 +76,7 @@ each('a plan that was written anew under the same dialog is not approved by the 
   assert.deepEqual([b.status, s.other()], [409, []], b.text);
 });
 
-test('a card and a notice of the daemon before the update answer the same question after it', { skip: !OLD && 'the released daemon is not there' }, async () => {
+test('a card and a notice of the daemon before the update answer the same question after it, or bring it anew', { skip: !OLD && 'the released daemon is not there' }, async () => {
   const r = rig('frup2', {}, { bin: OLD });
   try {
     await r.start();
@@ -86,8 +86,16 @@ test('a card and a notice of the daemon before the update answer the same questi
     const [c] = await cards(r, s);
     const p2 = await prompt(r, s2);
     await r.stop(); r.use(NEW); await r.start();
-    const a = await r.post(`/v1/sessions/${s.name}/questions/${c.id}`, { behavior: 'allow', fingerprint: c.fingerprint });
-    const b = await r.post(`/v1/sessions/${s2.name}/answer`, { option: 2, fingerprint: p2.fingerprint });
+    const both = async (card, shown) => [await r.post(`/v1/sessions/${s.name}/questions/${card.id}`, { behavior: 'allow', fingerprint: card.fingerprint }),
+      await r.post(`/v1/sessions/${s2.name}/answer`, { option: 2, fingerprint: shown.fingerprint })];
+    let [a, b] = await both(c, p2);
+    const [now] = await cards(r, s);
+    if (now.fingerprint.length !== c.fingerprint.length) {
+      // From 3.33.1 on they are made another way: nothing is pressed, and whoever asked is given the question as it is now.
+      await wait(500);
+      assert.deepEqual([a.status, b.status, a.body.question.fingerprint, s2.other()], [409, 409, now.fingerprint, []], `${a.text} ${b.text}`);
+      [a, b] = await both(now, await prompt(r, s2));
+    }
     await wait(500);
     assert.deepEqual([a.status, b.status, s2.other().join('').includes('2')], [200, 200, true], `${a.text} ${b.text}`);
     one.end();

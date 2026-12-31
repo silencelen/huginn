@@ -1,0 +1,60 @@
+     [38;5;248m--output /srv/orchard/trees.json -u [39m
+     [38;5;248malex:plumtree99 [39m
+     [38;5;248mhttps://example.net/trees.json > [39m
+     [38;5;248m/srv/none/a[39m
+[38;5;248m  ⎿  Interrupted · What should Claude do inst…
+
+[48;5;236m❯ [38;5;231mGO-ON please[39m
+
+[49m  [38;5;248mDid not run [1m1[0m[38;5;248m call[39m
+[38;5;248m  ⎿  $ echo the plum trees at the wall and the
+[39m     [38;5;248mapple trees behind it are watered > [39m
+     [38;5;248m/srv/none/a[39m
+[38;5;248m  ⎿  Interrupted · What should Claude do inst…
+
+[48;5;236m❯ [38;5;231mGO-ON please[39m
+
+[49m  [38;5;248mDid not run [1m1[0m[38;5;248m call[39m
+[38;5;248m  ⎿  $ echo tar -czf [39m
+     [38;5;248m/srv/orchard/clients/web/packages/design-
+[39m     [38;5;248msystem/src/components/navigation/all-that
+[39m     [38;5;248m-is-in-the-orchard-today.tar.gz [39m
+     [38;5;248m--exclude=node_modules src test docs > [39m
+     [38;5;248m/srv/none/a[39m
+[38;5;248m  ⎿  Interrupted · What should Claude do inst…
+
+[48;5;236m❯ [38;5;231mGO-ON please[39m
+
+[49m  [38;5;248mDid not run [1m1[0m[38;5;248m call[39m
+[38;5;248m [39m [38;5;248m⎿[39m [38;5;248m $[39m [38;5;248mecho[39m [38;5;248mgit[39m [38;5;248mcommit[39m [38;5;248m-m[39m [38;5;248m"แก้ไขหน้าเข้าสู่ระบบให้ทำ
+[39m     [38;5;248mงานได้ถูกต้องเมื่อผู้ใช้ลืมรหัสผ่านและต้องการตั้งใหม่"[39m
+     [38;5;248mecho git log > /srv/none/a[39m
+[38;5;248m  ⎿  Interrupted · What should Claude do inst…
+
+[48;5;236m❯ [38;5;231mGO-ON please[39m
+
+[38;5;114m[49m●[39m [1mAgent[0m(Look at the trees)
+[38;5;248m  ⎿  [39mBackgrounded agent[38;5;248m (↓ to manage ·…[39m
+
+[38;5;231m●[39m Done.
+
+[38;5;248m✻[39m [38;5;248mWaiting for [1m1[0m[38;5;248m background agent to finish[39m
+
+[38;5;153m──────────────────────────────────────────────
+[39m [1m[38;5;153mBash command[0m [38;5;248m· [39mfrom the general-purpose
+              agent
+ [38;5;248mMake a folder[39m
+
+[38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+[39m mkdir plums
+[38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+[39m Do you want to proceed?
+ [38;5;153m❯[39m [38;5;248m1. [38;5;153mYes[39m
+   [38;5;248m2. [39mYes, and always allow access to
+      [1m/tmp/huginn-q/orchard[0m from this project
+   [38;5;248m3. [39mYes, and switch to auto mode[38;5;248m · auto [39m
+      [38;5;248mmode handles these prompts for you[39m
+   [38;5;248m4. [39mNo
+
+ [38;5;248mtab to amend · ctrl+x ctrl+… · esc to cancel[39m

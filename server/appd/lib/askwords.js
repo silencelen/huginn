@@ -11,10 +11,12 @@
 // is answered in the app; so does a password, which a notice does not have (lib/secrets.js).
 
 const path = require('path');
-const { hideSecrets } = require('./secrets');
+const { hideSecrets, hidesAcross, HIDDEN } = require('./secrets');
+const { sentenceOf, withoutEdge, textOf, titleOf, answersFrom } = require('./drawn');
 
 const TOO_LONG = 'Too long to answer here. Open it.';
 const SECRET = 'A password or key is hidden here. Open it to answer.';
+const UNSAID = 'Open it to see what it is about.';
 /** The words that only a notice may begin a row with. */
 const OURS_RE = /^\s*(?:It waits|Too long to answer|A password or key is|(?:A helper w|W)ants to|Nobody answered a helper|A helper's question)/i;
 /** So much of a command goes into a push, which other people's servers carry: no more than ever did. */
@@ -96,15 +98,32 @@ function given(q) {
   return all.length === 1 && isStr(all[0][1]) ? all[0][1] : all.map(([k, v]) => `${k}: ${say(v)}`).join('\n');
 }
 
+const NOTE_ROOM = 240;
+/**
+ * What Claude Code says over its question of why it asks (`note`), as a row. It may name a part of the command. That it deletes files
+ * (`removes`) is said before the command, and in fewer words. `secret`: a part of it is not said, for the password in it (lib/pane.js remarks).
+ */
+function noteRow(note, removes = false) {
+  const lines = isStr(note) ? note.split('\n').filter((l) => !(removes && /^Dangerous rm operation\b/.test(l))) : [];
+  const secret = lines.includes(HIDDEN);
+  const said = hideSecrets(clean(lines.filter((l) => l !== HIDDEN).join(' ')).text).replace(/\s+/g, ' ').trim();
+  return { row: cut(said, NOTE_ROOM), whole: said.length <= NOTE_ROOM && !secret, secret };
+}
+
+/** The same for the card in an app, where all of the command stands under it: a line for each remark. */
+const NOTE_SECRET = 'What Claude Code says of it has a password or key in it. The Screen tab shows it.';
+const noteInApp = (note) => note.split('\n').map((l) => (l === HIDDEN ? NOTE_SECRET : l)).join('\n');
+
 /**
  * The text of a permission request's notice, and whether that is all somebody needs who answers it there (`whole`).
  */
-function notice(q, { removes = q.removes === true, waitsUntil = q.waitsUntil } = {}) {
+function notice(q, { removes = q.removes === true, waitsUntil = q.waitsUntil, note = q.note } = {}) {
   const i = q.input || {};
   const about = given(q);
   const s = about ? start(about, { mark: about === i.command ? '$' : '>' }) : { rows: [], whole: true, secret: false };
-  const rows = [wants(q, { removes }), ...s.rows, s.secret ? SECRET : s.whole ? null : TOO_LONG, waits(waitsUntil)];
-  return { text: rows.filter(Boolean).join('\n'), whole: s.whole && !s.secret };
+  const why = noteRow(note, removes);
+  const rows = [wants(q, { removes }), ...s.rows, why.row, s.secret || why.secret ? SECRET : s.whole && why.whole ? null : TOO_LONG, waits(waitsUntil)];
+  return { text: rows.filter(Boolean).join('\n'), whole: s.whole && !s.secret && why.whole };
 }
 
 /** So much is said of it in a row of a list; and no more than this is looked at for it. */
@@ -128,21 +147,78 @@ function line(q, { removes = q.removes === true } = {}) {
 }
 
 const TITLE_RE = /^\s*Bash command(\s·\s.*)?$/;
+const RULE_RE = /^╌{10,}$/;
+const COUNT_RE = / {2,}\d{1,3} of \d{1,3}$/;
 /**
- * As line(), of a command whose request is not known any more, by its dialog alone: `region`, its rows from the rule over it on, and the
- * `block` of its command among them (lib/permhook.js). Null where that is no dialog about a command.
+ * A dialog of Claude Code's own in the words it is drawn with, where nobody knows its request, or not any more. `region`: its rows from the
+ * border over it on (lib/permhook.js). `title`, and `helper`, whether one of those asks; `under`, the lines between the title and the first
+ * rule; `asks`, its question: the last thing over the answers, with a blank row over it where anything else is said there. Null where its border
+ * is out of sight: nobody can say then what else stands over it.
  */
+function dialogOf(region) {
+  const rows = String(region || '').split('\n').map((r) => r.trimEnd());
+  const first = answersFrom(rows);
+  const at = rows.findIndex((r, k) => k > 0 && r.trim());
+  if (!/^─{20,}$/.test(rows[0]) || at < 0 || at >= first) return null;
+  const wide = rows[0].length;
+  const { title, by, rows: high } = titleOf([rows[at].replace(COUNT_RE, ''), ...rows.slice(at + 1, first)]);
+  const rules = rows.map((r, k) => (k > at && k < first && RULE_RE.test(r) ? k : 0)).filter(Boolean);
+  const under = rules.length ? rows.slice(at + high, rules[0]).filter((r) => r.trim()) : [];
+  let from = first;
+  while (from - 1 > (rules.at(-1) || at) && rows[from - 1].trim()) from--;
+  return { title, wide, helper: !!by, under: under.length ? textOf(under, wide) : [], asks: sentenceOf(rows.slice(from, first), wide - 2) };
+}
+
+/**
+ * Of a dialog about a command that very command: the `block` of its rows (lib/permhook.js). ⚠ IN THOSE ROWS: two of them may be one line
+ * or two, and a command that is read as the end of the remark over it gets a yes (lib/drawn.js). `read`: in the lines that they most likely
+ * are, for where nobody answers it.
+ */
+function dialogCommand(region, block, { read = false } = {}) {
+  const d = dialogOf(region);
+  if (!d || d.title !== 'Bash command' || block == null) return null;
+  const drawn = block.split('\n');
+  return { toolName: 'Bash', input: { command: (read ? textOf(drawn, d.wide) : withoutEdge(drawn).rows).join('\n') }, agentId: d.helper ? 'helper' : null };
+}
+
+/** As line(), and as notice(), of a command's dialog alone. */
 function dialogLine(region, block, { removes = false } = {}) {
-  const rows = String(region || '').split('\n');
-  const title = rows.slice(0, 4).map((r) => TITLE_RE.exec(r)).find(Boolean);
-  if (!title || block == null || !/^─{20,}$/.test(rows[0].trim())) return null;
-  // The dialog breaks a row that is too long for it in the middle of a word: one that goes to its edge goes on in the next.
-  const wide = rows[0].trim().length;
-  const command = block.split('\n').map((r) => r.replace(/^\s*│ ?/, ' ')).reduce((all, r) => {
-    const last = all.at(-1);
-    return last !== undefined && last.trimEnd().length >= wide - 1 ? [...all.slice(0, -1), last.trimEnd() + r.replace(/^ /, '')] : [...all, r];
-  }, []).map((r) => r.replace(/^ /, '')).join('\n');
-  return line({ toolName: 'Bash', input: { command }, agentId: title[1] ? 'helper' : null }, { removes });
+  const q = dialogCommand(region, block, { read: true });
+  return q && (hidesAcross(q.input.command) ? wants(q, { removes }) : line(q, { removes }));
+}
+function dialogNotice(region, block, { removes = false, waitsUntil, note } = {}) {
+  const drawn = dialogCommand(region, block);
+  if (!drawn || !hidesAcross(drawn.input.command)) return drawn && notice(drawn, { removes, waitsUntil, note });
+  // It is answered in the app: so here it may be read, for as much of it as is no password.
+  const read = dialogCommand(region, block, { read: true });
+  const said = hidesAcross(read.input.command) ? null : notice(read, { removes, waitsUntil, note });
+  if (said && said.text.split('\n').includes(SECRET)) return said;
+  return { text: [wants(read, { removes }), noteRow(note, removes).row, SECRET, waits(waitsUntil)].filter(Boolean).join('\n'), whole: false };
+}
+
+/** The questions of Claude Code's that say by themselves what they are for: a file. Of any other that stands over it in the dialog. */
+const NAMES_IT_RE = /^Do you want to (?:make this edit to|insert this cell into|delete this cell from|create|overwrite) (\S.*)\?$/;
+/** Of a dialog about a file: its question, and the path or whatever else the dialog says of it where that is more than the name. Null where it is about something else. */
+function dialogFile(region, { waitsUntil, note } = {}) {
+  const d = dialogOf(region);
+  const asks = d && NAMES_IT_RE.exec(d.asks);
+  if (!asks) return null;
+  const one = clean(d.asks);
+  const s = start(d.under.filter((l) => l !== asks[1]).join('\n'), { mark: '>' });
+  const why = noteRow(note);
+  const whole = s.whole && !one.odd && why.whole;
+  const rows = [d.helper ? 'A helper asks:' : null, one.text, ...(s.rows[0] === '> ' ? [] : s.rows), why.row, s.secret || why.secret ? SECRET : whole ? null : TOO_LONG, waits(waitsUntil)];
+  return { text: rows.filter(Boolean).join('\n'), whole: whole && !s.secret };
+}
+
+/** Of a question no more is said anywhere than its first signs (lib/pane.js QUESTION_MAX): a password far behind those needs no look. */
+const ASK_LOOK = 4_000;
+/** Is a password in a question of the model's own, which its dialog has broken into rows? */
+function asksWithSecret(region) {
+  const rows = String(region || '').split('\n').map((r) => r.trimEnd());
+  const said = rows.slice(1, Math.max(1, answersFrom(rows))).map((r) => r.replace(/^\s*│ ?/, '')).filter((r) => r.trim());
+  let signs = 0;
+  return hidesAcross(said.filter((r) => { const near = signs < ASK_LOOK; signs += r.length; return near; }).join('\n'));
 }
 
 const squash = (s) => String(s).replace(/\s+/g, '');
@@ -179,4 +255,4 @@ function bodyWords(prompt, { command = null } = {}) {
   return { body: rows.join('\n') };
 }
 
-module.exports = { wants, notice, line, dialogLine, row, bodyWords, endsWith, clock, TOO_LONG, SECRET };
+module.exports = { wants, notice, noteInApp, line, dialogOf, dialogLine, dialogNotice, dialogFile, asksWithSecret, row, bodyWords, endsWith, clock, TOO_LONG, SECRET, NOTE_SECRET, UNSAID };

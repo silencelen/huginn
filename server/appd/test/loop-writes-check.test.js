@@ -168,18 +168,22 @@ test('GUARD 2 (accounts): ten passes of one login write nothing new; a re-login 
 // ---- 3. headroom.json ---------------------------------------------------------
 
 const { lift: liftLadder } = require('./ladder-lift');
+const stateFileLib = require('../lib/statefile');
 
 function headroomBox(dataDir, clock) {
   const FakeDate = class extends Date { static now() { return clock.now; } };
   const box = liftLadder(['hstate', 'saveHeadroomState', 'normalizeHeadroomState'], {
-    fs, path, sentinelsLib: require('../lib/sentinels'), keepAwakeLib: require('../lib/keepawake'),
+    fs, path, stateFileLib, sentinelsLib: require('../lib/sentinels'), keepAwakeLib: require('../lib/keepawake'),
     DATA_DIR: dataDir,
     HEADROOM_DIR: path.join(dataDir, 'headroom'),
     HEADROOM_STATE_FILE: path.join(dataDir, 'headroom.json'),
     log: () => { },
     Date: FakeDate,
   }, { extra: 'let headroomStateCache = null;' });
-  return { hstate: box.hstate, saveHeadroomState: box.saveHeadroomState, file: path.join(dataDir, 'headroom.json') };
+  // Written off the loop (lib/statefile saveSoon): each save is waited for until it is on disk.
+  const file = path.join(dataDir, 'headroom.json');
+  const saveHeadroomState = async (st) => { box.saveHeadroomState(st); assert.equal(await stateFileLib.landed(file), true, 'the save has not landed'); };
+  return { hstate: box.hstate, saveHeadroomState, file };
 }
 
 test('GUARD 3 (headroom.json): every field a restart reads back is on disk after the tick that changed it, the stamps moving too; no copy of the state carries the memory of what is on disk', async () => {
@@ -193,7 +197,7 @@ test('GUARD 3 (headroom.json): every field a restart reads back is on disk after
     st.accounts['acct-a'] = { ...a, readAt: clock.now };
     st.keepAwake = { ...st.keepAwake, evaluatedAt: clock.now };
   };
-  for (let i = 0; i < 4; i++) { stamp(); d.saveHeadroomState(st); }
+  for (let i = 0; i < 4; i++) { stamp(); await d.saveHeadroomState(st); }
   const changes = [
     ['a hold armed', (s) => { s.sentinels['STOP-FABLE'] = { account: 'acct-a', reason: 'weekly_fable 100%' }; },
       (r) => r.sentinels['STOP-FABLE'] && r.sentinels['STOP-FABLE'].reason === 'weekly_fable 100%'],
@@ -211,7 +215,7 @@ test('GUARD 3 (headroom.json): every field a restart reads back is on disk after
   for (const [what, change, seen] of changes) {
     stamp();
     change(st);
-    d.saveHeadroomState(st);
+    await d.saveHeadroomState(st);
     const back = headroomBox(dataDir, clock).hstate(); // a crash right after this tick, then a start
     assert.ok(seen(back), `${what}: not on disk after the tick that changed it`);
     assert.equal(back.accounts['acct-a'].readAt, clock.now, `${what}: the write carries its tick's stamps`);
@@ -221,7 +225,7 @@ test('GUARD 3 (headroom.json): every field a restart reads back is on disk after
     const c = copy(st);
     assert.ok(!Object.prototype.hasOwnProperty.call(c, '__onDisk'), `${how} carries the memory of what is on disk`);
     c.mode = `copy-${how}`;
-    d.saveHeadroomState(c);
+    await d.saveHeadroomState(c);
     assert.equal(JSON.parse(fs.readFileSync(d.file, 'utf8')).mode, `copy-${how}`, `${how}: a changed copy is not on disk`);
   }
 });

@@ -23,17 +23,17 @@ function watcher() {
   const clock = { ms: T0 };
   class FakeDate extends Date { static now() { return clock.ms; } }
   let saved = { enabled: true, mode: 'always', sent: {}, prev: null, delivered: 0, lastAt: null };
-  const world = { row: {}, questions: [], lines: null, back: [], pushed: [], reach: true };
+  const world = { row: {}, others: [], questions: [], lines: null, back: [], pushed: [], reach: true, waited: [], later: () => {} };
   const copy = (o) => JSON.parse(JSON.stringify(o));
   const { fns } = lift(['alertTickInner'], {
     Date: FakeDate, restarts: new Map(), log: () => {}, STATE_DIR: '/nowhere',
-    listSessions: async () => [{ name: 'planner', attachedClients: 0, ...world.row }],
+    listSessions: async () => (world.rows !== undefined ? world.rows : [{ name: 'planner', attachedClients: 0, ...world.row }, ...world.others]),
     chatStates: () => [], chatAsksNow: () => ({}), headroomFacts: () => ({}), digest,
     decideAlerts: alertsLib.decideAlerts, routeAlerts: alertsLib.routeAlerts, telegramText: alertsLib.telegramText,
     pruneSent: alertsLib.pruneSent, carryRunStarts: alertsLib.carryRunStarts,
     projectSessions: alertsLib.projectSessions, carryProjectBursts: alertsLib.carryProjectBursts,
     captureScreen: async () => (world.lines ? { lines: world.lines } : null),
-    accountDialogUp: () => false,
+    accountDialogUp: () => false, DIALOG_LATE_MS: 700, sleep: async (ms) => { world.waited.push(ms); world.later(); },
     permhook: { ...permhook, handedBack: () => world.back },
     questionsFor: () => world.questions, questionsLib,
     promptFor: (_, lines) => { const p = detectPrompt(lines); return { prompt: p && { ...p, fingerprint: promptFingerprint(p) } }; },
@@ -42,9 +42,12 @@ function watcher() {
     loadAlertState: () => copy(saved), saveAlertState: (st) => { saved = copy(st); },
   });
   let at = T0;
+  world.passes = (ms) => { at += ms; };
   world.tick = async (state, more = {}) => { world.row = { state, ...more }; clock.ms = at; at += 10_000; await fns.alertTickInner(copy(saved)); };
   return world;
 }
+/** A dialog that is about to be drawn. */
+const NOTHING = ['● Done.', '', '─'.repeat(60), '❯ ', '─'.repeat(60)];
 const asks = (command, more = {}) => ({
   ...questionsLib.buildQuestions({ now: T0, requests: [{ v: 1, id: `${T0}000000-7`, pid: 7, sessionId: 's', tool: 'Bash', input: { command }, ts: T0, agentId: null }] })[0], ...more,
 });
@@ -59,6 +62,74 @@ test('a command that runs out: the words, the command, the time, and the time as
   assert.equal(p.text, 'Wants to run a command that deletes files\n$ rm -f "$X"/home/*\nIt waits until 16:59.');
   assert.deepEqual(p.options.map((o) => o.label), ['Yes', 'No']);
   assert.equal(p.waitsUntil, until);
+});
+
+test('what is asked before its dialog is drawn is looked at once more: only that says that something is deleted', async () => {
+  const removes = 'rm -f "$X"/home/*';
+  for (const [late, words] of [[true, 'Wants to run a command that deletes files'], [false, 'Wants to run a command']]) {
+    const w = watcher();
+    await w.tick('running');
+    w.questions = [asks(removes)];
+    w.lines = NOTHING;
+    if (late) w.later = () => { w.lines = dialog(removes); w.questions = [asks(removes, { removes: true })]; };
+    await w.tick('attention');
+    assert.deepEqual([w.waited, w.pushed.map((p) => p.text)], [[700], [`${words}\n$ ${removes}`]]);
+  }
+  // Nothing to wait for where the dialog stands there already, and where nobody can look.
+  for (const lines of [dialog(removes), null]) {
+    const w = watcher();
+    await w.tick('running');
+    Object.assign(w, { questions: [asks(removes)], lines });
+    await w.tick('attention');
+    assert.deepEqual([w.waited, w.pushed.length], [[], 1]);
+  }
+});
+
+test('those that draw no question yet are looked at again together, after one wait', async () => {
+  const w = watcher();
+  w.others = ['plums', 'pears', 'figs'].map((name) => ({ name, attachedClients: 0, state: 'running' }));
+  await w.tick('running');
+  for (const o of w.others) o.state = 'attention';
+  w.lines = NOTHING;
+  w.later = () => { w.lines = dialog('npm test'); };
+  await w.tick('attention');
+  assert.deepEqual(w.waited, [700]);
+  assert.deepEqual(w.pushed.map((p) => [p.subject, p.options.length]), [['planner', 2], ['plums', 2], ['pears', 2], ['figs', 2]]);
+});
+
+test('of what is over before its dialog is drawn nothing is said, and what was said before is taken back', async () => {
+  const w = watcher();
+  await w.tick('running');
+  // Another hook of the user's own answers it, for one.
+  const over = () => { w.row.state = 'running'; w.questions = []; };
+  Object.assign(w, { questions: [asks('npm test')], lines: NOTHING, later: over });
+  await w.tick('attention');
+  await w.tick('running');
+  assert.deepEqual([w.waited, w.pushed], [[700], []]);
+  // Its run goes on as if nothing had been, and the end of that is told.
+  w.passes(alertsLib.LONG_RUN_MS);
+  await w.tick('idle');
+  assert.deepEqual(w.pushed.map((p) => [p.kind, p.ranForMs]), [['session_finished', alertsLib.LONG_RUN_MS + 30_000]]);
+
+  w.pushed.length = 0;
+  Object.assign(w, { questions: [asks('npm test')], lines: dialog('npm test'), later: () => {} });
+  await w.tick('attention');
+  Object.assign(w, { questions: [two('npm test', 'npm run build')[1]], lines: NOTHING, later: over });
+  await w.tick('attention');
+  assert.deepEqual(w.pushed.map((p) => p.kind), ['session_attention']);
+  await w.tick('running');
+  assert.deepEqual(w.pushed.map((p) => p.kind), ['session_attention', 'session_resolved']);
+});
+
+test('a session that is gone after that wait, or a list that cannot be read, is no trouble', async () => {
+  for (const [rows, said] of [[[], []], [null, ['session_attention']]]) {
+    const w = watcher();
+    await w.tick('running');
+    w.lines = NOTHING;
+    w.later = () => { w.rows = rows; };
+    await w.tick('attention');
+    assert.deepEqual(w.pushed.map((p) => p.kind), said);
+  }
 });
 
 test('a long command is not answered from the notice', async () => {
@@ -81,7 +152,7 @@ test('a helper\'s question that went back unanswered is said once, with the dial
   await w.tick('attention', { helperAsks: true });
   assert.equal(w.pushed.length, 1);
   assert.equal(w.pushed[0].text, `${questionsLib.HELPER_ASKS}\nA helper wants to run a command\n$ touch probe2.txt`);
-  assert.equal(w.pushed[0].options.length, 4);
+  assert.deepEqual(w.pushed[0].options.map((o) => o.number), [1, 3, 4], 'the second goes on in the next row: it is not whole');
   await w.tick('running');
   assert.deepEqual(w.pushed.slice(1).map((p) => p.kind), ['session_resolved']);
 });
@@ -92,7 +163,7 @@ test('where the screen asks something else, the helper\'s command does not stand
   w.lines = fixture('agents/bash-from-agent-90');
   w.back = [{ id: '1', tool: 'Bash', input: { command: 'rm -rf build' }, agentId: 'a1', ts: T0, at: T0 }];
   await w.tick('attention', { helperAsks: true });
-  assert.equal(w.pushed[0].text, `${questionsLib.HELPER_ASKS}\nDo you want to proceed?`);
+  assert.equal(w.pushed[0].text, `${questionsLib.HELPER_ASKS}\nA helper wants to run a command\n$ touch probe2.txt`);
 });
 
 test('a session that a refused question stopped is said once, without answers, and taken back when it goes on', async () => {
@@ -146,6 +217,28 @@ test('the same words asked again are another question', async () => {
   assert.equal(w.pushed.length, 2);
 });
 
+/** The same dialog as one of several: its place in the line stands in the corner, where there is room for it. */
+const counted = (command, count, width = 60) => dialog(command, { width }).map((l) => (l === ' Bash command' ? `${l}${count.padStart(width - 2 - l.length)}` : l));
+
+test('two helpers that want the very same are each told of, once, whatever comes to wait meanwhile', async () => {
+  const same = 'npm test';
+  const [a, b] = two(same, same);
+  const c = { ...asks('rm -rf build'), id: `${T0}000002-9`, hookId: `${T0}000002-9` };
+  for (const [what, ...looks] of [
+    ['counted', [[a], dialog(same)], [[a, b], counted(same, '1 of 2')], [[a, b, c], counted(same, '1 of 3')], [[b, c], counted(same, '2 of 3')], [[b, c], counted(same, '2 of 3')]],
+    ['both from the first look on', [[a, b], counted(same, '1 of 2')], [[a, b], counted(same, '1 of 2')], [[b], counted(same, '2 of 2')], [[b], counted(same, '2 of 2')]],
+    ['in a window without room for the count', [[a, b], dialog(same, { width: 24 })], [[a, b], dialog(same, { width: 24 })], [[b], dialog(same, { width: 24 })], [[b], dialog(same, { width: 24 })]],
+    ['with no hook that knows them', [[], counted(same, '1 of 2')], [[], counted(same, '1 of 3')], [[], counted(same, '2 of 3')], [[], counted(same, '2 of 4')], [[], dialog(same, { width: 24 })]],
+    ['of a version that does not count', [[a, b], dialog(same)], [[a, b], dialog(same)], [[b], dialog(same)], [[b], dialog(same)]],
+  ]) {
+    const w = watcher();
+    await w.tick('running');
+    for (const [questions, lines] of looks) { w.questions = questions; w.lines = lines; await w.tick('attention'); }
+    assert.equal(w.pushed.length, 2, `${what}: ${JSON.stringify(w.pushed.map((p) => p.text))}`);
+    for (const p of w.pushed) assert.match(p.text, /\$ npm test$/, what);
+  }
+});
+
 test('nothing new: another width, the caret, a second one behind it, a pane or a hook that went away', async () => {
   const w = watcher();
   await w.tick('running');
@@ -161,6 +254,30 @@ test('without a hook the screen says it: another command is another question', a
   await w.tick('running');
   for (const c of ['npm test', 'npm test', 'npm run all']) { w.lines = dialog(c); await w.tick('attention'); }
   assert.equal(w.pushed.length, 2);
+});
+
+test('where Claude Code alone tells of its needs, the next dialog is no news before it is known whether anybody has to be told of it', async () => {
+  const need = (at, lines, run = 'a') => ({ need: { run, at, seen: lines && { shown: detectPrompt(lines, { shown: true }).shown, place: null, last: at } } });
+  const [first, next] = [dialog('mkdir plums'), dialog('mkdir pears')];
+  const w = watcher();
+  await w.tick('running');
+  w.lines = first;
+  await w.tick('attention', need(1, first));
+  assert.equal(w.pushed.length, 1);
+  // Somebody has answered it there, and sits before the next one. A look at the screen has not seen that yet.
+  w.lines = next;
+  for (const had of [first, null]) await w.tick('attention', need(1, had));
+  assert.equal(w.pushed.length, 1);
+  // Nobody has answered that for six seconds: so says Claude Code.
+  await w.tick('attention', need(2, next));
+  assert.deepEqual(w.pushed.map((p) => p.text.split('\n').at(-1)), ['$ mkdir plums', '$ mkdir pears']);
+  await w.tick('attention', need(2, next));
+  await w.tick('attention', need(7, next, 'b'));
+  assert.equal(w.pushed.length, 2, 'another daemon counts them anew');
+  // What the look itself has read is told.
+  w.lines = first;
+  await w.tick('attention', need(7, first, 'b'));
+  assert.equal(w.pushed.length, 3);
 });
 
 test('a next question that reached nobody is told by the next look', async () => {
@@ -187,4 +304,39 @@ test('a helper\'s question on the screen is told, not the one another helper ask
   await w.tick('attention', { helperAsks: true });
   assert.match(w.pushed[0].text, /touch probe2/);
   assert.doesNotMatch(w.pushed[0].text, /build/);
+});
+
+test('nor the one that the session asks itself, which waits behind it and is told of when it has its turn', async () => {
+  const w = watcher();
+  await w.tick('running');
+  w.lines = fixture('agents/bash-from-agent-90');
+  w.back = [{ id: '1', tool: 'Bash', input: { command: 'touch probe2.txt' }, agentId: 'a1', ts: T0, at: T0 }];
+  w.questions = [asks('rm -rf build')];
+  await w.tick('attention', { helperAsks: true });
+  assert.match(w.pushed[0].text, /touch probe2/);
+  assert.doesNotMatch(w.pushed[0].text, /build/);
+  assert.notEqual(w.pushed[0].fingerprint, w.questions[0].fingerprint, 'and the answer is to that one');
+  // Answered there: its request goes on being there while the command runs.
+  w.lines = fixture('agents/bash-from-agent-90').map((l) => l.replace('touch probe2.txt', 'rm -rf build'));
+  await w.tick('attention', { alike: { turnOf: () => 0, isDone: (id) => id === '1' } });
+  assert.match(w.pushed[1].text, /rm -rf build/);
+  assert.equal(w.pushed[1].fingerprint, w.questions[0].fingerprint);
+});
+
+test('whose dialog it is says the second look, where the first came before it was drawn: the other one is still told of when it has its turn', async () => {
+  const w = watcher();
+  await w.tick('running');
+  const [helpers, own] = ['touch probe2.txt', 'rm -rf build'].map((c) => fixture('agents/bash-from-agent-90').map((l) => l.replace('touch probe2.txt', c)));
+  w.lines = NOTHING;
+  w.back = [{ id: '1', tool: 'Bash', input: { command: 'touch probe2.txt' }, agentId: 'a1', ts: T0, at: T0 }];
+  w.questions = [asks('rm -rf build')];
+  w.later = () => { w.lines = helpers; };
+  await w.tick('attention', { helperAsks: true });
+  assert.equal(w.waited.length, 1);
+  await w.tick('attention', { helperAsks: true });
+  w.back = [];
+  w.lines = own;
+  await w.tick('attention');
+  await w.tick('attention');
+  assert.deepEqual(w.pushed.map((p) => /build/.test(p.text)), [false, true]);
 });

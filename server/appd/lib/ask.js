@@ -13,6 +13,9 @@
 
 const { drawnTurned } = require('./pane');
 
+/** So much of a question and of an answer is kept of what the hook wrote down. */
+const QUESTION_MAX = 1000;
+const LABEL_MAX = 200;
 /** Clip a string, tolerating non-strings. */
 function clip(s, n) { return String(s == null ? '' : s).slice(0, n); }
 /** Collapse internal whitespace so a wrapped label compares to an unwrapped one. */
@@ -48,13 +51,13 @@ function parseAskSidecar(obj) {
       if (!Array.isArray(q.options) || q.options.length < 2) return null;
       for (const o of q.options.slice(0, 8)) {
         if (!o || typeof o.label !== 'string' || !o.label.trim()) return null;
-        const opt = { label: clip(o.label, 200) };
+        const opt = { label: clip(o.label, LABEL_MAX) };
         if (typeof o.description === 'string' && o.description.trim()) opt.description = clip(o.description, 500);
         if (typeof o.preview === 'string' && o.preview.trim()) opt.preview = clip(o.preview, 4000);
         options.push(opt);
       }
     }
-    const qq = { question: clip(q.question, 1000), kind, multiSelect: kind === 'choice' && !!q.multiSelect, options };
+    const qq = { question: clip(q.question, QUESTION_MAX), kind, multiSelect: kind === 'choice' && !!q.multiSelect, options };
     if (typeof q.header === 'string' && q.header.trim()) qq.header = clip(q.header, 24);
     if (typeof q.description === 'string' && q.description.trim()) qq.description = clip(q.description, 500);
     if (kind === 'text' && typeof q.placeholder === 'string' && q.placeholder.trim()) qq.placeholder = clip(q.placeholder, 200);
@@ -115,9 +118,12 @@ function matchQuestion(paneOpts, q) {
  * ⚠ NEVER ONTO ROWS WITHOUT NUMBERS. The tool's have them. A question without is Claude Code's own (which account the
  * session goes on with, whether the folder is trusted), and a sidecar left behind by a session that was killed would
  * put the model's words over it.
+ *
+ * ⚠ NOR ONTO A DIALOG OF CLAUDE CODE'S OWN (`own`, lib/pane.js). A question may wait behind a helper's permission, and "Yes" is an answer
+ * to both: its words stood over the other's command, and a Yes to them let that run.
  */
 function fuseAskPrompt(panePrompt, sidecar) {
-  if (!panePrompt || panePrompt.unnumbered || !Array.isArray(panePrompt.options) || !panePrompt.options.length) return null;
+  if (!panePrompt || panePrompt.unnumbered || panePrompt.own || !Array.isArray(panePrompt.options) || !panePrompt.options.length) return null;
   if (!sidecar || !Array.isArray(sidecar.questions) || !sidecar.questions.length) return null;
   const paneOpts = panePrompt.options;
 
@@ -225,6 +231,6 @@ function parsePlanSidecar(obj, { whole = false } = {}) {
 }
 
 module.exports = {
-  parseAskSidecar, fuseAskPrompt, askGoesOn, degradedAskCard, parsePlanSidecar,
+  QUESTION_MAX, LABEL_MAX, parseAskSidecar, fuseAskPrompt, askGoesOn, degradedAskCard, parsePlanSidecar,
   labelsMatch, collapse,
 };

@@ -60,7 +60,7 @@ test('it is offered as a question, each row under its whole label', () => {
   assert.deepEqual(p.options, LABELS.map((label, i) => ({ number: i + 1, label, selected: i === 0 })));
   assert.equal(p.unnumbered, true, 'answered with arrow keys: a digit does nothing in it');
   assert.equal(p.multiSelect, false);
-  assert.match(p.bodyDigest, /^[0-9a-f]{12}$/);
+  assert.match(p.bodyDigest, /^[0-9a-f]{32}$/);
 });
 
 /** The same frame with the caret on row n. */

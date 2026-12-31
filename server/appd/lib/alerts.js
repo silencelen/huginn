@@ -409,7 +409,7 @@ function decideAlerts(prev, next, sent, now, prevAt = 0) {
     // notification per exchange — the fastest way to get the whole app muted. The
     // threshold is what separates "I am working in this session" from "I left it
     // running and walked away", and only the second one is worth an interruption.
-    if (state === 'idle' && before === 'running') {
+    if (state === 'idle' && before === 'running' && !own(next.interrupted, name)) {
       const since = Number((prev.sessionsSince || {})[name]) || 0;
       const ranForMs = since ? now - since * 1000 : 0;
       // Withheld when a terminal was attached while it ran: someone was sitting

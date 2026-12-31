@@ -218,7 +218,8 @@ test('one that stands in the box among other words: nothing is typed behind it, 
   assert.deepEqual(s.typed(), []);
   // Somebody clears the box, in the Screen tab.
   await R.post(`/v1/sessions/${s.name}/keys`, { keys: ['C-u'] });
-  await R.until('the other two', () => s.typed().length >= 2);
+  // Its text is there a moment before the server has taken it off its list.
+  await R.until('the other two', async () => s.typed().length >= 2 && (await held(s)).length < 2);
   assert.deepEqual(s.typed(), ['only tomorrow', 'and this']);
   assert.deepEqual((await held(s)).map((e) => [e.id, e.inBox]), [['aaaaaaaaaaaa', undefined]]);
   assert.deepEqual([(await take(s, 'aaaaaaaaaaaa')).ok, (await take(s, more)).result], [true, 'already_delivered']);

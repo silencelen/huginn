@@ -86,8 +86,11 @@ function ageTree(p, ageDays, now = Date.now()) {
   age(p, ageDays, now);
 }
 
+// Newer gits tidy a repository by themselves after a commit, in the background: a lock of theirs came and went while a test
+// walked the folder (ENOENT on .git/objects/maintenance.lock, CI, 2026-12-31).
 const GIT_ENV = {
   GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
+  GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: 'maintenance.auto', GIT_CONFIG_VALUE_0: 'false', GIT_CONFIG_KEY_1: 'gc.auto', GIT_CONFIG_VALUE_1: '0',
   GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'user@example.com',
   GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'user@example.com',
 };

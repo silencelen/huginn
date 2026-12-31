@@ -77,11 +77,20 @@ const BLOCK_RE = /(-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----)[A-Za-z0-9+/=\s]+/g;
 const LOOKED_AT = 64_000;
 const NOT_SURE = 4_000;
 
+/**
+ * A command goes on in the next row after a `\`: to the shell that is a blank, and so it is to every pattern here. `curl \`, `-u alex:x`
+ * was no command of curl's, and `--password \`, `x` no password. SEAM is a blank that nobody types.
+ */
+const SEAM = '\u205f';
+const SEAMS_RE = /[ \t]*\\\r?\n[ \t]*|\u205f/g;
+
 /** `text` without its secrets; the very same text when there are none. One that is longer than LOOKED_AT ends before that, with `…`. */
 function hideSecrets(text) {
   if (typeof text !== 'string' || !text) return text;
   if (text.length > LOOKED_AT) return `${hideSecrets(text.slice(0, LOOKED_AT)).slice(0, -NOT_SURE).replace(/[\uD800-\uDBFF]$/, '')}…`;
-  let out = text;
+  const seams = [];
+  // No value has a blank in it, and so none of those is lost with one.
+  let out = text.replace(BLOCK_RE, `$1${HIDDEN}`).replace(SEAMS_RE, (s) => { seams.push(s); return SEAM; });
   const put = (all, before, value) => (PATH_RE.test(value) ? all : `${before}${HIDDEN}`);
   for (const re of VALUES) out = out.replace(re, put);
   out = out.replace(SOME_KEY_RE, (all, before, value) => (looksLikeKey(value) && !NO_SECRET_RE.test(before) ? put(all, before, value) : all))
@@ -90,7 +99,18 @@ function hideSecrets(text) {
   for (const [program, re] of OPTIONS) out = out.replace(program, (cmd) => cmd.replace(re, put));
   out = out.replace(IN_URL_RE, `$1${HIDDEN}`).replace(CURL_RE, (cmd) => cmd.replace(OF_CURL_RE, put));
   for (const re of KEYS) out = out.replace(re, `$1${HIDDEN}`);
-  return out.replace(BLOCK_RE, `$1${HIDDEN}`);
+  return seams.length ? out.replace(/\u205f/g, () => seams.shift()) : out;
+}
+
+/**
+ * ⚠ ROWS MAY HAVE BEEN ONE LINE, and then half a password stands in each: one half is hidden, and the other nobody knows for one. So the
+ * rows in `said` are looked through as one row as well, with a blank at every joint, and from each of them on without: is there more to hide?
+ */
+function hidesAcross(said) {
+  const rowsOf = (s) => s.split('\n').map((r) => r.trim()).filter(Boolean);
+  const joined = (rows) => [rows.join(' '), ...rows.map((_, k) => rows.slice(k).join(''))];
+  const left = joined(rowsOf(hideSecrets(said)));
+  return left.length > 2 && joined(rowsOf(said)).some((one, k) => hideSecrets(one) !== left[k]);
 }
 
 /** The same of all that a notice says: its title, its text, its question and its answers. */
@@ -101,4 +121,4 @@ function hideInNotice(a) {
   return out;
 }
 
-module.exports = { hideSecrets, hideInNotice, HIDDEN };
+module.exports = { hideSecrets, hidesAcross, hideInNotice, HIDDEN };

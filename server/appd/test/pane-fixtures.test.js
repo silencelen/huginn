@@ -187,7 +187,7 @@ test('every live dialog capture carries a body digest', () => {
     'switch-model-confirm-80.txt', 'trust-dialog-80.txt', 'trust-dialog-unnumbered-80.txt',
     'fable-consent-80.txt', 'ask-simple-v2-80.txt']) {
     const p = detectPrompt(load(f));
-    assert.match(String(p && p.bodyDigest), /^[0-9a-f]{12}$/, f);
+    assert.match(String(p && p.bodyDigest), /^[0-9a-f]{32}$/, f);
   }
 });
 

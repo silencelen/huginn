@@ -70,6 +70,17 @@ const MAX_MEMBERS = 12;
 /** How many projects one host keeps. MAX_PADS' number, MAX_PADS' argument. */
 const MAX_PROJECTS = 64;
 
+/** How long a member goes on being counted once nobody looks at the project's page any more (huginn-appd sharedOverview). */
+const COUNT_KEEP_MS = Math.max(50, Number(process.env.HUGINN_APPD_PROJECT_COUNT_KEEP_MS) || 3 * 3600_000);
+/** And how long after a look at the page somebody is taken to be there: a page on screen asks every 5 s, one behind another tab every 30 s. */
+const COUNT_SEEN_MS = 15_000;
+
+/** Whether a count that was last asked for at `at` goes on: `now` while somebody looks, true after that, and false when it is given up. */
+function stillCounted(at, now = Date.now()) {
+  const since = Math.abs(now - at);
+  return since < COUNT_KEEP_MS && (since < COUNT_SEEN_MS ? 'now' : true);
+}
+
 const KINDS = ['software', 'infra', 'hardware', 'docs', 'research', 'other'];
 const STATUSES = ['drafting', 'proposed', 'active', 'paused', 'archived'];
 
@@ -363,7 +374,8 @@ in the app; huginn creates the sessions and tells you their exact names.
 
 Before the block, tell the owner in one or two plain sentences that the proposal
 is ready and that nothing starts until they approve it: in the huginn app, open
-Projects, this project, and press Spawn (or run \`huginn projects spawn ${slug}\`).
+Projects, this project, and press Start them (in an older app: Spawn),
+or run \`huginn projects spawn ${slug}\`.
 The app draws the block itself as a card, so those sentences are the only words
 of yours the owner reads about it.
 
@@ -1754,6 +1766,15 @@ async function rollupMembersAsync(members, opts) {
  * injectable so the cap can be asserted without waiting it out. Resolves
  * `{rows, pending}`: the rows as rollupMembers returns them, `pending` on the
  * members the cap left behind, and how many those are.
+ *
+ * ⚠ A WALK THAT WAS GIVEN UP HAS COUNTED NOTHING. It ends with
+ * NOT_WANTED once nobody asks any more, and that landed like an answer: no
+ * numbers, not `pending`, and remembered for as long as the transcript did not
+ * grow. A member of 1.4 GB stood there with no cost, and the project's total was
+ * without it and did not say so. Now it stays pending and is asked about again. So
+ * does one whose walk failed: a read error had taken away the number it had. All of
+ * them are asked for as of this look: the ones behind the first `limit` do not go on
+ * for hours of their own, and once one was given up no other is begun.
  */
 async function rollupMembersConcurrent(members, opts) {
   const { cache, overview, limit = 4, capMs = Infinity, setTimer = setTimeout, clearTimer = clearTimeout } = opts;
@@ -1770,13 +1791,17 @@ async function rollupMembersConcurrent(members, opts) {
   const asks = plan.asks.length <= Math.max(1, limit) ? plan.asks
     : plan.asks.map((ask) => ({ ask, left: leftToRead(ask, cache) }))
       .sort((a, b) => a.left - b.left).map((x) => x.ask);
+  const at = Date.now();
   let next = 0;
   let landed = 0;
   const worker = async () => {
     while (next < asks.length) {
       const ask = asks[next++];
-      let o = null;
-      try { o = await overview(ask.member.transcript, ask.member.sessionId); } catch { o = null; }
+      let o;
+      try { o = await overview(ask.member.transcript, ask.member.sessionId, at); } catch (e) {
+        if (e && e.code === 'NOT_WANTED') break;
+        continue;
+      }
       rollupLand(plan, ask, o, cache);
       landed += 1;
     }
@@ -1908,6 +1933,8 @@ function dashboardMemberRows(rows, ctx = {}) {
     over -= take;
   }
   shared.forEach((m, i) => { m.spendShare = units[i] / SHARE_UNITS; });
+  // Of a whole that is not known yet nobody has a share: the first one counted had "100% of the spend".
+  if ((rows || []).some((r) => r && r.pending)) for (const m of members) m.spendShare = null;
   return members;
 }
 
@@ -2261,6 +2288,7 @@ function sortProjects(list) {
 }
 
 module.exports = {
+  stillCounted,
   MAX_NAME, MAX_BRIEF, MAX_PROMPT, MAX_MEMBERS, MAX_PROJECTS, MEMBER_STARTUP_GRACE_S,
   KINDS, STATUSES, TRANSITIONS, LEAD_ROLE, RESERVED_SLUGS,
   MODELS, EFFORTS, MODES, MANIFEST_CONTRACT, CONTRACT_SUMMARY,

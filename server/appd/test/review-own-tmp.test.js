@@ -9,6 +9,11 @@ const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 
 const OWN = path.join(__dirname, 'own-tmp.sh');
+/** Has a shell run [lines] in a run of its own whose temp folder is in [p]. */
+const inRun = (p, lines, ...args) => {
+  const file = path.join(p, 'lines.sh'); fs.writeFileSync(file, lines);
+  return spawnSync('bash', [OWN, 'sh', file, ...args], { encoding: 'utf8', env: { ...process.env, TMPDIR: p } });
+};
 function parent(t, tag = 'rvown-') {
   const p = fs.mkdtempSync(path.join(os.tmpdir(), tag));
   t.after(() => fs.rmSync(p, { recursive: true, force: true }));
@@ -63,7 +68,7 @@ test('another account gets to what a test lets it have, but does not see what el
 
 /** A test whose daemon has no Claude Code of its own would find the machine's: the run says so, and does not pass. */
 test('a run in which Claude Code was asked for does not pass, and its version may be asked', (t) => {
-  const run = (code) => spawnSync('bash', [OWN, 'sh', '-c', code], { encoding: 'utf8', env: { ...process.env, TMPDIR: parent(t) } });
+  const run = (lines) => inRun(parent(t), lines);
   const version = run('claude --version');
   assert.deepEqual([version.status, /Claude Code/.test(version.stdout)], [0, true]);
   const asked = run('claude -p hello; exit 0');
@@ -76,7 +81,7 @@ test('what outlives the run, and what runs as another account, finds no other Cl
   const p = parent(t); fs.chmodSync(p, 0o711);
   const env = { ...process.env, TMPDIR: p };
   const late = path.join(p, 'late'); const go = path.join(p, 'go');
-  assert.equal(spawnSync('bash', [OWN, 'sh', '-c', '(while [ ! -e "$1" ]; do sleep 0.05; done; command -v claude > "$2.new"; mv "$2.new" "$2") > /dev/null 2>&1 & exit 0', 'sh', go, late], { env }).status, 0);
+  assert.equal(inRun(p, '(while [ ! -e "$1" ]; do sleep 0.05; done; command -v claude > "$2.new"; mv "$2.new" "$2") > /dev/null 2>&1 & exit 0', go, late).status, 0);
   assert.deepEqual(fs.readdirSync(p).filter((f) => f.startsWith('huginn-test.')), [], 'the folder of the run is gone');
   fs.writeFileSync(go, '');
   for (let i = 0; i < 200 && !fs.existsSync(late); i++) await new Promise((ok) => setTimeout(ok, 25));

@@ -53,7 +53,9 @@ const sessionreq = require('./sessionreq');
 const askwords = require('./askwords');
 const permhook = require('./permhook');
 const { alwaysAllow } = require('./alwaysallow');
-const { detectPrompt } = require('./pane');
+const { detectPrompt, QUESTION_MAX } = require('./pane');
+const { lookAt } = require('./alike');
+const askLib = require('./ask');
 
 const STALE_AFTER_MS = 2000;          // a pane-backed request this old with an idle composer was answered by hand
 const PLAN_TTL_MS = 24 * 60 * 60 * 1000;
@@ -65,8 +67,11 @@ const DEFAULT_DENY = 'The owner declined this from huginn.';
 // plan mode?" / "Claude wants to exit plan mode" with "Yes, and switch to default
 // (ask each time) for this session" / "No" — no plan text and no feedback row, so
 // there feedback reaches Claude only through the hook.
-const PLAN_DIALOG_RE = /tell claude what to change|keep planning/i;
-const PLAN_QUESTION_RE = /exit plan mode|ready to code/i;
+//
+// ⚠ THE WHOLE LABEL, AND THE WHOLE QUESTION: a folder may be called `keep planning` and a file `ready to code.sh`, and what was asked of
+// those was told as "The plan is ready", with a Yes under it.
+const PLAN_DIALOG_RE = /^(?:tell claude what to change|(?:no, )?keep planning)$/i;
+const PLAN_QUESTION_RE = /^(?:exit plan mode|ready to code)\?$/i;
 
 const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 
@@ -88,8 +93,11 @@ function kindOf(tool) {
   return 'permission';
 }
 
+/** The letters of a fingerprint, as many as those of what is read off a pane (pane.js). */
+const PRINT = 32;
+
 function fingerprintFor(kind, tool, input) {
-  return createHash('sha1').update(JSON.stringify([kind, tool, canon(input)])).digest('hex').slice(0, 12);
+  return createHash('sha256').update(JSON.stringify([kind, tool, canon(input)])).digest('hex').slice(0, PRINT);
 }
 
 /**
@@ -97,8 +105,8 @@ function fingerprintFor(kind, tool, input) {
  * folder. Two helpers may want the same command in two folders, one after the other, and the answer to a notice has nothing but this
  * to say for which it is.
  */
-const askedBy = (asked, r) => createHash('sha1')
-  .update(JSON.stringify([asked, (r && typeof r.agentId === 'string' && r.agentId) || null, (r && typeof r.cwd === 'string' && r.cwd) || null])).digest('hex').slice(0, 12);
+const askedBy = (asked, r) => createHash('sha256')
+  .update(JSON.stringify([asked, (r && typeof r.agentId === 'string' && r.agentId) || null, (r && typeof r.cwd === 'string' && r.cwd) || null])).digest('hex').slice(0, PRINT);
 
 /** The fingerprint of a request as its hook wrote it down. */
 function printOf(r) {
@@ -214,7 +222,7 @@ function sessionQuestion(r) {
     mcpServer: 'huginn',
     input,
     suggestions: null,
-    // ⚠ A FULL sha256 CONTENT TOKEN, not the 12-hex truncated digest the other
+    // ⚠ A FULL sha256 CONTENT TOKEN, not the shortened digest the other
     // kinds use (fifth security scan 2026-11-03, F1, CWE-328): the requester
     // writes the file the owner's Start re-reads, so the binding must survive a
     // birthday search. sessionreq.contentToken over {directory, prompt, name}.
@@ -234,7 +242,7 @@ function sessionQuestion(r) {
 /** What the apps are sent: the hook's file id stays server-side, and so does the rest of a long plan, until it is asked for. */
 function publicQuestion(q) {
   const { hookId, whole, asked, ...pub } = q;   // eslint-disable-line no-unused-vars
-  return pub;
+  return pub.note ? { ...pub, note: askwords.noteInApp(pub.note) } : pub;
 }
 
 /** More than this of a plan is sent to nobody. */
@@ -253,7 +261,7 @@ function wholePlan(q) {
 /** A short identity of the whole list, folded into the screen hash so a long poll wakes when it changes. */
 function digest(questions) {
   if (!questions || !questions.length) return '';
-  return createHash('sha1')
+  return createHash('sha256')
     .update(questions.map((q) => `${q.id}:${q.bound ? 1 : 0}:${q.fingerprint}`).join('|'))
     .digest('hex').slice(0, 8);
 }
@@ -421,6 +429,8 @@ function sessionAnswer(q, body) {
 /** Is this pane prompt the ExitPlanMode approval dialog, in either of its shapes? */
 function isPlanPrompt(prompt) {
   if (!prompt || !Array.isArray(prompt.options)) return false;
+  // The words of a question are the model's own, and so are its answers.
+  if (prompt.source === 'hook' || prompt.asks || permhook.drawsAskRows(prompt)) return false;
   const yes = prompt.options.some((o) => /^yes\b/i.test(String(o.label || '')));
   if (!yes) return false;
   if (prompt.options.some((o) => PLAN_DIALOG_RE.test(String(o.label || '')))) return true;
@@ -484,7 +494,7 @@ function describe(q) {
     const specs = Array.isArray(q.input.questions) ? q.input.questions : [];
     return specs[0] && typeof specs[0].question === 'string' ? specs[0].question : 'Claude is asking a question';
   }
-  if (q.kind === 'plan') return 'Plan ready — approve to continue';
+  if (q.kind === 'plan') return PLAN_READY;
   if (q.kind === 'session') {
     const who = q.requester && q.requester.sessionName ? `session ${q.requester.sessionName}`
       : q.requester && q.requester.chatId ? 'a chat' : 'Claude';
@@ -505,18 +515,75 @@ function noticeOf(q) {
   return q && q.kind === 'permission' ? askwords.notice(q) : { text: describe(q), whole: true };
 }
 
+const PLAN_READY = 'The plan is ready. Approve it to go on.';
+const PROCEED = 'Do you want to proceed?';
+/** Words of somebody else's, and that they are not all there is. */
+const cutShort = (text) => ({ text: [text, askwords.TOO_LONG].filter(Boolean).join('\n'), whole: false, options: [] });
+/** Is all of the model's own question known, whose words are `prompt.question`? `drawn`: the same as its rows have it. */
+function askWhole(prompt, drawn, region) {
+  if (prompt.source === 'hook') return prompt.question.length < askLib.QUESTION_MAX;
+  // One that is drawn in the way of today has its title over it, unless that is out of sight.
+  const today = drawn.options.some((o) => /^type something else$/i.test(o.label));
+  return prompt.question.length < QUESTION_MAX && (!today || permhook.hasAskTitle(region));
+}
+/**
+ * The same for a dialog that only the pane tells of: nobody knows its request, or there are several. `prompt` (lib/pane.js, with its `body`),
+ * the pane's `lines` and the `requests` that wait or were handed back, to `{text, whole, options}`.
+ *
+ * ⚠ NO ANSWER GOES OUT THAT IS ONLY THE BEGINNING OF ONE ("Yes, allow reading from"): somebody would give leave for what they cannot
+ * see. And none at all where the notice does not say, or not to its end, what it is for.
+ */
+function paneNotice(prompt, lines, requests = []) {
+  const drawn = detectPrompt(lines) || prompt;
+  const region = permhook.dialogRegion(lines);
+  const hook = prompt.source === 'hook';
+  const begun = hook ? prompt.options.filter((o) => o.label.length >= askLib.LABEL_MAX).map((o) => o.number) : drawn.begun || [];
+  const several = prompt.multiSelect || prompt.questionCount > 1 || (prompt.headers || []).length > 1;
+  const all = prompt.options.filter((o) => !o.extra && !permhook.isAskRow(o));
+  const options = several ? [] : all.filter((o) => !begun.includes(o.number)).map(({ number, label }) => ({ number, label }));
+  // ⚠ SOME OF THE ANSWERS ARE NONE: nobody would know that there is another. Only a permission has two that say it all.
+  const each = several || options.length === all.length;
+  if (hook || drawn.asks || permhook.drawsAskRows(prompt)) {
+    if (!hook && askwords.asksWithSecret(region)) return { text: askwords.SECRET, whole: false, options: [] };
+    return prompt.question && askWhole(prompt, drawn, region) && each ? { text: prompt.question, whole: true, options } : cutShort(prompt.question);
+  }
+  if (isPlanPrompt(prompt)) return { text: PLAN_READY, whole: true, options: options.filter((o) => !PLAN_DIALOG_RE.test(o.label)) };
+  const yesAndNo = (list) => list.some((o) => o.label === 'Yes') && list.some((o) => /^No\b/.test(o.label));
+  // No permission: a dialog that says all of it in its answers ("Yes, switch to Sonnet 5.6").
+  if (!yesAndNo(all)) return each ? { text: prompt.question || '', whole: true, options } : cutShort(prompt.question);
+  // The command itself, where one of those that wait is the very one that stands there; or else what can be read of it.
+  const known = requests.map((r) => ({ ...r, tool: r.tool || r.toolName, toolName: r.toolName || r.tool })).filter((r) => permhook.matchesPrompt(r, prompt, region, { sure: true }));
+  const same = known.length > 0 && known.every((r) => r.input.command === known[0].input.command);
+  const said = same ? askwords.notice({ ...known[0], agentId: (askwords.dialogOf(region) || {}).helper }, prompt)
+    : askwords.dialogNotice(region, permhook.dialogCommandBlock(region), prompt);
+  // There is more to a command than its dialog draws, or it is drawn in another order than it is in.
+  if (said && said.whole && !same && prompt.bodyCut) return cutShort(said.text);
+  const it = said || askwords.dialogFile(region, prompt);
+  if (it) return it.whole && !yesAndNo(options) ? cutShort(it.text) : { ...it, options: it.whole ? options : [] };
+  const asks = askwords.row((askwords.dialogOf(region) || prompt).asks || prompt.question || '');
+  return { text: `${/^Do you want to /i.test(asks) ? asks : PROCEED}\n${askwords.UNSAID}`, whole: false, options: [] };
+}
 /** The same in one line, for the row of the session in a list. */
+function paneLine(prompt, lines) {
+  if (isPlanPrompt(prompt)) return PLAN_READY;
+  const region = permhook.dialogRegion(lines);
+  if ((prompt.asks || permhook.drawsAskRows(prompt)) && askwords.asksWithSecret(region)) return askwords.SECRET;
+  const file = askwords.dialogFile(region) && askwords.dialogOf(region).asks;
+  return askwords.dialogLine(region, permhook.dialogCommandBlock(region), prompt) || askwords.row(file || prompt.question);
+}
+
+/** What noticeOf says, in one line. */
 const lineOf = (q) => (q && q.kind === 'permission' ? askwords.line(q) : askwords.row(describe(q)));
 
 /**
  * One line of what happened, then the question, for a helper's request that went back to Claude Code unanswered (#65).
- * `requests`: those that the session's screen shows, whose question is `prompt`; of more than one, or none, only that is said.
+ * `requests`: those that the session's screen shows, whose question is `prompt`; of more than one, or none, what the pane says of it (`said`).
  */
 const HELPER_ASKS = 'Nobody answered a helper in time. It asks in the session now.';
 const HELPER_STOPPED = "A helper's question was refused, and the whole session stopped. Send it a message to go on.";
-function handedBackNotice(requests, prompt) {
-  if (requests.length !== 1) return { text: [HELPER_ASKS, prompt.question].filter(Boolean).join('\n'), whole: true };
-  const n = askwords.notice({ ...requests[0], toolName: requests[0].tool }, { removes: prompt.removes === true, waitsUntil: prompt.waitsUntil });
+function handedBackNotice(requests, prompt, said = { text: prompt.question, whole: true }) {
+  if (requests.length !== 1) return { text: [HELPER_ASKS, said.text].filter(Boolean).join('\n'), whole: said.whole };
+  const n = askwords.notice({ ...requests[0], toolName: requests[0].tool }, { removes: prompt.removes === true, waitsUntil: prompt.waitsUntil, note: prompt.note });
   return { text: `${HELPER_ASKS}\n${n.text}`, whole: n.whole };
 }
 
@@ -528,37 +595,60 @@ function handedBackNotice(requests, prompt) {
 /**
  * What a session asks now, so that it can be compared with what was said of it (anotherAsked): `id`, the request the pane shows or
  * the only one there is, and `shown`, the dialog (lib/pane.js shownOf). `had`: what was known a look ago, which goes on where
- * this one does not say.
+ * this one does not say. `place`: its place in the line of those that wait, where the dialog says so: two may ask for the very same.
+ * `need`: which of the needs that Claude Code told of itself (lib/stillasks.js), for what cannot be read, and what the last look has `seen` of it.
  *
  * @param questions the registry's list (buildQuestions)
  * @param lines     the pane, or null
  * @param back      the helpers' requests that were handed back
+ * @param alike     what is known of the ones before it (lib/alike.js of): `turnOf(look)`, how many that look so have gone, which is its `turn`, and
+ *                  `isDone(id)`: that request was answered on the screen, and is there only until its command has run
  */
-function askedNow(questions, lines, back = [], had = null) {
+function askedNow(questions, lines, back = [], had = null, need = null, alike = null) {
   let prompt = null;
   try { prompt = lines ? detectPrompt(lines, { shown: true }) : null; } catch { /* unreadable */ }
   const region = prompt ? permhook.dialogRegion(lines) : '';
   // A plan has no request at first, and a request holds one question: so what is asked is a part of which it is.
   const which = (id, tool, input) => `${kindOf(tool) === 'plan' ? 'plan' : id}:${fingerprintFor(kindOf(tool), tool, input || {})}`;
-  const all = [...questions.map((q) => ({ id: q.planCut ? `plan:${q.fingerprint}` : which(q.id, q.toolName, q.input), tool: q.toolName, input: q.input })),
-    ...back.map((r) => ({ id: which(r.id, r.tool, r.input), tool: r.tool, input: r.input }))];
+  const { place = null, counted = false } = (prompt && prompt.line) || {};
+  const { turnOf = () => 0, isDone = () => false } = alike || {};
+  const [handed, own] = [back.filter((r) => !isDone(r.id)), questions.filter((q) => !isDone(q.hookId))];
+  // Those that were handed back asked before all others.
+  const all = [...handed.map((r) => ({ id: which(r.id, r.tool, r.input), tool: r.tool, input: r.input })),
+    ...own.map((q) => ({ id: q.planCut ? `plan:${q.fingerprint}` : which(q.id, q.toolName, q.input), tool: q.toolName, input: q.input }))];
   const on = prompt ? all.filter((r) => permhook.matchesPrompt(r, prompt, region)) : [];
   // One helper asks in the background while another's question is on the screen: that one is what is asked here.
-  const only = questions.length === 1 && !(questions[0].agentId && back.length) ? all[0] : null;
-  const now = { id: on.length === 1 ? on[0].id : !on.length && only ? only.id : null, shown: (prompt && prompt.shown) || null };
-  return !had || anotherAsked(had, now) ? now : { id: now.id || had.id || null, shown: now.shown || had.shown || null };
+  const only = own.length === 1 && !(own[0].agentId && handed.length) ? all.at(-1) : null;
+  // Of several alike the dialog is that of the one that has waited longest. Where they are counted, their place says so without a guess.
+  const its = on.length === 1 || (on.length && !counted) ? on[0] : on.length ? null : only;
+  const now = { id: its ? its.id : null, shown: (prompt && prompt.shown) || null, place, turn: prompt ? turnOf(lookAt(prompt)) : null,
+    ...(need ? { need: { run: need.run, at: need.at } } : {}) };
+  if (!had) return now;
+  if (!anotherAsked(had, now)) {
+    return { ...now, id: now.id || had.id || null, shown: now.shown || had.shown || null, place: now.place || had.place || null,
+      turn: Number.isFinite(had.turn) ? Math.max(had.turn, now.turn) : now.turn };
+  }
+  // Another dialog, and still the need of before: somebody may sit there and have answered just now. The next look says whether anybody is needed.
+  return need && !otherNeed(had, now) && (!need.seen || anotherAsked(need.seen, now)) ? had : now;
 }
+
+/** Are these two needs? Another daemon's have other numbers. */
+const otherNeed = (was, now) => !!(was.need && now.need) && was.need.run === now.need.run && was.need.at !== now.need.at;
 
 /** Is `now` another question than `was`? Only where that is known: whatever is not, is the same. */
 function anotherAsked(was, now) {
   if (!was || !now) return false;
+  // They look the same, and one that did has gone in between.
+  if (Number.isFinite(was.turn) && now.turn > was.turn && was.shown === now.shown) return true;
   if (was.id && now.id) return was.id !== now.id;
-  return !!(was.shown && now.shown) && was.shown !== now.shown;
+  if (was.place && now.place && was.place !== now.place) return true;
+  if (was.shown && now.shown && was.shown !== now.shown) return true;
+  return otherNeed(was, now);
 }
 
 module.exports = {
   askedNow, anotherAsked,
-  noticeOf, lineOf, handedBackNotice, HELPER_STOPPED, HELPER_ASKS,
+  noticeOf, paneNotice, paneLine, lineOf, handedBackNotice, HELPER_STOPPED, HELPER_ASKS,
   buildQuestions, sessionQuestion, publicQuestion, wholePlan, digest, decisionFor, fingerprintFor, askedBy, printOf, canon, deepEqual, kindOf,
   isPlanPrompt, planApproveRow, planFeedbackRow, notificationButtons, buttonAnswer, describe,
   STALE_AFTER_MS, DEFAULT_DENY, SESSION_CARD_REQUIRED,

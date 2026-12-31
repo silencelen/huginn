@@ -407,7 +407,7 @@ function classifyOutcome({ err = null, stdout = '', stderr = '' } = {}) {
 /**
  * Fold a finished spawn back into the record.
  *
- * `ok` bumps the counters — "kept awake 3× today" counts landed pings, not
+ * `ok` bumps the counters — "started by Huginn 3× today" counts landed pings, not
  * attempts, or the Status line quietly inflates on a host where the CLI is
  * missing. `hold` leaves `lastAt` where [noteFired] put it, which is what stops
  * the next tick trying again for five hours. `retry` puts `lastAt` back where it

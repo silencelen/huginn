@@ -163,7 +163,7 @@ if [ -z "$event" ] && [ -n "$payload" ] && command -v jq >/dev/null 2>&1; then
   event="$(printf '%s' "$payload" | jq -r '.hook_event_name // empty' 2>/dev/null)"
 fi
 
-icon=; st=
+icon=; st=; news=; was=; noted=
 case "$event" in
   # PostToolUseFailure (the tool threw) and PermissionDenied (auto mode refused
   # it) end a tool call like PostToolUse does; the turn goes on.
@@ -177,6 +177,12 @@ case "$event" in
     fi
     case "$ntype" in
       idle_prompt) icon="$ICON_IDLE"; st=idle ;;
+      # These only tell something: that a sign-in worked, that somebody has just answered.
+      # Nobody is needed, so there is no note below and the title stays. The word is
+      # `attention` as before, which holds what is sent; `was` in the file is the word
+      # before it, and that is what huginn-appd tells people.
+      auth_success|elicitation_complete|elicitation_response|agent_completed|quota_auto_resume_fired)
+                   st=attention; news=1 ;;
       *)           icon="$ICON_NEEDYOU"; st=attention ;;
     esac ;;
   SessionEnd) icon=""; st= ;;           # Claude exited to the shell -> drop the indicator
@@ -226,10 +232,21 @@ fi
 # marker below and PostCompact puts it back: mid-turn that state is `running` and
 # nothing changes; idle, it is `idle`. A manual /compact only ever runs between
 # turns. A marker older than appd's own five-minute limit is not trusted.
+# That somebody is needed comes back with the time it was said (`was`, the marker's
+# second line): it may have been answered since, and is no news.
 STATE_DIR="${HUGINN_CLAUDE_STATE_DIR:-/run/huginn-claude-state}"
 COMPACT_DIR="$STATE_DIR/.compacting"
+NEEDS_DIR="$STATE_DIR/.needs"
+# The word as it stands, with its time, or the one that it stands for (`was`). Of this
+# conversation only.
+_word_now() {
+  local sid
+  command -v jq >/dev/null 2>&1 || return 0
+  sid="$(printf '%s' "$payload" | jq -r '.session_id // empty' 2>/dev/null)"
+  jq -c --arg sid "$sid" 'select(.sessionId == $sid) | .was // ({state, ts} + (if .noted then {noted} else {} end))' "$STATE_DIR/$sess" 2>/dev/null
+}
 _fresh_marker() { [ -n "$(find "$COMPACT_DIR/$sess" -mmin -5 2>/dev/null)" ]; }
-prior=
+prior=; prior_was=
 case "$event" in
   PreCompact)
     trig=
@@ -241,17 +258,20 @@ case "$event" in
     elif [ -r "$STATE_DIR/$sess" ]; then
       prior="$(jq -r '.state // empty' "$STATE_DIR/$sess" 2>/dev/null)" || prior=
       [ -n "$prior" ] || prior="$(head -c 32 "$STATE_DIR/$sess" 2>/dev/null | tr -d '[:space:]')"
+      [ "$prior" = attention ] && was="$(_word_now)"
       # A second PreCompact for the same compaction finds the first one's
       # `running`; the first one's finding stands.
       if [ "$prior" = running ] && [ -s "$COMPACT_DIR/$sess" ] && _fresh_marker; then
-        prior="$(head -c 16 "$COMPACT_DIR/$sess" 2>/dev/null)"
+        prior="$(sed -n 1p "$COMPACT_DIR/$sess" 2>/dev/null)"
+        was="$(sed -n 2p "$COMPACT_DIR/$sess" 2>/dev/null)"
       fi
-    fi ;;
+    fi
+    prior_was="$was"; was= ;;
   PostCompact)
     if _fresh_marker; then
-      case "$(head -c 16 "$COMPACT_DIR/$sess" 2>/dev/null)" in
+      case "$(sed -n 1p "$COMPACT_DIR/$sess" 2>/dev/null)" in
         idle)      icon="$ICON_IDLE"; st=idle ;;
-        attention) icon="$ICON_NEEDYOU"; st=attention ;;
+        attention) icon="$ICON_NEEDYOU"; st=attention; was="$(sed -n 2p "$COMPACT_DIR/$sess" 2>/dev/null)" ;;
       esac
     fi ;;
 esac
@@ -274,6 +294,21 @@ if [ -n "$st" ]; then
   # files this run creates; the chmod fixes a directory an earlier run left 0755.
   umask 077
   mkdir -p "$STATE_DIR" 2>/dev/null && chmod 700 "$STATE_DIR" 2>/dev/null
+  # That somebody is needed is noted beside the word, and before it: the next event of
+  # any helper writes over the word, often within a second, while the question goes on
+  # standing. In auto mode, where Claude Code calls no PermissionRequest hook for what
+  # it asks, nothing else tells of it. huginn-appd says when it is over
+  # (server/appd/lib/stillasks.js), by the screen of this `pane`. `bg`: a background job,
+  # whose screen is not in this tmux session.
+  if [ "$event" = Notification ] && [ "$st" = attention ] && [ -z "$news" ] && command -v jq >/dev/null 2>&1; then
+    tmpf="$NEEDS_DIR/$sess.$$.tmp"
+    mkdir -p "$NEEDS_DIR" 2>/dev/null && chmod 700 "$NEEDS_DIR" 2>/dev/null
+    printf '%s' "$payload" | jq -c --arg bg "$bg_job" --arg pane "${TMUX_PANE:-}" \
+      '{v:1, sessionId:(.session_id // null), ts:(now*1000|floor), type:(.notification_type // null)}
+       + (if $bg != "" then {bg:true} elif $pane != "" then {pane:$pane} else {} end)' > "$tmpf" 2>/dev/null \
+      && mv -fT "$tmpf" "$NEEDS_DIR/$sess" 2>/dev/null && noted=1
+    rm -f "$tmpf" 2>/dev/null
+  fi
   # ⚠ `ts` IS MILLISECONDS, and it used to be seconds. The daemon's send queue
   # compares this stamp against a queued message's `Date.now()`, so a whole-second
   # stamp could never release an entry queued in the SAME second — up to 999 ms of
@@ -292,10 +327,13 @@ if [ -n "$st" ]; then
     # bare word is only ever the first record of a session whose payload jq
     # could not read. (`*.tmp`, as before: _bg_session and appd's sweep skip it.)
     tmpf="$STATE_DIR/$sess.$$.tmp"
+    [ -n "$news" ] && was="$(_word_now)"
     # `job` only from a background job: what finds its file again after a fork.
-    if printf '%s' "$payload" | jq -c --arg st "$st" --arg job "$bg_job_id" \
+    if printf '%s' "$payload" | jq -c --arg st "$st" --arg job "$bg_job_id" --arg noted "$noted" --argjson was "${was:-null}" \
       '{state:$st, sessionId:(.session_id // null), transcript:(.transcript_path // null), cwd:(.cwd // null), ts:(now*1000|floor)}
-       + (if $job != "" then {job:$job} else {} end)' \
+       + (if $job != "" then {job:$job} else {} end)
+       + (if $noted != "" then {noted:true} else {} end)
+       + (if $was != null then {was:$was} else {} end)' \
       > "$tmpf" 2>/dev/null; then
       mv -fT "$tmpf" "$STATE_DIR/$sess" 2>/dev/null || rm -f "$tmpf" 2>/dev/null
     else
@@ -306,7 +344,7 @@ if [ -n "$st" ]; then
     printf '%s\n' "$st" > "$STATE_DIR/$sess" 2>/dev/null
   fi
 else
-  rm -f "$STATE_DIR/$sess" "$STATE_DIR/$sess.tmp" 2>/dev/null
+  rm -f "$STATE_DIR/$sess" "$STATE_DIR/$sess.tmp" "$NEEDS_DIR/$sess" 2>/dev/null
 fi
 
 # --- compaction marker ------------------------------------------------------
@@ -326,7 +364,7 @@ case "$event" in
   PreCompact)
     umask 077
     mkdir -p "$COMPACT_DIR" 2>/dev/null && chmod 700 "$COMPACT_DIR" 2>/dev/null
-    printf '%s' "$prior" > "$COMPACT_DIR/$sess" 2>/dev/null ;;
+    printf '%s\n%s' "$prior" "$prior_was" > "$COMPACT_DIR/$sess" 2>/dev/null ;;
   PostCompact|Stop|SessionEnd)
     rm -f "$COMPACT_DIR/$sess" 2>/dev/null ;;
 esac
@@ -447,7 +485,7 @@ if command -v jq >/dev/null 2>&1; then
   esac
 fi
 
-[ -n "$tty" ] && [ -w "$tty" ] || exit 0
+[ -n "$tty" ] && [ -w "$tty" ] && [ -z "$news" ] || exit 0
 
 if [ -n "$icon" ]; then title="$icon $sess"; else title="$sess"; fi
 

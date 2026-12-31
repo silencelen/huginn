@@ -176,7 +176,7 @@ function validateRegistration(raw, now) {
       //
       // ⚠ NULLABLE ON THE WIRE, and the absence is load-bearing. A CLI older
       // than this facet sends nothing, and nothing must stay nothing: a
-      // default of false would put "only while someone is logged in" on every
+      // default of false would put "only while somebody is logged in" on every
       // machine enrolled before today, including the Windows ones that have
       // always run as LocalSystem. Generate-scope only, like models — a claude
       // row has no serving lifetime to describe.

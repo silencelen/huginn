@@ -66,7 +66,7 @@ test('a permission, a question, a plan, a new session; and one that works or res
   const b = await R.session([RULE, ' Ready to code?', '', ' ❯ 1. Yes, and use auto mode', '   2. Yes, manually approve edits', '   3. Tell Claude what to change', '']);
   const ts = Math.floor(Date.now() / 1000) - 30;
   R.note('plan', b, { plan: '# secret plan' }, ts);
-  assert.deepEqual((await both(b)).asks, { text: 'Plan ready — approve to continue', since: ts * 1000 });
+  assert.deepEqual((await both(b)).asks, { text: 'The plan is ready. Approve it to go on.', since: ts * 1000 });
 
   const c = await R.session(BOX, { state: 'running' });
   sessionreq.park(R.state, { kind: 'session', id: c.name }, { directory: '/srv/work', prompt: 'very-private-prompt' });

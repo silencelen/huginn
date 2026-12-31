@@ -5,6 +5,11 @@
 const { createHash } = require('node:crypto');
 const { familyOf } = require('./models');
 
+/** The letters of the fingerprint an answer is bound to, and of what goes into it. */
+const PRINT = 32;
+const { columnsOf, sentenceOf, titleOf, answersFrom, isBareAnswer } = require('./drawn');
+const { hidesAcross, HIDDEN } = require('./secrets');
+
 /**
  * Cheap stable hash of the screen text. Used to answer "did anything change?"
  * for long-polling, so an idle session costs one held request instead of a
@@ -123,6 +128,8 @@ function previewLines(lines, max = 3) {
 
 /** So much of an answer is its label. */
 const LABEL_MAX = 120;
+/** So much of a question is kept, where only the pane has it. */
+const QUESTION_MAX = 240;
 
 /**
  * Finds a Claude Code choice prompt in the pane tail and returns it structured,
@@ -293,16 +300,11 @@ function detectNumberedPrompt(lines, { body = false, shown = false } = {}) {
   // WHICH of an N-question AskUserQuestion is on screen (its options alone can be
   // ambiguous between sibling questions with identical choices). Additive: absent
   // for ordinary single-question dialogs.
-  const headers = [];
-  for (let k = firstIdx - 1; k >= floor; k--) {
-    if (!HEADER_RE.test(plain[k])) continue;
-    for (const part of plain[k].trim().split(/\s{2,}/)) {
-      const hm = /^([\u2610\u2611\u2612])\s+(.+)$/.exec(part.trim());
-      if (hm && !/^submit$/i.test(hm[2].trim())) {
-        headers.push({ label: hm[2].trim(), checked: hm[1] !== '\u2610' });
-      }
-    }
-  }
+  const optIndent = Math.min(...optRows.map((k) => indentOf(plain[k])));
+  const top = dialogTop(plain, firstIdx, optIndent);
+  const title = askTitle(plain, top, firstIdx);
+  // A dialog of Claude Code's own has none: a row of boxes over that is somebody's list of things to do.
+  const headers = title ? title.headers : optIndent > 0 ? [] : askStrip(plain, firstIdx);
 
   // Question: the nearest line above the run that is not furniture or a tab
   // header. But a built-in dialog draws PROSE between its question and its
@@ -311,19 +313,29 @@ function detectNumberedPrompt(lines, { body = false, shown = false } = {}) {
   // "nearest" picked the link text as the question. An AskUserQuestion question
   // ENDS with '?' and the built-in ones CONTAIN one, so a line bearing a '?'
   // beats the merely-nearest (captured live 2026-08-10, fixture trust-dialog).
-  let question = '';
-  let questionFallback = '';
-  for (let k = firstIdx - 1; k >= floor; k--) {
+  const wide = dialogWidth(plain, top);
+  let asked = { rows: [], text: '' };
+  let nearest = -1;
+  // What stands over the border of a dialog of Claude Code's own was said before it.
+  for (let k = firstIdx - 1; k > (optIndent > 0 ? top : floor - 1); k--) {
     const t = plain[k].trim();
     if (!t || RULE_RE.test(plain[k]) || HEADER_RE.test(plain[k])) continue;
-    if (!questionFallback) questionFallback = t.slice(0, 240);
-    if (t.includes('?')) { question = t.slice(0, 240); break; }
+    if (nearest < 0) nearest = k;
+    if (t.includes('?')) { nearest = k; break; }
   }
-  if (!question) question = questionFallback;
+  if (nearest >= 0) asked = questionTo(plain, nearest, top, wide);
+  // Under a title of its own nothing but the question stands over the answers: all of it, in as many rows as it takes.
+  if (title) {
+    const rows = plain.slice(title.to + 1, firstIdx).filter((r) => r.trim());
+    asked = isReview(title, opts) ? { rows: [], text: REVIEW }
+      : { rows, text: sentenceOf(rows.map(withoutMargin), wide - (rows.some((r) => BODY_MARGIN_RE.test(r)) ? 6 : 4)) };
+  }
+  const question = asked.text.slice(0, QUESTION_MAX);
   const recommended = consentRecommended(plain, opts);
   const shows = dialogBody(plain, firstIdx, optRows);
   const bodyDigest = bodyDigestOf([...shows.rows, ...yesGoesOn(plain, optRows, opts)]);
-  return {
+  const asks = !!title || drawsAskRows({ options: opts });
+  const prompt = {
     question,
     options: opts,
     // Any checkbox present means the dialog wants a SET, and answering it takes
@@ -339,10 +351,14 @@ function detectNumberedPrompt(lines, { body = false, shown = false } = {}) {
     ...(bodyDigest ? { bodyDigest } : {}),
     // How long it still waits, where the dialog says so; and that it asks because something is deleted.
     ...(shows.waitsMs != null ? { waitsMs: shows.waitsMs } : {}),
-    ...(shows.removes ? { removes: true } : {}),
-    ...(shown ? { shown: shownOf(shows, question, opts, headers) } : {}),
-    ...(body ? bodySaid(shows, optionsSaid(plain, optRows), opts.map((o) => o.label)) : {}),
+    ...alsoSaid(shows),
+    ...(shown ? { shown: shownOf(shows, question, opts, headers, asks), line: shows.line } : {}),
+    ...(body ? bodySaid(shows, asked, optionsSaid(plain, optRows), opts.map((o) => o.label)) : {}),
   };
+  // What only this daemon asks of it, and no client is told: whose question it is (`asks`: the model's; `own`: Claude Code's, whose
+  // dialogs stand a column in and have no such title), and which answers have no more than their beginning for a label (`begun`).
+  Object.defineProperties(prompt, { asks: { value: asks }, own: { value: !asks && optIndent > 0 }, begun: { value: begunOf(plain, optRows, asks) } });
+  return prompt;
 }
 
 // ---- the dialog's BODY, which is half of what a question IS -----------------
@@ -393,8 +409,10 @@ const indentOf = (s) => /^\s*/.exec(String(s))[0].length;
  *
  * A plan approval draws the PLAN in a dashed box above a second border that
  * carries the question, so a border with a structural dashed rule straight above
- * it is followed up past that box to the plan's own border.
+ * it is followed up past that box to the plan's own border. Since 2.1.355 it has
+ * none of its own: it stands right under the row of `▔` that ends the conversation.
  */
+const PLAN_TOP_RE = /^(?:▔{3}|.*▔$|\s*[╭┌]?─{20,}[╮┐]?\s*$)/;
 function dialogTop(plain, firstIdx, optIndent) {
   const structural = (row) => indentOf(row) < optIndent;
   const above = (from, re) => {
@@ -414,9 +432,69 @@ function dialogTop(plain, firstIdx, optIndent) {
     while (k >= 0 && !plain[k].trim()) k--;
     if (k < 0 || !DASHED_RULE_RE.test(plain[k]) || !structural(plain[k])) break;
     const open = above(k - 1, DASHED_RULE_RE);
-    top = open < 0 ? -1 : above(open - 1, DIALOG_TOP_RE);
+    top = open < 0 ? -1 : above(open - 1, PLAN_TOP_RE);
   }
   return top;
+}
+
+/** How many columns the window has: as many as the dialog's border, or as the last rule of its that is in sight. Null where there is none. */
+function dialogWidth(plain, top) {
+  const rule = top >= 0 ? plain[top] : plain.findLast((r) => DASHED_RULE_RE.test(r) || /^─{20,}$/.test(r));
+  return rule === undefined ? null : rule.trim().length;
+}
+
+/**
+ * The question that ends on row `last`: its rows, and its words in one line. It begins further up where the next word had no room in the
+ * row over it: "Do you want to allow Claude to fetch this" and, under that, "content?".
+ */
+function questionTo(plain, last, top, wide) {
+  let from = last;
+  const goesOn = (over, row) => over.trim() && !RULE_RE.test(over) && !HEADER_RE.test(over) && !NOTE_RE.test(over) && indentOf(over) === indentOf(row)
+    && columnsOf(over.trim()) + 1 + columnsOf(/\S+/.exec(row)[0]) > wide - 2;
+  while (wide && from - 1 > top && goesOn(plain[from - 1], plain[from])) from--;
+  const rows = plain.slice(from, last + 1);
+  return { rows, text: sentenceOf(rows, wide - 2) };
+}
+
+/** The parts of a question that has several, as it was drawn before 2.1.355: a row of boxes right under the border over it. */
+function askStrip(plain, firstIdx) {
+  for (let k = firstIdx - 1; k >= 0; k--) {
+    if (!HEADER_RE.test(plain[k])) continue;
+    let over = k - 1;
+    while (over >= 0 && !plain[over].trim()) over--;
+    if (over >= 0 && !DIALOG_TOP_RE.test(plain[over])) continue;
+    return plain[k].trim().split(/\s{2,}/).map((part) => /^([☐☑☒])\s+(.+)$/.exec(part.trim()))
+      .filter((m) => m && !/^submit$/i.test(m[2].trim())).map((m) => ({ label: m[2].trim(), checked: m[1] !== '☐' }));
+  }
+  return [];
+}
+
+/**
+ * Since Claude Code 2.1.355 a question of the model's own stands a column in like every other dialog, under a title that only it has:
+ * `Ask · Trees`, or the parts of one that has several, `Ask  Trees ✔   Time   Submit`, which take more rows in a narrow pane. `top`:
+ * the border over it, `from` and `to`: the rows of that title; `headers`: its parts, as before. Null where there is none in sight.
+ *
+ * It stands right under the dialog's border, where neither a command nor the words of a question can.
+ */
+const ASK_TITLE_RE = /^ {1,3}Ask(?: · | {2,})(\S.*)$/;
+const ASK_LAST_RE = /(?:^|\s)Submit$/;
+const ASK_TITLE_ROWS = 6;
+/** What it asked over its last answers before that form had no words for it. */
+const REVIEW = 'Ready to submit your answers?';
+/** Is it that page? A question may have such an answer, too, but not in several parts and with nothing beside it but this. */
+const isReview = (title, opts) => title.several && opts.map((o) => o.label).join() === 'Submit answers,Cancel';
+function askTitle(plain, top, firstIdx) {
+  if (top < 0) return null;
+  let from = top + 1;
+  while (from < firstIdx && !plain[from].trim()) from++;
+  const m = from < firstIdx ? ASK_TITLE_RE.exec(plain[from]) : null;
+  if (!m) return null;
+  if (/^ *Ask · /.test(plain[from])) return { top, from, to: from, headers: [{ label: m[1].trim(), checked: false }] };
+  let to = from;
+  while (to < firstIdx - 1 && to - from < ASK_TITLE_ROWS && plain[to].trim() && !ASK_LAST_RE.test(plain[to])) to++;
+  if (!ASK_LAST_RE.test(plain[to])) to = from;
+  const parts = [m[1], ...plain.slice(from + 1, to + 1)].join('   ').trim().split(/\s{2,}/).filter((t) => !/^submit$/i.test(t));
+  return { top, from, to, several: true, headers: parts.map((t) => ({ label: t.replace(/\s[✔✓]$/, ''), checked: /\s[✔✓]$/.test(t) })) };
 }
 
 /**
@@ -433,8 +511,20 @@ function dialogBodyRows(plain, firstIdx, optRows) {
 }
 
 /**
+ * `Bash command          1 of 2`, since Claude Code 2.1.355: the place of this request in the line of those that wait, and how many
+ * have come into that. The first number stays while its question stands, and the next one has the next; once nobody waits it begins
+ * again. The second goes up whenever another helper asks for something: read as a part of the question it made ANOTHER of the dialog
+ * that stood, whose answer was refused then and which was told of anew.
+ */
+const COUNT_RE = /(\S) {2,}(\d{1,3}) of (\d{1,3})$/;
+/** Where the title leaves less room than this beside it, the count is not drawn. */
+const COUNT_ROOM = 14;
+
+/**
  * The same, with the places in them where the dialog leaves a gap or draws a rule (`gaps`), and whether its top border is on the
- * pane (`whole`): without that nobody can say what else belongs to it.
+ * pane (`whole`): without that nobody can say what else belongs to it. `line`: its `place` in the line, null where it does not say that,
+ * and whether that is `counted` there. `head`: its title and who asks, in as many `rows` as those take. `note`: what Claude Code itself
+ * says over its question of why it asks.
  */
 function dialogBody(plain, firstIdx, optRows) {
   const indents = (optRows && optRows.length ? optRows : [firstIdx]).map((k) => indentOf(plain[k]));
@@ -449,7 +539,10 @@ function dialogBody(plain, firstIdx, optRows) {
   // things to do, or a question that begins with a box.
   let strip = top + 1;
   while (strip < firstIdx && !plain[strip].trim()) strip++;
+  const headed = top >= 0 && optIndent > 0 ? strip : -1;
+  const line = { place: null, counted: false };
   if (top < 0 || !HEADER_RE.test(plain[strip]) || (plain[strip + 1] || '').trim()) strip = -1;
+  const title = askTitle(plain, top, firstIdx);
   for (let k = top + 1; k < firstIdx; k++) {
     const row = plain[k];
     // The dialog's own rules, whose width is the pane's and nothing else's.
@@ -458,9 +551,14 @@ function dialogBody(plain, firstIdx, optRows) {
       gaps.add(rows.length);
       continue;
     }
-    if (k === strip) continue;
-    rows.push(row);
+    if (k === strip || (title && k >= title.from && k <= title.to)) continue;
+    const count = k === headed ? COUNT_RE.exec(row) : null;
+    if (count) Object.assign(line, { place: Number(count[2]), counted: true });
+    else if (k === headed && columnsOf(row) + COUNT_ROOM <= plain[top].trim().length) line.place = 1;
+    rows.push(count ? row.slice(0, count.index + 1) : row);
   }
+  const { title: what, by, rows: high } = headed >= 0 && !title && rows.length ? titleOf(rows) : { rows: 0 };
+  const head = high ? { rows: high, text: [what, by].filter(Boolean).join(' · ') } : null;
   // Without a rule in sight (a window too low for it) the clock is no part of the question all the same, but nobody says whose it
   // is. A question of the model's own is drawn at the edge, and keeps every word.
   const waitsMs = own < Infinity ? takeCountdown(rows, gaps, own, optIndent)
@@ -468,7 +566,22 @@ function dialogBody(plain, firstIdx, optRows) {
   const removes = rows.some((r, k) => k >= own && REMOVES_RE.test(withoutMargin(r)));
   // Of a dialog that is taller than its pane, what is there of the command: the rows over the rule that ends it.
   const tail = top < 0 && Number.isFinite(own) ? rows.slice(0, own) : null;
-  return { rows, gaps, whole: top >= 0, waitsMs, removes, tail };
+  return { rows, gaps, whole: top >= 0, waitsMs, removes, tail, line, head, note: top >= 0 && optIndent > 0 ? remarks(rows, gaps, own, plain[top].trim().length) : '' };
+}
+
+/** The margin beside what Claude Code says over its question, where that takes more than one row. */
+const NOTE_RE = /^\s*│ ?/;
+
+/**
+ * That itself, a line for each remark: they stand under the last rule, with a blank row after each. Of one that has a password broken into
+ * two of its rows nothing is said but that (HIDDEN): how those go together is not known for certain.
+ */
+function remarks(rows, gaps, own, wide) {
+  const ends = [...gaps].filter((g) => g > own && g < rows.length).sort((a, b) => a - b);
+  return ends.map((end, n) => rows.slice(n ? ends[n - 1] : own, end)).filter((r) => r.length).map((r) => {
+    const said = r.map((row) => row.replace(NOTE_RE, ''));
+    return hidesAcross(said.join('\n')) ? HIDDEN : sentenceOf(said, wide - (NOTE_RE.test(r[0]) ? 4 : 2));
+  }).join('\n');
 }
 
 // Claude Code takes some permission questions back by itself (a command that may delete more than it should, asked while nobody
@@ -506,16 +619,16 @@ function takeCountdown(rows, gaps, from, indent) {
  * typed into an answer; null when that cannot be said (a part of it is out of sight, or it has several parts). To tell a new
  * question by, never to answer one: that is the fingerprint, which is bound to every row.
  */
-function shownOf({ rows, whole }, question, opts, headers) {
+function shownOf({ rows, whole, head }, question, opts, headers, asks = drawsAskRows({ options: opts })) {
   if (!whole || headers.length > 1) return null;
-  const said = drawsAskRows({ options: opts }) ? [question] : rows.map(withoutMargin);
-  return createHash('sha1').update(said.join('').replace(/\s+/g, '')).digest('hex').slice(0, 12);
+  const said = asks ? [question] : head ? [head.text, ...rows.slice(head.rows).map(withoutMargin)] : rows.map(withoutMargin);
+  return createHash('sha256').update(said.join('').replace(/\s+/g, '')).digest('hex').slice(0, PRINT);
 }
 
-/** The body as a short digest, or null when the dialog draws nothing above its options. */
+/** The body as a digest, or null when the dialog draws nothing above its options. It goes into the fingerprint, and is as hard to make as that. */
 function bodyDigestOf(rows) {
   if (!rows.length) return null;
-  return createHash('sha1').update(rows.join('\n')).digest('hex').slice(0, 12);
+  return createHash('sha256').update(rows.join('\n')).digest('hex').slice(0, PRINT);
 }
 
 // ---- the body in words, for whoever is asked away from the screen -----------
@@ -545,6 +658,8 @@ const BODY_TICK_RE = /^(\s*(?:[❯>]\s*)?\d+\.\s+)\[[ xX✔✓]\]\s+/;
 /** Under the last option of a dialog that is taller than its pane: so much of it is out of sight. */
 const HIDDEN_ABOVE_RE = /^ ?↑ \d+ more lines?$/;
 const withoutMargin = (row) => row.replace(BODY_MARGIN_RE, '$1');
+/** Under the last box of a question that takes several answers. It is none of them. */
+const ASK_SUBMIT_RE = /^\s+(?:❯\s*)?Submit$/;
 /** Under the last option: which keys do what. */
 const BODY_KEYS_RE = /enter to select|to navigate|esc to cancel|tab\/arrows|shift\+tab to /i;
 
@@ -559,13 +674,32 @@ function optionsSaid(plain, optRows, only = null) {
     const last = n === at.length - 1;
     const under = [];
     for (let j = k + 1; j < (last ? plain.length : at[n + 1]); j++) {
-      const none = !plain[j].trim() || RULE_RE.test(plain[j]) || HIDDEN_ABOVE_RE.test(plain[j]);
+      const none = !plain[j].trim() || RULE_RE.test(plain[j]) || HIDDEN_ABOVE_RE.test(plain[j]) || ASK_SUBMIT_RE.test(plain[j]);
       if (last && (none || BODY_KEYS_RE.test(plain[j]))) break;
       if (!none) under.push(plain[j]);
     }
     const pad = Math.min(...under.map(indentOf));
     return under.length ? [plain[k].replace(BODY_TICK_RE, '$1').replace(/^\s*(?:[❯>]\s*)?/, ''), ...under.map((r) => `   ${r.slice(pad)}`)] : [];
   });
+}
+
+/**
+ * The numbers of the answers whose label is only their beginning: it is longer than a label may be, or goes on in the row under it. In a
+ * dialog of Claude Code's own that is all that stands there. Under an answer of a question it may be what that means as well: the label
+ * goes on where the first word of that row had no room left beside it.
+ */
+function begunOf(plain, optRows, asks) {
+  const at = [...optRows].sort((a, b) => a - b);
+  const wide = Math.max(...plain.filter((r) => /^─{20,}$/.test(r)).map((r) => r.length), 0);
+  return at.filter((k, n) => {
+    const said = plain[k].replace(BODY_TICK_RE, '$1').replace(/^\s*(?:[❯>]\s*)?\d+[.)]\s+/, '');
+    if (said.length > LABEL_MAX) return true;
+    const next = plain[k + 1];
+    const none = next === undefined || k + 1 === at[n + 1] || !next.trim() || RULE_RE.test(next) || HIDDEN_ABOVE_RE.test(next) || ASK_SUBMIT_RE.test(next)
+      || (n === at.length - 1 && BODY_KEYS_RE.test(next));
+    if (none) return false;
+    return !asks || columnsOf(plain[k]) + 1 + columnsOf(/\S+/.exec(next)[0]) > (wide || Infinity) - 2;
+  }).map((k) => parseInt(plain[k].replace(/^\s*(?:[❯>]\s*)?/, ''), 10));
 }
 
 /**
@@ -586,12 +720,17 @@ function yesGoesOn(plain, optRows, opts) {
 /**
  * What a dialog shows above its options: the command, the diff, the folder, and its question. `body` is its rows as they are
  * drawn, without the indent that all of them have and with an empty row where it leaves a gap, and after those what belongs to
- * its `options` (optionsSaid). `bodyCut`: there is more to it than that, or may be, or it is not in the order in which it is drawn,
- * which goes for the `labels` of its options as well.
+ * its `options` (optionsSaid). Its title and what is `asked` have one row each, however many they are drawn in. `bodyCut`: there is
+ * more to it than that, or may be, or it is not in the order in which it is drawn, which goes for the `labels` of its options as well.
  */
-function bodySaid({ rows, gaps, whole, tail }, options = [], labels = []) {
+function bodySaid({ rows, gaps, whole, tail, head }, asked = { rows: [] }, options = [], labels = []) {
   const parts = [[]];
   rows.forEach((row, k) => { if (gaps.has(k) && parts.at(-1).length) parts.push([]); parts.at(-1).push(row); });
+  if (head && head.rows > 1 && head.rows <= parts[0].length) parts[0].splice(0, head.rows, `${' '.repeat(indentOf(parts[0][0]))}${head.text}`);
+  const its = parts.at(-1).lastIndexOf(asked.rows.at(-1)) - asked.rows.length + 1;
+  if (asked.rows.length > 1 && its >= 0 && asked.rows.every((r, k) => parts.at(-1)[its + k] === r)) {
+    parts.at(-1).splice(its, asked.rows.length, `${' '.repeat(indentOf(asked.rows[0]))}${asked.text}`);
+  }
   // Only the very words, and only in the part that comes before the command: a command may say the same.
   const first = parts[0];
   const tip = first.findIndex((r) => r.trim().startsWith('Tip: '));
@@ -655,10 +794,60 @@ function detectTrustDialog(lines, { body = false } = {}) {
   const shows = dialogBody(plain, rows[0], rows);
   const bodyDigest = bodyDigestOf(shows.rows);
   return {
-    question: q.slice(0, 240), options, multiSelect: false, unnumbered: true,
+    question: q.slice(0, QUESTION_MAX), options, multiSelect: false, unnumbered: true,
     ...(bodyDigest ? { bodyDigest } : {}),
     ...(body ? bodySaid(shows) : {}),
   };
+}
+
+// ---- a permission that Claude Code would rather not give ----------------------
+//
+// Where auto mode may not decide by itself (its check is out of reach, or has flagged the action), Claude Code 2.1.355 asks with "No"
+// first and chosen, and without numbers. It says why over the question:
+//
+//   ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+//    │ Auto mode can't check actions in this session, so this one needs your
+//    │ approval
+//    Do you want to proceed?
+//    ❯ No
+//      Yes
+//    tab to amend · esc to cancel
+//
+// As with the trust dialog its `number`s are places, and it is answered by moving the caret. Only one with a question of Claude Code's
+// own over these two rows, and under its border or, where that is out of sight, under the rule that ends the command.
+const BARE_ASKS_RE = /^Do you want to .*\?$/;
+/** A dialog that is taller than its window says so under its answers. */
+const ABOVE_RE = /^\s*↑ \d+ more lines?$/;
+
+function detectBarePermission(lines, { body = false, shown = false } = {}) {
+  const plain = (lines || []).map((l) => stripAnsi(l).replace(/\s+$/, ''));
+  let i = plain.length - 1;
+  while (i >= 0 && !plain[i].trim()) i--;
+  if (i < 0 || !/^\s.*\besc to cancel$/i.test(plain[i])) return null;
+  const first = answersFrom(plain.slice(0, i));
+  if (first < 0 || !isBareAnswer(plain[first]) || plain.slice(first + 2, i).some((r) => r.trim() && !ABOVE_RE.test(r))) return null;
+  const rows = [first, first + 1];
+  const shows = dialogBody(plain, first, rows);
+  const over = shows.whole ? dialogTop(plain, first, Math.min(...rows.map((k) => indentOf(plain[k])))) : plain.slice(0, first).findLastIndex((r) => /^╌{10,}$/.test(r));
+  if (over < 0) return null;
+  let from = first;
+  while (from - 1 > over && plain[from - 1].trim() && !NOTE_RE.test(plain[from - 1]) && !DASHED_RULE_RE.test(plain[from - 1])) from--;
+  const asked = { rows: plain.slice(from, first), text: sentenceOf(plain.slice(from, first), plain[over].trim().length - 2) };
+  const question = asked.text;
+  if (!BARE_ASKS_RE.test(question)) return null;
+  const options = rows.map((k, n) => ({ number: n + 1, label: plain[k].replace('❯', ' ').trim(), selected: plain[k].includes('❯') }));
+  const bodyDigest = bodyDigestOf(shows.rows);
+  return {
+    question: question.slice(0, QUESTION_MAX), options, multiSelect: false, unnumbered: true, bodyDigest,
+    ...alsoSaid(shows),
+    ...(body ? bodySaid(shows, asked) : {}),
+    ...(shown ? { shown: shownOf(shows, question, options, [], false), line: shows.line } : {}),
+  };
+}
+
+/** What a dialog says besides its question, for whoever is told of it: only what is there. Its place in the line: only behind others. */
+function alsoSaid({ line, note, removes }) {
+  return { ...(line.place > 1 ? { place: line.place } : {}), ...(note ? { note } : {}), ...(removes ? { removes: true } : {}) };
 }
 
 // ---- the account question, unnumbered ----------------------------------------
@@ -779,14 +968,15 @@ function detectAccountDialog(lines, { body = false } = {}) {
 }
 
 /**
- * The question on this pane: the account question, a numbered selector, or the unnumbered trust dialog.
+ * The question on this pane: the account question, a permission without numbers, a numbered selector, or the unnumbered trust dialog.
  *
  * @param opts.body also what it is about, in words (bodySaid)
  */
 function detectPrompt(lines, opts) {
   // The account question first: it is the last thing on the pane or it is not up at all, while a
   // numbered list in the conversation above it can look like a selector.
-  return detectAccountDialog(lines, opts) || detectNumberedPrompt(lines, opts) || detectTrustDialog(lines, opts);
+  // The one without numbers before the one with them: that is looked for in the conversation over it as well.
+  return detectAccountDialog(lines, opts) || detectBarePermission(lines, opts) || detectNumberedPrompt(lines, opts) || detectTrustDialog(lines, opts);
 }
 
 // ---- any other unnumbered selector -------------------------------------------
@@ -1283,18 +1473,20 @@ function promptFingerprint(prompt) {
     prompt.options.map((o) => [o.number, o.label]),
   ];
   if (typeof prompt.bodyDigest === 'string' && prompt.bodyDigest) parts.push(prompt.bodyDigest);
-  return createHash('sha1').update(JSON.stringify(parts)).digest('hex').slice(0, 12);
+  // Two helpers may ask for the very same, one after the other: the answer to the first is none to the second.
+  if (prompt.place > 1) parts.push(prompt.place);
+  return createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, PRINT);
 }
 
 /**
  * Does this prompt draw the rows only an AskUserQuestion dialog has — the TUI's
- * own "Type something." and "Chat about this"? Hook fusion may drop the pane's
+ * own "Type something." ("Type something else" since 2.1.355) and "Chat about this"? Hook fusion may drop the pane's
  * body for exactly those (the hook's question text is exact); any other dialog
  * that merely matched a sidecar's labels keeps its body in its identity.
  */
 function drawsAskRows(prompt) {
   return !!prompt && Array.isArray(prompt.options)
-    && prompt.options.some((o) => /^(?:type something\.?|chat about this)$/i.test(String(o && o.label || '').trim()));
+    && prompt.options.some((o) => /^(?:type something(?:\.| else)?|chat about this)$/i.test(String(o && o.label || '').trim()));
 }
 
 /**
@@ -1652,7 +1844,7 @@ function exitDialog(lines) {
 module.exports = {
   boxTopRule,
   screenHash, stripAnsi, previewLines, detectPrompt, promptFingerprint, multiToggleDigits,
-  detectTrustDialog, detectUnnumberedSelector, detectAccountDialog, accountDialogUp, dialogBodyRows, drawsAskRows, drawnTurned,
+  detectTrustDialog, detectUnnumberedSelector, detectAccountDialog, accountDialogUp, dialogBodyRows, drawsAskRows, drawnTurned, askTitle, QUESTION_MAX,
   consentRecommended,
   sameConsent,
   parseModelPicker, modelPickerShown,
