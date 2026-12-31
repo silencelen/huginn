@@ -1,5 +1,27 @@
 # Huginn Desktop changelog
 
+## 2.25.1
+
+### Changed
+- About 180 more lines are in plain words. "Spawn" is now "Start them".
+- A project's page says how many of its sessions are counted so far, and calls the cost "so far" until all are.
+- Overview says which figures are for the whole session, and calls a refused call refused.
+- The card of a permission shows Claude Code's own warning, where there is one.
+
+### Fixed
+- A press that began before a question's warning came up answers nothing.
+- Escape no longer throws away a round you are writing. In the garden it leads back to where you came from.
+- Starting Huginn again brings back a window you can type in.
+- New round, Add an app, Other and Edit can be typed into at once, and Enter answers a question.
+- After attaching a page, Enter sends. In the setup, Enter works in every step, and each page takes a press only after a
+  moment.
+- After Stop, the way back for an unsent message is in sight. A refused "Take back" is said at the message.
+- A slash command stands in a chat once while it runs, and stays when it is sent a second time. So does a first message
+  with a page whose run fails.
+- A closed session no longer counts as selected, and questions about several sessions name them.
+- The login in use shows the same usage as Status.
+- A session named "enrol" or "enroll" opens instead of running the command of that name.
+
 ## 2.25.0
 
 ### Added

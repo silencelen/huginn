@@ -9,6 +9,45 @@ appeared only as a side-note on the app releases it happened to ship with. Three
 undocumented, and the notes-cutting matcher could fuse two sections when an app and an appd
 version number collided. Entries below are reconstructed from the shipping commits.
 
+## 3.33.1 — 2026-12-31
+
+### Security
+- A permission question that only the terminal shows, as when two wait at once, is announced with its command. An answer
+  that goes on in the terminal's next row is left out of the notice, and so are all of them where the notice cannot say
+  what they are for.
+- Claude Code's own warning over a question ("Claude's automatic safety check flagged this action…") is in the notice,
+  and `note` carries it to the apps.
+- A password that goes over the end of a row in the terminal is hidden in a notice, too.
+- Where two commands would look the same in the terminal, or two helpers want the very same one, an answer goes to the one on
+  the screen, and to no other request.
+- The fingerprints that bind an answer to its question are SHA-256. A notification from before the update may need its
+  session opened to be answered.
+
+### Fixed
+- The questions, plans and permissions of Claude Code 2.1.355 are read in their new form, in narrow windows too: with all
+  of their words, and without its own rows among the answers.
+- A question that auto mode asks itself (No first, without numbers) is announced with what it is about and can be answered.
+  Its session says that it needs you for as long as it stands, also while helpers go on working or its text is looked
+  through (Ctrl O), and no longer once it is answered. This needs the new `huginn-claude-title`, which `server/setup.sh`
+  installs.
+- An answer given in the first moment of a question reaches it. It was lost, and the next one refused for a minute.
+- That a command deletes files is said of a long one, and of one with emoji in it, too.
+- One more question that waits behind the first no longer makes that a new one, and the same command asked for twice in a
+  row is announced twice and can be answered twice.
+- Where a helper's question stands on the screen, the notice and the list name that one, and not the session's own that
+  waits behind it.
+- What a large project costs, and its tokens, were far too low after a restart: the count stopped when the project's page
+  was closed. It is counted to the end now.
+- After a No without a note, and while a command runs after a Yes, a session no longer says that it needs you, and its
+  notice goes. One whose turn was interrupted no longer reads as working.
+- What Claude Code only tells, such as that a sign-in worked, no longer makes a session need you.
+- A notice of a permission waits a moment for its question to be drawn, so it says why Claude Code asks. Nothing is sent for
+  one that is over by then.
+- A session that was moved to another model at the end of its turn could be taken for one that is still on the old one.
+- The server no longer stands still for a minute while a backup freezes its disk.
+- A session that was archived just before a crash of tmux is not brought back.
+- When sessions do not answer, or Claude Code's settings.json is broken, it says so plainly.
+
 ## 3.33.0 — 2026-12-30
 
 ### Added

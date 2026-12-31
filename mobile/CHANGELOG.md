@@ -1,5 +1,30 @@
 # Huginn changelog
 
+## 3.32.1 — 2026-12-31
+
+### Security
+- A notification's buttons show an answer whole or not at all, and only where all of the question can be read over them, in
+  any writing and however the phone is held. One that does not fit, such as "Yes, and don't ask again for…", is behind
+  "More…", which opens the session.
+
+### Changed
+- The notice of a permission question says what is wanted and the whole command, and has its answers again, with a buddy
+  and without one.
+- About 180 more lines are in plain words. "Spawn" is now "Start them".
+- A project's page says how many of its sessions are counted so far, and calls the cost "so far" until all are.
+- Overview says which figures are for the whole session, and calls a refused call refused.
+- The card of a permission shows Claude Code's own warning, where there is one.
+
+### Fixed
+- Deleting a chat from the list asks first.
+- A press that began before a question's warning came up answers nothing.
+- The buttons of a round are no longer under the navigation bar.
+- Renaming an open session keeps dashes.
+- A message sent in a chat is on the screen at once. A slash command stands there once while it runs, and a first message
+  with a page whose run fails does, too.
+- A refused "Take back" is said at the message.
+- The login in use shows the same usage as Status.
+
 ## 3.32.0 — 2026-12-30
 
 ### Added

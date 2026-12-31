@@ -8,6 +8,21 @@ and the daemon ([`server/appd/CHANGELOG.md`](server/appd/CHANGELOG.md)).
 Format loosely follows [Keep a Changelog](https://keepachangelog.com/); versions use
 [SemVer](https://semver.org/).
 
+## [2.25.1] - 2026-12-31
+
+### Changed
+- The console's list shows what a waiting session asks.
+
+### Fixed
+- A word too many is refused before anything changes (`device`, `core`, `local`, `setup ssh`, `desktop`, `skills`,
+  `console`), and `--help` behind a sub-verb only shows help.
+- A refused token, a server that does not answer and a missing ssh are said plainly.
+- `device on --claude` checks that the program can be run.
+- On a busy machine the console no longer takes a page of a command for read before the terminal has shown it.
+- Uninstalling removes the `huginn://` entry from `mimeapps.list`.
+- `huginn-claude-title` keeps a note when Claude Code says that it needs somebody, so that huginn-appd 3.33.1 knows of the
+  questions of auto mode. `server/setup.sh` installs it.
+
 ## [2.25.0] - 2026-12-30
 
 ### Added
