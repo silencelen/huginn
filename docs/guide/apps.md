@@ -63,10 +63,10 @@ click one to open it.
 The live tmux pane, for what only a terminal can do: watching progress, answering a dialog,
 typing.
 
-- **Sized to your device.** While you watch, the server resizes the session's window to fit your
-  screen, so Claude Code re-wraps to it. The size is held only while you keep watching and
-  returns when you leave (or after 90 seconds without renewal). One device holds the size at a
-  time.
+- **Sized to your device.** While **Live typing** is on, the server resizes the session's window
+  to fit your screen, so Claude Code re-wraps to it. Only watching the Screen tab resizes nothing.
+  The window keeps the size as long as you type live there, and gets its own back when you leave
+  (or after 90 seconds without a word from the app). One device at a time.
 - **A terminal is attached.** The pane keeps that terminal's size, and the view says so.
   **Fit anyway** resizes it, which shrinks the other person's window.
 - **Sending to a shell.** Where Claude Code has ended and you are at the shell's prompt, a line you
@@ -403,7 +403,7 @@ only one of them.
 | Host & sign-in | Token | The access token. On the desktop, huginn core keeps it. |
 | Host & sign-in | Saved accounts, Add an account | The Claude accounts signed in on the server, which one is in use, and how usable each is. Signing out signs out the whole server. |
 | Usage & headroom | All rows | Warnings, model step-down and auto-resume around plan limits. See [Usage limits](usage-limits.md). |
-| Chats & sessions | Quick actions | What **Explain**, **Execute** and **Ask in new chat** put in the composer for text you select. |
+| Chats & sessions | Quick actions | What **Explain**, **Execute** and **Ask in a new chat** put into the message box when you select text. |
 | Chats & sessions | Wrap up | What Huginn writes to a session that is asked to wrap up, and whether it then ends by itself (set on the server). |
 | Notifications | All rows | See [Notifications](notifications.md). |
 | Buddy | Lives in this window, Lives in this app | Shows or hides the server's buddy and its garden on this device. The section is there when the server has a buddy. |

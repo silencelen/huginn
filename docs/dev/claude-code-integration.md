@@ -53,9 +53,15 @@ Every hook script follows the same contract:
 | Event | `state` | Shown as |
 |---|---|---|
 | `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `PermissionDenied`, `SubagentStop`, `PreCompact`, `PostCompact` | `running` | working |
-| `Notification` with `notification_type` other than `idle_prompt` | `attention` | needs you |
+| `Notification` with `notification_type` other than `idle_prompt` (`permission_prompt`, also for the network access of a sandboxed command, which has no `PermissionRequest`; `elicitation_dialog`; `agent_needs_input`; …) | `attention` | needs you |
+| `Notification` that only tells something (`auth_success`, `elicitation_complete`, `elicitation_response`, `agent_completed`, `quota_auto_resume_fired`) | `attention`, with `was: {state, ts}`: the word before it | as before it |
 | `Stop`, `SessionStart`, `Notification` with `idle_prompt` | `idle` | waiting |
 | `SessionEnd` | file removed | |
+
+What people are told goes by `was` where there is one (`withoutNews` in `huginn-appd.js`); a queued
+message goes by `state`, and waits for the next event. A compaction of a session at rest puts an
+`attention` from before it back with `was` as well: it may have been answered since, and is no news.
+`noted: true` says that there is a note in `.needs/` of that very word.
 
 `ts` is milliseconds. This file is the only link between a tmux session name and its Claude
 Code session id and transcript path; without `jq` on the server it degrades to the bare state
@@ -76,14 +82,15 @@ boundary (`boundaryFromTail`, the send gate's liveness authority). It is cached 
 re-read when the pane's process changes, and the file is seeded once the id and a state word are
 known. The hook's next event overwrites the seed whole; an existing file always wins.
 
-The same hook keeps three dot-prefixed subdirectories (the leading dot keeps them out of the
+The same hook keeps four dot-prefixed subdirectories (the leading dot keeps them out of the
 session-name namespace):
 
 | Path | Written on | Cleared on |
 |---|---|---|
-| `.compacting/<session>` (empty marker) | `PreCompact` | `PostCompact`, `Stop`, `SessionEnd` |
+| `.compacting/<session>` (the word to put back, and under it since when an `attention` was there) | `PreCompact` | `PostCompact`, `Stop`, `SessionEnd` |
 | `.ask/<session>` | `PreToolUse` for `AskUserQuestion` | that tool's `PostToolUse` or `PostToolUseFailure`, `UserPromptSubmit`, `Stop`, `SessionEnd` |
 | `.plan/<session>` | `PreToolUse` for `ExitPlanMode` | same |
+| `.needs/<session>` | a `Notification` for which somebody is needed: `{v, sessionId, ts, type, pane?, bg?}`, written before the state file | `SessionEnd` (the daemon decides when it is over, see [below](#questions-as-claude-code-21355-draws-them), and keeps its own `.needs-over/<session>` for that) |
 | `.status/<session>` | every redraw of the status line (`huginn-statusline`, not the hook) | the daemon, with the other per-name files, when the name changes hands; ignored after 6 hours |
 | `.perm/<session>/<id>.json` | written by `huginn-permission-hook` (below), not by this hook | the tool's `PostToolUse`, `PostToolUseFailure` or `PermissionDenied` (the oldest request for that tool with that exact `tool_input`); `UserPromptSubmit` and `Stop` (the main thread's requests, those with no `agentId`); `SubagentStop` (that agent's); `SessionEnd` (all) |
 
@@ -521,6 +528,8 @@ What it reads off the screen:
 | Numbered selectors (permission prompts, `AskUserQuestion`, plan approval) | `detectNumberedPrompt` in `lib/pane.js` | The link bar's fallback prompt, notification actions, `/answer`, the registry's keystroke fallback and plan approval |
 | The composer drawn with no dialog over it | `composerDrawn` in `lib/typing.js` with `detectPrompt` | The registry leaves out a pane-backed permission request that was answered at the keyboard |
 | The folder-trust dialog (unnumbered) | `detectTrustDialog` | Answered with arrow keys |
+| A permission without numbers, `No` first and chosen (auto mode could not decide, or flagged the action) | `detectBarePermission` | As any other permission, answered with arrow keys |
+| The rows of a command, a path or a question that Claude Code broke to fit the window | `lib/drawn.js` | The text as it was: for notices, for the row of a session, and to tell whose dialog it is |
 | The account question (unnumbered, framed by `▔`; "Exit Claude Code" is pre-selected) | `accountDialogUp`, `detectAccountDialog`, `typing.promptBackAfterMs` | Holds a send until the prompt box is back, answered with arrow keys |
 | Any other unnumbered selector (`❯` indented under a column-0 rule, no `N.`) | `detectUnnumberedSelector` | Holds a send as a dialog; not offered as a prompt |
 | The usage-credits consent dialog | `consentRecommended` | A prompt card with a recommended row |
@@ -532,6 +541,73 @@ What it reads off the screen:
 | A status line `[<session>] <model> · ctx <N>% · <branch>` | `parseStatusLine` | Live model, context percentage, branch, where no status-line record exists |
 | `Fast mode disabled · …`, `Fast mode unavailable…`, `Fast mode requires usage credits…`, `auto mode unavailable while fast mode is on` | `fastModeUnavailable` | `fast.available` and `fast.reason` |
 | The sign-in pane | `extractLoginUrl`, `loginPaneState` | Sign-in from the apps |
+
+### Questions as Claude Code 2.1.355 draws them
+
+Measured on 2.1.355 (2026-12-31), at widths from 40 to 120 columns. The screens are in
+`server/appd/test/fixtures/prompts/asks-2.1.355/`; tests `asks-2-1-355.test.js`,
+`routes-asks-2-1-355.test.js`, `drawn-rows.test.js` (its fixture, `drawn-commands-2.1.355.json`, has the
+rows of 15 commands at several widths).
+
+- **A dialog takes no answer in its first 200 ms.** A digit only moves its caret then, and Enter does
+  nothing. The daemon waits `DIALOG_FRESH_MS` and looks again before its first key.
+- **In auto mode a question of Claude Code's own calls no `PermissionRequest` hook.** There is no
+  request in the registry then, only the screen has it, and the session's word that it needs somebody
+  comes with the `Notification` hook, six to nine seconds later. Such a question has no numbers, `No`
+  first and chosen, and says over itself why it is asked. Before the first one of a session Claude Code
+  explains itself (`enter to stay in auto mode · …`): that screen has no answers.
+- **`Notification` with `permission_prompt`** comes 6 s after a dialog appears, if no key is pressed (12 s where
+  it follows the screen on which auto mode explains itself); every key in the dialog puts it off. A question that is
+  answered in time has none, the next one has its own, and one of a helper's has one too: 6 s after it was asked,
+  also while it still waits behind another one, and once more when it has come to the front (12 s after a key brought it
+  there). While a question stands no other comes for it, but for one 12 s after somebody comes back from the transcript
+  view. Keys, focus and another size of the window bring none.
+- **The state file says nothing true of a question that has no request.** The next tool of any helper writes
+  `running` over the `attention` (2 s later, measured), and the `Stop` of a turn that left helpers at work writes
+  `idle`; nothing writes `attention` again. After a Yes nothing is written before the command has ended, and after a
+  No nothing at all. So the hook leaves a note of its own (`.needs/<session>`), and `lib/stillasks.js` says until
+  when it counts: **Claude Code's notification begins a need, and the screen only ever ends one.** The daemon looks at
+  the screens of such sessions alone (`screenTick`, every 4 s, all in one `tmux`). The message box in the dialog's
+  place ends it, the transcript view's `working ·` too, and another question in the same place, which is told of when
+  its own note comes. Words behind an answer (Tab), the transcript view's `dialog waiting ·`, a small window and a
+  shell say nothing: it goes on. A dialog that stands in a file which somebody reads begins nothing.
+  Another note while a question stands is another question's, unless the same one can be seen standing there or comes
+  back from the transcript view: one taller than its window cannot be told from the next by its words. The screen is
+  that of the `pane` in the note; the window may show another one. An answer from the apps ends the need at once, and a
+  look 8 s later or more says whether it was to this question.
+  Tests: `still-asks.test.js`, `routes-still-asks.test.js`, `title-hook-needs.test.js`.
+- **The word that somebody is needed can come before the dialog is drawn** (about 0.6 s). A notice that
+  finds no question on the screen looks once more, `DIALOG_LATE_MS` later.
+- **The title** says at its right end which of the waiting ones it is (`1 of 2`). The first number stays while
+  its question stands, and the next question has the next number; the second goes up whenever another helper
+  asks. Once nobody waits it begins again at 1. Two helpers may ask for the very same, so the place is a part
+  of the fingerprint. Where the title leaves less than 14 columns the count is not drawn, and a question
+  that is alone has none.
+- **Two helpers that ask for the very same look the same where the count is not drawn**, as in a window as wide as a
+  phone. A dialog that stands writes nothing at all, and when the next one takes its place not a row of a command's
+  differs; only tmux's `window_activity` moves on. `lib/alike.js` says when it is the next one: at once when the
+  request of the first is over while another one waits, or else 8 s after an answer, as an answer closes its dialog at
+  once. While Claude Code stands still and has written nothing since, it waits up to a minute: a second key would go to
+  the next question. tmux has one `window_activity` for all panes of a window; where there are more, the modification
+  time of the pane's own terminal says it, in steps of 8 s. The next one has another fingerprint then, and nobody is
+  told of it before: a notice would have the name of the one that was answered. What is asked anew after a look has seen
+  the first one gone, with nobody else waiting for the same, keeps the old one. Tests: `alike.test.js`,
+  `routes-alike.test.js`, `routes-alike-told.test.js`.
+- **Who asks** stands beside the title (`· from the general-purpose agent`). In a window without room for both,
+  each goes on under itself, in two columns.
+- **A command** goes on in the next row with the blank before the word that had no room. It stands
+  behind a margin (` │ `) when it has several lines or more than 80 columns. `lib/drawn.js` has all of it.
+  **Two rows may be one line or two, and nothing on the screen says which**: a remark that ends at the edge
+  over a line that begins with a blank looks like one long remark. A notice shows the rows as they are drawn,
+  and which request a dialog belongs to is told by drawing that request (`isDrawnAs`), never by reading.
+- **A question** loses the blank where it is broken, and that takes its column all the same.
+- **An answer** goes on in the next row, too. Its label is only the beginning then, and no notice offers it: a
+  permission keeps the others where a plain Yes and a No are among them, any other question has none.
+- **A permission that is taller than its window** says so under its answers (`↑ 5 more lines`), over the footer.
+- **A question of the model's own** stands a column in, under `Ask · <header>`, or `Ask  <header> ✔  …  Submit`
+  for one of several parts. Its own rows are `Type something else` and, with boxes to tick, `Submit`; the
+  last part ends in `Submit answers` / `Cancel`.
+- **A plan** stands right under the row of `▔`, without a rule of its own.
 
 ### Shell mode (`!`)
 
@@ -638,7 +714,10 @@ from `server/appd` with `node --test test/<file>`; the whole suite is `node --te
    at the line start, the `[ ]`/`[✔]` checkboxes, a footer of at most 4 unrecognised lines, 2 to
    9 options numbered contiguously from 1 with exactly one caret, the stop at option 1 that keeps
    a numbered plan body out, and the `☐ ☑ ☒ ←` tab-strip headers. Tests: `pane.test.js`,
-   `pane-fixtures.test.js`, `ask.test.js`.
+   `pane-fixtures.test.js`, `ask.test.js`. How it breaks rows, its titles and the questions without
+   numbers are listed under [Questions as Claude Code 2.1.355 draws them](#questions-as-claude-code-21355-draws-them):
+   capture each kind anew at 80 and at 46 columns, and compare. Tests: `asks-2-1-355.test.js`,
+   `drawn-rows.test.js`.
 2. **Spinner glyphs** (`SPINNER_RE`): must match the running spinner and must not match the
    progress-row glyphs `◯ ◐ ◑ ◒ ◓ ⧉`, or a workflow row under a plan approval reads as chrome and
    the prompt is discarded. Test: `pane-fixtures.test.js` (`plan-approval-with-task-80.txt`).
@@ -703,8 +782,10 @@ from `server/appd` with `node --test test/<file>`; the whole suite is `node --te
     on; an `Enter` follows only when a look after the digit shows it merely moved the caret onto
     an input row (`No, keep planning`, `Type something.`). A multi-select answer toggles digits
     (120 ms apart), presses `Right` for the review tab, waits 250 ms, then `Enter`. The trust
-    dialog is answered with arrow keys. Tests: `pane.test.js` (`multiToggleDigits`),
-    `routes-permhook.test.js`, `routes-answer.test.js`, `routes-answer-keystrokes.test.js`.
+    dialog and a permission without numbers are answered with arrow keys. No key goes in before the
+    dialog has stood for 400 ms: 2.1.355 takes none in its first 200. Tests: `pane.test.js`
+    (`multiToggleDigits`), `routes-permhook.test.js`, `routes-answer.test.js`,
+    `routes-answer-keystrokes.test.js`, `routes-asks-2-1-355.test.js`.
 11. **Injected-text list** (`machineText`). Test: `transcript.test.js`.
 12. **Bash wrapper argv** (`lib/tasks.js`): the `~/.claude/shell-snapshots` source plus
     `eval '…'` shape. Test: `tasks.test.js`.

@@ -166,7 +166,7 @@ computer has as a Claude device:
 
 `huginn devices` and the Devices page show both enrolments as one machine, with a line such as
 `serves local AI: Qwen3 8B, Nomic Embed  .  serving`. The Devices page also says whether it
-serves with nobody signed in (**always on**) or **only while someone is logged in**.
+serves with nobody signed in (**always on**) or **only while somebody is logged in**.
 
 ## Keep it serving after sign-out
 

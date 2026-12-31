@@ -15,8 +15,8 @@ You run projects from the **Projects** page in the desktop app and the Android a
    lead session in it, and types the brief in as the lead's first message.
 2. **The lead proposes.** It explores, then ends its turn with a proposal: up to 12 member
    sessions, each with a role and a first prompt, and optionally a directory, a model and an
-   effort level. The apps show the proposal as a card with **Spawn**, **Edit** and **Discard**.
-3. **You approve it**, with **Spawn** in the app or `huginn projects spawn` in a terminal.
+   effort level. The apps show the proposal as a card with **Start them**, **Edit** and **Discard**.
+3. **You approve it**, with **Start them** in the app or `huginn projects spawn` in a terminal.
    Huginn creates one session per member and types in each member's first prompt.
 4. **The sessions work together.** Members report to the lead, and the lead assigns work to
    members. Messages between them start a turn in the receiving session at once.

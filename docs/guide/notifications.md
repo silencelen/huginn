@@ -140,7 +140,7 @@ received, it goes back to every 10 minutes at once.
 A "needs you" notification carries the question and up to three of its options as buttons, with
 long labels shortened. Tapping one answers without opening the app or unlocking the phone. The
 answer carries a fingerprint of the question, and the server refuses it if the question has
-changed or was answered elsewhere; the notification then reads **The question moved on**.
+changed or was answered elsewhere; the notification then reads **The question is over**.
 Questions that take several answers have no buttons; open the session to answer them.
 
 **With a buddy, one notification is for everybody who waits.** [The buddy](apps.md#the-buddy) stands

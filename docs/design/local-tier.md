@@ -209,7 +209,7 @@ test.
   with the reason. It can never be flipped remotely, by construction and in its own wording.
 - **The offer:** one line at the end of the installers, and a one-time dismissible card on the
   desktop's first launch. Both lead to the same activation, and neither is shown twice.
-- The Devices screen says what a generate row is ("serves local models"), hides Ask and Act for it,
+- The Devices screen says what a generate row is ("local AI"), hides Ask and Act for it,
   and keeps Forget. The round editor's host chips filter generate devices out.
 - The escalate door gets a named seam (`EscalateSeam` in `:core`, drawn nowhere while unavailable).
   Its attachment point is after the mode chip in the chat options row, for local chats only, and
@@ -246,7 +246,7 @@ logout.
   exists (`plan --json` carries `elevation`).
 - **A `persistent` facet on the generate device row**, nullable on the wire (absent from an older
   CLI, and absent all the way to the client), renders in the shared device description as "always
-  on" or "only while someone is logged in", so the phone and the desktop get it from one label. It
+  on" or "only while somebody is logged in", so the phone and the desktop get it from one label. It
   rides the heartbeat as well as the enrolment, because `persist` changes a machine whose healthy
   runner never re-enrols.
 
