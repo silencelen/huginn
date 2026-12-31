@@ -112,7 +112,7 @@ class ProjectsViewsTest {
             // ⚠ "just the lead so far", not "no members yet" (P-33/D-20): the
             // MEMBERS list under this header shows the lead, so the header
             // saying nobody is here contradicts the list below it.
-            "just the lead so far · two sessions: docs and fw · /root/projects/app/dev-ledger/sensor-board",
+            "only the lead so far · two sessions: docs and fw · /root/projects/app/dev-ledger/sensor-board",
             projectSubtitle(
                 row(
                     members = 0, alive = 0, busy = 0, waiting = 0,
@@ -130,7 +130,7 @@ class ProjectsViewsTest {
     fun `a missing directory leaves no dangling separator`() {
         assertEquals("1 of 3 working · 1 needs you", projectSubtitle(row(cwd = ""), nowMs))
         assertEquals(
-            "just the lead so far",
+            "only the lead so far",
             projectSubtitle(row(members = 0, alive = 0, busy = 0, waiting = 0, cwd = ""), nowMs),
         )
         // No lead registered either: genuinely nobody, and the old sentence.
@@ -278,14 +278,14 @@ class ProjectsViewsTest {
         )
         // ⚠ THE APP'S NUMBER WORDS (P-33). It used to print the raw long —
         // "41383 tokens/min" beside a "561.6k" two cards away.
-        assertEquals("1.8k/min over 10m · 1.4k/min over 60m", dashboardPace(d))
+        assertEquals("1.8k/min in the last 10 minutes · 1.4k/min in the last hour", dashboardPace(d))
         assertNull(dashboardPace(ProjectDashboard(project = row())), "no rate, no line")
         assertNull(
             dashboardPace(ProjectDashboard(project = row(), rate = ProjectRate())),
             "a silent cluster gets no pace line at all",
         )
         assertEquals(
-            "active, too little to measure a rate",
+            "working, too little yet to say how fast",
             dashboardPace(ProjectDashboard(project = row(), rate = ProjectRate(activeRecently = true))),
         )
     }
@@ -305,10 +305,10 @@ class ProjectsViewsTest {
         )
         assertEquals(
             listOf(
-                "peer name  statusflap/db",
+                "called statusflap/db by the others",
                 "tmux  statusflap-db",
                 "model  fable · moved to opus",
-                "agents  2",
+                "helpers  2",
                 "work  14 turns · 59.0k tokens · $2.60",
             ),
             memberDetailLines(m),
@@ -318,7 +318,7 @@ class ProjectsViewsTest {
     @Test
     fun `a member with nothing extra reveals only its two names`() {
         assertEquals(
-            listOf("peer name  statusflap/api", "tmux  statusflap-api"),
+            listOf("called statusflap/api by the others", "tmux  statusflap-api"),
             memberDetailLines(dashMember("api", "idle")),
         )
     }
@@ -330,7 +330,7 @@ class ProjectsViewsTest {
             headroom = SessionHeadroom(family = "fable", stalled = true, autoResume = false),
         )
         assertEquals(
-            "model  fable · stopped at the usage limit · auto-resume off",
+            "model  fable · stopped at the usage limit · stays stopped after a limit",
             memberDetailLines(m)[2],
         )
     }

@@ -138,14 +138,14 @@ object ProjectRules {
      */
     fun nameProblem(raw: String, taken: List<String> = emptyList()): String? {
         val name = cleanName(raw)
-        if (name.isEmpty()) return "a project needs a name"
+        if (name.isEmpty()) return "Give the project a name."
         if ('"' in name) return "a project name cannot contain a double quote"
         // Measured after normalisation, the way the daemon measures it — refusing
         // a name the server would have taken is the worst way to be wrong here,
         // because there is no way to argue with it.
-        if (normalized(raw).length > MAX_NAME) return "a project name is at most $MAX_NAME characters"
+        if (normalized(raw).length > MAX_NAME) return "A name has at most $MAX_NAME characters."
         val lower = name.lowercase()
-        if (taken.any { cleanName(it).lowercase() == lower }) return "there is already a project with that name"
+        if (taken.any { cleanName(it).lowercase() == lower }) return "There is a project with this name already."
         return null
     }
 
@@ -177,10 +177,10 @@ object ProjectRules {
      * namespace every member is about to be named in.
      */
     fun slugProblem(slug: String, takenSlugs: List<String> = emptyList()): String? {
-        if (slug.isEmpty()) return "that name does not produce a usable slug — use some letters or digits"
-        if (!SLUG_RE.matches(slug)) return "a slug is lowercase letters, digits and dashes, 1-24 characters"
+        if (slug.isEmpty()) return "The name needs some letters or digits."
+        if (!SLUG_RE.matches(slug)) return "Small letters, digits and dashes, at most 24."
         if (slug in RESERVED_SLUGS) return "\"$slug\" is reserved"
-        if (takenSlugs.any { it.lowercase() == slug.lowercase() }) return "there is already a project with that slug"
+        if (takenSlugs.any { it.lowercase() == slug.lowercase() }) return "There is a project with this short name already."
         return null
     }
 
@@ -205,7 +205,7 @@ object ProjectRules {
     fun cwdProblem(raw: String): String? {
         val cwd = raw.trim()
         if (cwd.isEmpty()) return null // blank = the daemon's own WORKDIR
-        if (!cwd.startsWith("/")) return "a project directory must be an absolute path"
+        if (!cwd.startsWith("/")) return "Write the whole path of the folder, starting with /"
         return null
     }
 
@@ -218,8 +218,8 @@ object ProjectRules {
      */
     fun briefProblem(raw: String): String? {
         val brief = raw.trim()
-        if (brief.isEmpty()) return "a project needs a brief — it is the whole first message the lead gets"
-        if (brief.length > MAX_BRIEF) return "a brief is at most $MAX_BRIEF characters"
+        if (brief.isEmpty()) return "Write the brief: it is all the lead knows at the start."
+        if (brief.length > MAX_BRIEF) return "A brief has at most $MAX_BRIEF characters."
         return null
     }
 
@@ -237,12 +237,12 @@ object ProjectRules {
      */
     fun roleProblem(raw: String, taken: List<String> = emptyList()): String? {
         val role = raw.trim()
-        if (role.isEmpty()) return "a member needs a role"
-        if (role == LEAD_ROLE) return "\"lead\" is the lead session's own role"
+        if (role.isEmpty()) return "Give the member a role."
+        if (role == LEAD_ROLE) return "The role “lead” is taken by the lead."
         if (!ROLE_RE.matches(role)) {
-            return "a role is lowercase letters, digits and dashes, up to 16 characters"
+            return "Small letters, digits and dashes, at most 16."
         }
-        if (taken.any { it.trim() == role }) return "there is already a member with that role"
+        if (taken.any { it.trim() == role }) return "There is a member with this role already."
         return null
     }
 
@@ -251,7 +251,7 @@ object ProjectRules {
     /** Why these members cannot be added, or null. The cap, checked before the trip. */
     fun capProblem(existing: Int, adding: Int): String? =
         if (existing + adding > MAX_MEMBERS) {
-            "a project holds at most $MAX_MEMBERS members"
+            "A project has at most $MAX_MEMBERS members."
         } else {
             null
         }
@@ -387,10 +387,10 @@ object ProjectRules {
         if (done.refused.isNotEmpty()) {
             val names = done.refused.joinToString(", ") { it.name.ifBlank { it.claudeName } }
             val what = if (done.refused.size == 1) "1 session was" else "${done.refused.size} sessions were"
-            // ⚠ "NOT WOUND DOWN", not "failed". Nothing broke: those sessions are
+            // ⚠ "NOT ASKED TO WRAP UP", not "failed". Nothing broke: those sessions are
             // alive and working, and the word has to leave a reader expecting to
             // find them rather than expecting wreckage.
-            bits += "$what not wound down: $names"
+            bits += "$what not asked to wrap up: $names"
         }
         return bits.joinToString(" · ")
     }
@@ -683,7 +683,7 @@ object ProjectRules {
     }
 
     /** A project whose lead has registered and whose cluster has not been spawned. */
-    const val LEAD_ONLY: String = "just the lead so far"
+    const val LEAD_ONLY: String = "only the lead so far"
 
     fun rollupWords(row: ProjectRow): String = rollupWords(rollup(row))
 
@@ -797,7 +797,7 @@ object ProjectRules {
             session.effort?.let { "$it effort" },
             session.mode?.let { "$it mode" },
         )
-        return if (bits.isEmpty()) "the host's own defaults" else bits.joinToString(" · ")
+        return if (bits.isEmpty()) "the server's defaults" else bits.joinToString(" · ")
     }
 
     /** Where a proposed session will run, when it is not the project's own directory. */
@@ -820,7 +820,7 @@ object ProjectRules {
 
     private fun untaggedCaution(seen: Boolean): String? =
         if (seen) {
-            "The lead wrote a proposal without its tag, so it was not read. Ask it for a new block."
+            "The lead wrote a proposal without its tag, so it was not read. Ask the lead to write it again."
         } else {
             null
         }

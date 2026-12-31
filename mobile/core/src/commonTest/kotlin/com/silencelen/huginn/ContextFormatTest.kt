@@ -69,7 +69,7 @@ class ContextFormatTest {
         val table = ContextBreakdown(totalTokens = 61_700, maxTokens = 1_000_000)
         assertEquals("28.7k / 1m tokens · 3%", ContextFormat.totalLine(usage, table))
         assertEquals("61.7k / 1m tokens · 6%", ContextFormat.totalLine(null, table))
-        assertEquals("47% of the window", ContextFormat.totalLine(ContextUsage(percent = 47), null), "an older daemon's bare percent")
+        assertEquals("47% used", ContextFormat.totalLine(ContextUsage(percent = 47), null), "an older daemon's bare percent")
         assertNull(ContextFormat.totalLine(null, null))
     }
 
@@ -119,10 +119,10 @@ class ContextFormatTest {
      */
     @Test
     fun `the refresh answer is what the daemon said, or a sentence for each of its reasons`() {
-        assertEquals("queued · appears when the session is idle", ContextFormat.refreshNote(Queued(queued = true, delivered = true)))
-        assertEquals("queued · appears when the session is idle", ContextFormat.refreshNote(true, null), "a 202 without the delivery fields")
+        assertEquals("asked for · comes when Claude has finished", ContextFormat.refreshNote(Queued(queued = true, delivered = true)))
+        assertEquals("asked for · comes when Claude has finished", ContextFormat.refreshNote(true, null), "a 202 without the delivery fields")
         assertEquals(
-            "held · the composer has unsent text",
+            "waiting · there is unsent text on the Screen tab",
             ContextFormat.refreshNote(Queued(queued = true, delivered = false, blockedBy = "draft")),
         )
         assertEquals(
@@ -130,16 +130,16 @@ class ContextFormatTest {
             ContextFormat.refreshNote(Queued(reason = "busy", error = "/context is already waiting for this session's next turn boundary")),
             "a 409 shows the daemon's own sentence",
         )
-        assertEquals("not now · already queued for this session", ContextFormat.refreshNote(false, "busy"), "busy is a duplicate, not mid-turn")
-        assertEquals("not here · this pane is a shell, not Claude", ContextFormat.refreshNote(false, "shell"))
-        assertEquals("not now · a question is waiting in the pane", ContextFormat.refreshNote(false, "dialog"))
+        assertEquals("asked for already", ContextFormat.refreshNote(false, "busy"), "busy is a duplicate, not mid-turn")
+        assertEquals("not possible · Claude Code is not running here", ContextFormat.refreshNote(false, "shell"))
+        assertEquals("not now · answer the waiting question first", ContextFormat.refreshNote(false, "dialog"))
         assertEquals(
-            "not here · this pane is a shell, not Claude",
+            "not possible · Claude Code is not running here",
             ContextFormat.refreshNote(Queued(reason = "shell", error = "  ")),
             "a blank sentence falls back to the reason's",
         )
         assertEquals("not now · rate limited", ContextFormat.refreshNote(false, "rate limited"), "an unknown reason is still shown")
-        assertEquals("could not ask for a refresh", ContextFormat.refreshNote(false, null))
+        assertEquals("not refreshed", ContextFormat.refreshNote(false, null))
     }
 
     /** No stamp — 0, as a daemon null decodes, or anything negative — prints no age, never "56 years ago". */

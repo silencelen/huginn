@@ -736,7 +736,7 @@ fun SettingsRouteListRow(
  * asked to grant it the bearer, not to accept a recommendation.
  */
 fun routeCandidateOffer(candidate: PinnedRoute): String =
-    "${candidate.name.ifBlank { candidate.url }} answered — use it?"
+    "${candidate.name.ifBlank { candidate.url }} answered. Use it?"
 
 /** Just enough room for a glyph or a short verb — see [RouteRow]. */
 private val TIGHT = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 0.dp)

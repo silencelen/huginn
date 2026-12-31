@@ -93,7 +93,7 @@ class DeliveryCopyTest {
         assertTrue("did not answer in time" in DeliveryCopy.trouble("java.net.SocketTimeoutException: Connect timed out"))
         val bare = DeliveryCopy.trouble("Failed to connect to /10.0.0.9:8787")
         assertFalse("10.0.0.9" in bare, bare)
-        assertTrue("could not reach huginn" in bare, bare)
+        assertTrue("your server could not be reached" in bare, bare)
         assertFalse(bare.endsWith("()."), "an empty parenthesis is not an explanation: $bare")
     }
 
@@ -109,7 +109,7 @@ class DeliveryCopyTest {
     @Test
     fun `a connect timeout reads as what it means`() {
         assertEquals(
-            "huginn did not answer in time — usually this phone being off the tailnet.",
+            "your server did not answer in time. Check the network or the VPN.",
             DeliveryCopy.trouble(ktorRaw),
         )
     }
@@ -118,10 +118,10 @@ class DeliveryCopyTest {
     fun `the common transport failures each get their own sentence`() {
         // Mapped on the TEXT, not on an exception type, because this runs over a
         // string that may have been written by an older build of the app.
-        assertTrue("look huginn up" in DeliveryCopy.trouble("java.net.UnknownHostException: huginn"))
-        assertTrue("nothing was listening" in DeliveryCopy.trouble("Connection refused"))
-        assertTrue("no route" in DeliveryCopy.trouble("Network is unreachable"))
-        assertTrue("dropped mid-answer" in DeliveryCopy.trouble("Connection reset by peer"))
+        assertTrue("did not find your server" in DeliveryCopy.trouble("java.net.UnknownHostException: huginn"))
+        assertTrue("was not running, or just starting" in DeliveryCopy.trouble("Connection refused"))
+        assertTrue("could not be reached from the network" in DeliveryCopy.trouble("Network is unreachable"))
+        assertTrue("the connection to your server broke" in DeliveryCopy.trouble("Connection reset by peer"))
         assertTrue("token" in DeliveryCopy.trouble("401 Unauthorized"))
         assertEquals("", DeliveryCopy.trouble("   "), "no failure, no sentence")
     }
@@ -137,7 +137,7 @@ class DeliveryCopyTest {
         assertTrue("every 10 minutes" in line, line)
         assertTrue("7h ago" in line, line)
         assertTrue("when Android lets it" in line, line)
-        assertTrue("Android has been deferring it" in line, line)
+        assertTrue("Android has been holding it back" in line, line)
     }
 
     @Test
@@ -146,10 +146,10 @@ class DeliveryCopyTest {
         // minutes, so a ten-minute alarm lands late routinely. A gate that fired
         // on one missed beat would say "Android is deferring it" all day.
         val fine = DeliveryCopy.cadence(10 * MIN, NOW - 19 * MIN, NOW)
-        assertFalse("deferring" in fine, fine)
+        assertFalse("holding it back" in fine, fine)
         assertTrue("19m ago" in fine, fine)
         val late = DeliveryCopy.cadence(10 * MIN, NOW - 21 * MIN, NOW)
-        assertTrue("deferring" in late, late)
+        assertTrue("holding it back" in late, late)
     }
 
     @Test
@@ -169,7 +169,7 @@ class DeliveryCopyTest {
     @Test
     fun `a check that has never run says so rather than claiming just now`() {
         val line = DeliveryCopy.cadence(10 * MIN, 0L, NOW)
-        assertTrue("has not run yet" in line, line)
+        assertTrue("has not done so yet" in line, line)
         assertFalse("ago" in line, line)
     }
 
@@ -192,18 +192,18 @@ class DeliveryCopyTest {
         val out = DeliveryCopy.pushCounts(arrived = 1072, sent = 1072, missing = 0, lifetime = 1476, rebaselined = true)
         assertEquals(2, out.size, "one sentence pair, not three notes: $out")
         assertTrue("1072 of 1072" in out[0], out[0])
-        assertTrue("nothing dropped" in out[0], out[0])
+        assertTrue("None was lost" in out[0], out[0])
         assertTrue("1476" in out[1], out[1])
         assertFalse("1476" in out[0], "the lifetime never rides the tally sentence: ${out[0]}")
         assertFalse("1072" in out[1], "and the tally never rides the lifetime one: ${out[1]}")
-        assertTrue("restart" in out[1], "the re-baseline is folded in, not left trailing: ${out[1]}")
+        assertTrue("began to count anew" in out[1], "the re-baseline is folded in, not left trailing: ${out[1]}")
     }
 
     @Test
     fun `an untouched counter says the lifetime without inventing a restart`() {
         val out = DeliveryCopy.pushCounts(arrived = 12, sent = 12, missing = 0, lifetime = 40, rebaselined = false)
         assertEquals(2, out.size, "$out")
-        assertFalse("restart" in out[1], out[1])
+        assertFalse("began to count anew" in out[1], out[1])
         assertTrue("40" in out[1], out[1])
     }
 
@@ -211,14 +211,14 @@ class DeliveryCopyTest {
     fun `nothing arrived yet, and no lifetime to name, is one line`() {
         val out = DeliveryCopy.pushCounts(arrived = 0, sent = 0, missing = 0, lifetime = 0, rebaselined = false)
         assertEquals(1, out.size, "$out")
-        assertTrue("No push has arrived here yet" in out[0], out[0])
+        assertTrue("No push has arrived yet" in out[0], out[0])
     }
 
     @Test
     fun `a drop is still reported as a drop`() {
         val out = DeliveryCopy.pushCounts(arrived = 8, sent = 11, missing = 3, lifetime = 900, rebaselined = false)
         assertTrue("3 push" in out[0], out[0])
-        assertTrue("never arrived" in out[0], out[0])
+        assertTrue("did not arrive" in out[0], out[0])
         assertTrue("every 10 minutes" in out[0], out[0])
     }
 
@@ -226,6 +226,6 @@ class DeliveryCopyTest {
     fun `a re-baseline with no lifetime still says the count restarted`() {
         val out = DeliveryCopy.pushCounts(arrived = 4, sent = 4, missing = 0, lifetime = 0, rebaselined = true)
         assertEquals(2, out.size, "$out")
-        assertTrue("restart" in out[1], out[1])
+        assertTrue("began to count anew" in out[1], out[1])
     }
 }

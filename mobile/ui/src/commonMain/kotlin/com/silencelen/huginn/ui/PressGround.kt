@@ -19,7 +19,10 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
@@ -52,7 +55,7 @@ internal val LocalCardScroll = compositionLocalOf<ScrollState?> { null }
  * on the screen for a moment ([PressGuard]): not to what a card gets one day, either, since no button has to ask for it.
  *
  * - A touch or a click counts by the time it was made, when it came down, for each finger. Kept from it is only the coming down, so
- *   that one can still scroll.
+ *   that one can still scroll. One that was down as what is asked became new does nothing as it goes up, however long it was held.
  * - A key counts by the time it went down. One that went down somewhere else, or before the card was new, does nothing here as it goes up.
  * - A click by a screen reader says no time. It counts by its place in the queue: after the timer that runs from the drawing of the card.
  *   That is for the answers alone, which all go through [answers].
@@ -85,6 +88,8 @@ internal class PressGround(private var clock: () -> Long) {
     internal var node: PressGroundNode? = null
     private val held = mutableSetOf<Key>()
     private val refused = mutableSetOf<Key>()
+    private val fingers = mutableSetOf<PointerId>()
+    private val stale = mutableSetOf<PointerId>()
 
     fun reads(clock: () -> Long) { this.clock = clock }
 
@@ -101,6 +106,8 @@ internal class PressGround(private var clock: () -> Long) {
         place.renew()
         refused += held
         held.clear()
+        stale += fingers
+        fingers.clear()
     }
 
     /** The same card, but what is on it is somewhere else now. */
@@ -109,6 +116,16 @@ internal class PressGround(private var clock: () -> Long) {
     fun drawn() { question.drawn(); place.drawn() }
 
     fun takesTouch(stamp: Long): Boolean = question.takes(stamp) && place.takes(stamp)
+
+    /** Whether what the finger of [change] does goes no further. */
+    fun keeps(change: PointerInputChange): Boolean = when {
+        change.changedToDownIgnoreConsumed() -> { stale -= change.id; !takesTouch(change.uptimeMillis).also { if (it) fingers += change.id } }
+        change.changedToUpIgnoreConsumed() -> { fingers -= change.id; stale.remove(change.id) }
+        else -> false
+    }
+
+    /** The system has taken all fingers for itself. */
+    fun lost() { fingers.clear(); stale.clear() }
 
     /** Whether the key of [event] goes no further. */
     fun keeps(event: KeyEvent): Boolean {
@@ -186,10 +203,10 @@ internal class PressGroundNode(var ground: PressGround) : Modifier.Node(), DrawM
 
     override fun onPointerEvent(pointerEvent: PointerEvent, pass: PointerEventPass, bounds: IntSize) {
         if (pass != PointerEventPass.Initial) return
-        for (c in pointerEvent.changes) if (c.changedToDownIgnoreConsumed() && !ground.takesTouch(c.uptimeMillis)) c.consume()
+        for (c in pointerEvent.changes) if (ground.keeps(c)) c.consume()
     }
 
-    override fun onCancelPointerInput() = Unit
+    override fun onCancelPointerInput() = ground.lost()
     override fun onPreKeyEvent(event: KeyEvent): Boolean = ground.keeps(event)
     override fun onKeyEvent(event: KeyEvent): Boolean = false
 }

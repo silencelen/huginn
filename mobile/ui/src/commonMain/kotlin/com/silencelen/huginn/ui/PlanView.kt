@@ -92,8 +92,8 @@ fun PlanSection(plan: Plan?, nowMs: Long, modifier: Modifier = Modifier) {
  * is only how it looks.
  *
  * Draws NOTHING against a daemon that does not report the window, which is the
- * right answer for a host that was never asked rather than a confident "no
- * window running".
+ * right answer for a host that was never asked rather than a confident "5-hour
+ * limit not running".
  */
 @Composable
 fun KeepAwakeLine(headroom: StatusHeadroom?, nowMs: Long, modifier: Modifier = Modifier) {

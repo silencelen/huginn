@@ -135,8 +135,8 @@ class ProjectRulesTest {
 
     @Test
     fun `a project needs a name that is actually a name`() {
-        assertEquals("a project needs a name", ProjectRules.nameProblem(""))
-        assertEquals("a project needs a name", ProjectRules.nameProblem("   "))
+        assertEquals("Give the project a name.", ProjectRules.nameProblem(""))
+        assertEquals("Give the project a name.", ProjectRules.nameProblem("   "))
         assertNull(ProjectRules.nameProblem("Sensor board"))
     }
 
@@ -160,7 +160,7 @@ class ProjectRulesTest {
         val sixty = "x".repeat(60)
         assertNull(ProjectRules.nameProblem("\t$sixty \n"))
         assertEquals(
-            "a project name is at most 60 characters",
+            "A name has at most 60 characters.",
             ProjectRules.nameProblem("x".repeat(61)),
         )
     }
@@ -168,7 +168,7 @@ class ProjectRulesTest {
     @Test
     fun `names collide case-insensitively, because that is how a list reads`() {
         assertEquals(
-            "there is already a project with that name",
+            "There is a project with this name already.",
             ProjectRules.nameProblem("sensor BOARD", listOf("Sensor board")),
         )
     }
@@ -180,15 +180,15 @@ class ProjectRulesTest {
         // is a name that comes back different from what was asked for.
         assertEquals("v2-1-board", ProjectRules.slugFor("v2.1 board"))
         assertEquals("", ProjectRules.slugFor("..."), "a name with nothing usable in it produces no slug")
-        assertTrue(ProjectRules.slugProblem("")!!.contains("usable slug"))
+        assertTrue(ProjectRules.slugProblem("")!!.contains("some letters or digits"))
         assertTrue(ProjectRules.slugProblem("login")!!.contains("reserved"))
         assertEquals(
-            "there is already a project with that slug",
+            "There is a project with this short name already.",
             ProjectRules.slugProblem("lora", listOf("LORA")),
         )
         assertNull(ProjectRules.slugProblem("sensor-board", listOf("other")))
         assertEquals(
-            "a slug is lowercase letters, digits and dashes, 1-24 characters",
+            "Small letters, digits and dashes, at most 24.",
             ProjectRules.slugProblem("Not_A_Slug"),
         )
     }
@@ -209,7 +209,7 @@ class ProjectRulesTest {
         assertNull(ProjectRules.roleProblem("docs"))
         assertNull(ProjectRules.roleProblem("web-api"))
         assertNull(ProjectRules.roleProblem("r2"))
-        val grammar = "a role is lowercase letters, digits and dashes, up to 16 characters"
+        val grammar = "Small letters, digits and dashes, at most 16."
         assertEquals(grammar, ProjectRules.roleProblem("web.api"))
         assertEquals(grammar, ProjectRules.roleProblem("web_api"))
         assertEquals(grammar, ProjectRules.roleProblem("Docs"))
@@ -220,9 +220,9 @@ class ProjectRulesTest {
 
     @Test
     fun `lead is the lead session's own role and nobody else's`() {
-        assertEquals("\"lead\" is the lead session's own role", ProjectRules.roleProblem("lead"))
+        assertEquals("The role “lead” is taken by the lead.", ProjectRules.roleProblem("lead"))
         assertEquals(
-            "there is already a member with that role",
+            "There is a member with this role already.",
             ProjectRules.roleProblem("docs", listOf("docs", "repo")),
         )
     }
@@ -231,7 +231,7 @@ class ProjectRulesTest {
     fun `the member cap is checked before the round trip`() {
         assertNull(ProjectRules.capProblem(existing = 10, adding = 2))
         assertEquals(
-            "a project holds at most 12 members",
+            "A project has at most 12 members.",
             ProjectRules.capProblem(existing = 10, adding = 3),
         )
         assertEquals(12, ProjectRules.MAX_MEMBERS)
@@ -242,7 +242,7 @@ class ProjectRulesTest {
         assertNull(ProjectRules.cwdProblem(""), "blank means the daemon's WORKDIR")
         assertNull(ProjectRules.cwdProblem("/root/projects/app"))
         assertEquals(
-            "a project directory must be an absolute path",
+            "Write the whole path of the folder, starting with /",
             ProjectRules.cwdProblem("app/dev"),
         )
     }
@@ -252,12 +252,12 @@ class ProjectRulesTest {
         // ⚠ THE DAEMON REFUSES A CREATE WITHOUT ONE. A project made with no brief
         // is a session sitting there with nothing to size.
         assertEquals(
-            "a project needs a brief — it is the whole first message the lead gets",
+            "Write the brief: it is all the lead knows at the start.",
             ProjectRules.briefProblem("   "),
         )
         assertNull(ProjectRules.briefProblem("Find out why the status page flaps."))
         assertEquals(4_000, ProjectRules.MAX_BRIEF)
-        assertEquals("a brief is at most 4000 characters", ProjectRules.briefProblem("x".repeat(4_001)))
+        assertEquals("A brief has at most 4000 characters.", ProjectRules.briefProblem("x".repeat(4_001)))
     }
 
     @Test
@@ -412,7 +412,7 @@ class ProjectRulesTest {
     @Test
     fun `a project that is only its lead says so, instead of saying nobody is here`() {
         assertEquals(ProjectRules.LEAD_ONLY, ProjectRules.rollupWords(row(members = 0)))
-        assertEquals("just the lead so far", ProjectRules.rollupWords(row(members = 0)))
+        assertEquals("only the lead so far", ProjectRules.rollupWords(row(members = 0)))
         // No lead registered either: genuinely nobody, and the old sentence.
         assertEquals("no members yet", ProjectRules.rollupWords(row(members = 0, leadPresent = false)))
         // ⚠ THE COUNT IS UNCHANGED. Only the sentence over zero members is.
@@ -539,7 +539,7 @@ class ProjectRulesTest {
             ),
         )
         assertEquals(
-            "the host's own defaults",
+            "the server's defaults",
             ProjectRules.sessionWords(ManifestSession(role = "web", firstPrompt = "go")),
         )
         assertNull(ProjectRules.sessionCwd(ManifestSession(role = "web", firstPrompt = "go")))
@@ -746,9 +746,9 @@ class ProjectRulesTest {
     fun `the adopt form refuses what the daemon would refuse`() {
         val taken = listOf("firmware")
         assertNull(ProjectRules.roleProblem("pcb", taken))
-        assertEquals("a member needs a role", ProjectRules.roleProblem("  ", taken))
-        assertEquals("\"lead\" is the lead session's own role", ProjectRules.roleProblem("lead", taken))
-        assertEquals("there is already a member with that role", ProjectRules.roleProblem("firmware", taken))
+        assertEquals("Give the member a role.", ProjectRules.roleProblem("  ", taken))
+        assertEquals("The role “lead” is taken by the lead.", ProjectRules.roleProblem("lead", taken))
+        assertEquals("There is a member with this role already.", ProjectRules.roleProblem("firmware", taken))
         // The grammar is `^[a-z0-9][a-z0-9-]{0,15}$` — a dot is the interesting
         // one: tmux rewrites it to '_' AND STILL EXITS 0, so the session that
         // comes back is not the one that was asked for.
@@ -761,7 +761,7 @@ class ProjectRulesTest {
     @Test
     fun `the cap is checked before the request`() {
         assertNull(ProjectRules.capProblem(11, 1))
-        assertEquals("a project holds at most 12 members", ProjectRules.capProblem(12, 1))
+        assertEquals("A project has at most 12 members.", ProjectRules.capProblem(12, 1))
     }
 
     /**
@@ -782,7 +782,7 @@ class ProjectRulesTest {
             ),
         )
         assertEquals(
-            "Project removed · ended 2 · 2 sessions were not wound down: lora-firmware, lora-test",
+            "Project removed · ended 2 · 2 sessions were not asked to wrap up: lora-firmware, lora-test",
             ProjectRules.deletedWords(done),
         )
     }
@@ -797,7 +797,7 @@ class ProjectRulesTest {
             refused = listOf(ProjectEndRefusal("lora-firmware", "lora/firmware", "a dialog is open")),
         )
         assertEquals(
-            "Project removed · 1 session was not wound down: lora-firmware",
+            "Project removed · 1 session was not asked to wrap up: lora-firmware",
             ProjectRules.deletedWords(done),
         )
     }

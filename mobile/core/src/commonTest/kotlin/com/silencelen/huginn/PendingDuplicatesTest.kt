@@ -47,7 +47,7 @@ class PendingDuplicatesTest {
         val lines = PendingChangeRules.lines(change())
         assertTrue(PendingChangeRules.NOT_SPAWNED in lines, lines.toString())
         assertTrue(lines.any { it.contains("andvari-release") && it.contains("already running as release") }, lines.toString())
-        assertEquals("2 not spawned", PendingChangeRules.countWords(change()))
+        assertEquals("2 not started", PendingChangeRules.countWords(change()))
         assertEquals(emptyList(), PendingChangeRules.textRoles(change()), "a refused role has no text Approve would type")
     }
 
@@ -60,7 +60,7 @@ class PendingDuplicatesTest {
     fun `a new role beside refused ones is approvable - only it spawns`() {
         val mixed = change(added = """[{"role":"docs","firstPrompt":"Write the user guide for the vault"}]""")
         assertNull(PendingChangeRules.approvable(mixed))
-        assertEquals("1 added · 2 not spawned", PendingChangeRules.countWords(mixed))
+        assertEquals("1 added · 2 not started", PendingChangeRules.countWords(mixed))
     }
 
     @Test

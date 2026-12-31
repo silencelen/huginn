@@ -131,8 +131,16 @@ fun ProjectDashboardView(
         }
         // Only when the daemon actually walked the transcripts. A header of zeroes
         // is worse than no header: it reads as a cluster that has done nothing.
+        dashboardCounting(dashboard)?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 8.dp),
+            )
+        }
         dashboard.totals?.let {
-            StatsHeader(it, null, it.activeAgents)
+            StatsHeader(it, null, it.activeAgents, soFar = dashboard.pending > 0)
             Spacer(Modifier.height(10.dp))
         }
         manifest?.let {
@@ -169,6 +177,18 @@ fun ProjectDashboardView(
         }
         Spacer(Modifier.height(12.dp))
     }
+}
+
+/**
+ * That the totals are not of all sessions yet, or null once they are. Large conversations take minutes each to count
+ * after a restart of the server, and a sum of a few of them reads like what the project has cost.
+ */
+fun dashboardCounting(dashboard: ProjectDashboard): String? {
+    val all = dashboard.members.size
+    val waits = dashboard.pending
+    if (waits <= 0 || all <= 0) return null
+    val done = (all - waits).coerceAtLeast(0)
+    return "Counted so far: $done of $all sessions. Cost and tokens are too low until all are counted."
 }
 
 /**
@@ -593,17 +613,17 @@ fun dashboardCaption(dashboard: ProjectDashboard, nowMs: Long): String {
 fun dashboardPace(dashboard: ProjectDashboard): String? {
     val rate = dashboard.rate ?: return null
     if (rate.tokensPerMin10 <= 0 && rate.tokensPerMin60 <= 0) {
-        return if (rate.activeRecently) "active, too little to measure a rate" else null
+        return if (rate.activeRecently) "working, too little yet to say how fast" else null
     }
     // ⚠ THE APP'S NUMBER WORDS, NOT THE RAW LONG (P-33). "41383 tokens/min over
     // 10m · 41383 over 60m" sat two cards away from "561.6k" — one screen, two
     // number systems, and the unformatted one is the harder to read of the two.
     // [OverviewFormat.burnWords] is what the session's own Pace card uses.
     val bits = mutableListOf(
-        "${OverviewFormat.burnWords(rate.tokensPerMin10)} over 10m",
-        "${OverviewFormat.burnWords(rate.tokensPerMin60)} over 60m",
+        "${OverviewFormat.burnWords(rate.tokensPerMin10)} in the last 10 minutes",
+        "${OverviewFormat.burnWords(rate.tokensPerMin60)} in the last hour",
     )
-    if (!rate.activeRecently) bits += "nothing recent"
+    if (!rate.activeRecently) bits += "at rest now"
     return bits.joinToString(" · ")
 }
 
@@ -672,24 +692,27 @@ fun memberSubtitle(member: ProjectDashboardMember, nowMs: Long): String {
  */
 fun memberDetailLines(member: ProjectDashboardMember): List<String> {
     val lines = mutableListOf<String>()
-    member.claudeName.takeIf { it.isNotBlank() }?.let { lines += "peer name  $it" }
+    member.claudeName.takeIf { it.isNotBlank() }?.let { lines += "called $it by the others" }
     member.name.takeIf { it.isNotBlank() && it != member.claudeName }?.let { lines += "tmux  $it" }
     member.headroom?.let { h ->
         val cell = mutableListOf<String>()
         h.family?.let { cell += it }
         h.ladder?.let { cell += "moved to $it" }
         if (h.stalled) cell += "stopped at the usage limit"
-        if (!h.autoResume) cell += "auto-resume off"
+        if (!h.autoResume) cell += "stays stopped after a limit"
         if (cell.isNotEmpty()) lines += "model  " + cell.joinToString(" · ")
     }
     if (member.agentCount > 0) {
-        lines += "agents  ${member.agentCount}"
+        lines += "helpers  ${member.agentCount}"
     }
     if (member.turns > 0 || member.tokens.input > 0 || member.tokens.output > 0) {
         val work = mutableListOf("${member.turns} turns")
         work += PlanFormat.compactTokens(member.tokens.input + member.tokens.output)
         member.estCostUsd?.let { work += OverviewFormat.usd(it) }
+        if (member.pending) work += "more is being counted"
         lines += "work  " + work.joinToString(" · ")
+    } else if (member.pending) {
+        lines += "work  still being counted"
     }
     // What it costs to run (appd 3.24): spend follows the context each request
     // re-reads, and cross-session messages start the requests.

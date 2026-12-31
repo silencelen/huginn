@@ -29,10 +29,10 @@ class StartDirRulesTest {
     @Test
     fun `the hint names the default when the daemon did`() {
         assertEquals(
-            "Leave empty for the server's default (/srv).",
+            "Empty: the server's usual folder, /srv.",
             StartDirRules.hint(RecentDirs(dirs = listOf("/srv/a"), default = "/srv")),
         )
-        assertEquals("Leave empty for the server's default directory.", StartDirRules.hint(null))
+        assertEquals("Empty: the server's usual folder.", StartDirRules.hint(null))
     }
 
     @Test

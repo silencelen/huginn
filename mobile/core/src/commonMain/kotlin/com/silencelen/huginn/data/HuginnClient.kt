@@ -1490,6 +1490,13 @@ class HuginnClient(
     suspend fun savedAccounts(withPlan: Boolean = false): List<SavedAccount> =
         decode<SavedAccounts>(call("/v1/accounts${if (withPlan) "?plan=1" else ""}")).accounts
 
+    /** The same for the page of the logins: the one in use has what `/v1/plan` says now, as Status has. Without an answer to that it keeps its own. */
+    suspend fun savedAccountsNow(nowMs: Long): List<SavedAccount> {
+        val all = savedAccounts(withPlan = true)
+        val plan = if (all.none { it.isActive }) null else runCatching { plan() }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+        return all.map { com.silencelen.huginn.ui.AccountNotes.asInUse(it, plan, nowMs) }
+    }
+
     suspend fun activateAccount(slug: String): Account = decode(post("/v1/accounts/${seg(slug)}/activate"))
 
     suspend fun forgetAccount(slug: String) {
@@ -3726,7 +3733,7 @@ class HuginnClient(
             val r = decodeCatching { decode<AppRefusal>(text) }.getOrNull()
             return AppCreate(
                 app = null,
-                refusal = r?.error ?: "that app is not reachable from your devices yet",
+                refusal = r?.error ?: "This app cannot be opened from your devices yet.",
                 reachable = r?.reachable,
             )
         }

@@ -240,14 +240,14 @@ class SettingsRowsTest {
     @Test
     fun `the offer names the route and asks`() {
         val candidate = PinnedRoute(id = "yggdrasil", name = "Yggdrasil", url = "http://192.168.1.20:8787")
-        assertEquals("Yggdrasil answered — use it?", routeCandidateOffer(candidate))
+        assertEquals("Yggdrasil answered. Use it?", routeCandidateOffer(candidate))
     }
 
     /** A seeded pin with no name falls back to its address, never to a blank. */
     @Test
     fun `an unnamed candidate is named by its address`() {
         val candidate = PinnedRoute(id = "x", name = "", url = "http://192.168.1.20:8787")
-        assertEquals("http://192.168.1.20:8787 answered — use it?", routeCandidateOffer(candidate))
+        assertEquals("http://192.168.1.20:8787 answered. Use it?", routeCandidateOffer(candidate))
     }
 
     /**

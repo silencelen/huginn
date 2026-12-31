@@ -105,7 +105,7 @@ class ServerStorageViewTest {
         assertTrue(all.contains("Something newer servers list"), "$all")
         assertTrue(onAllNodesWithTag("storage.item.abcdefabcdef", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
         assertTrue(all.contains("Cleaned automatically: 3.2 GB"), "$all")
-        assertTrue(all.contains("Claude Code itself removes transcripts after 21 days."), "$all")
+        assertTrue(all.contains("Claude Code itself deletes conversations after 21 days."), "$all")
     }
 
     @Test
@@ -171,8 +171,8 @@ class ServerStorageViewTest {
         show(CleanupUi(phase = CleanupPhase.READY, report = r))
         waitForIdle()
         val all = texts()
-        assertTrue(all.contains("Transcripts of ended sessions: 14 GB"), "$all")
-        assertTrue(all.contains("3 live sessions are kept and never offered."), "$all")
+        assertTrue(all.contains("Conversations of ended sessions: 14 GB"), "$all")
+        assertTrue(all.contains("3 sessions still run and are not offered here."), "$all")
         assertTrue(onAllNodesWithTag("storage.transcripts.compress", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
         assertTrue(onAllNodesWithTag("storage.transcripts.delete", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
     }

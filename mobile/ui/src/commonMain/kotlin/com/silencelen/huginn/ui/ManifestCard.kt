@@ -30,7 +30,7 @@ import com.silencelen.huginn.data.ProjectManifest
 /**
  * The lead's proposal, and the three things that may be done about it.
  *
- * ⚠ THREE BOUNDED CHOICES AND NO MORE — Spawn · Edit · Discard. The same card
+ * ⚠ THREE BOUNDED CHOICES AND NO MORE — Start them · Edit · Discard. The same card
  * appears as a notification with two of them, and the notification rule the
  * house learned the hard way is that a notification asks a CLOSED question. Edit
  * opens the app rather than editing in the shade; nothing here takes free text.
@@ -77,7 +77,7 @@ fun ManifestCard(
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f),
                 )
-                // The rev, said out loud. It is what Spawn quotes back, and a card
+                // The rev, said out loud. It is what Start them quotes back, and a card
                 // showing a different one from the one that is live is exactly the
                 // thing the rev check exists to catch.
                 Text(
@@ -171,7 +171,7 @@ fun ManifestCard(
             }
             Spacer(Modifier.height(4.dp))
             Row(horizontalArrangement = Arrangement.Start) {
-                CardAction("Spawn", enabled = !busy, onClick = { ground.answer(onSpawn) })
+                CardAction("Start them", enabled = !busy, onClick = { ground.answer(onSpawn) })
                 CardAction("Edit", enabled = !busy, onClick = onEdit)
                 CardAction("Discard", enabled = !busy, onClick = { ground.answer(onDiscard) })
             }

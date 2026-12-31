@@ -1,5 +1,7 @@
 package com.silencelen.huginn.ui
 
+import com.silencelen.huginn.data.PlanLimit
+import com.silencelen.huginn.data.Plan
 import com.silencelen.huginn.data.SavedAccount
 import kotlin.math.roundToInt
 
@@ -18,6 +20,23 @@ object AccountNotes {
     fun switched(email: String?): String =
         "Now signed in as ${email?.takeIf { it.isNotBlank() } ?: "another account"}. " +
             "Running sessions stop at one of their next steps, and then ask how to go on."
+
+    /**
+     * [a] with the figures that Status has for it, if it is the login in use: the server reads the plan of that one all the time, and what it
+     * keeps for each saved login may be from yesterday. Any other login, and a [plan] without a week in it or of another login, change nothing.
+     */
+    fun asInUse(a: SavedAccount, plan: Plan?, nowMs: Long): SavedAccount {
+        val whose = plan?.account
+        val other = whose != null && (whose.slug?.let { it != a.slug } ?: whose.email?.let { !it.equals(a.email, ignoreCase = true) } ?: false)
+        val week = plan?.limits?.let { all -> all.firstOrNull { it.kind == "weekly_all" } ?: all.firstOrNull { it.group == "weekly" } }
+        if (!a.isActive || other || week == null) return a
+        val session = plan.limits.firstOrNull { it.kind == "session" }
+        fun resets(limit: PlanLimit?) = PlanFormat.parseIsoToEpochMs(limit?.resetsAt)?.div(1000)
+        return a.copy(
+            weeklyPercent = week.percent, weeklyResetsAt = resets(week), sessionPercent = session?.percent, sessionResetsAt = resets(session),
+            planLive = false, planAgeSec = plan.fetchedAt?.let { ((nowMs - it) / 1000).coerceAtLeast(0) },
+        )
+    }
 
     /** A reset instant as the calendar says it; see [TimeWords.calendarWord]. */
     fun resetClock(atSec: Long?, nowMs: Long, fmt: TimeFormat): String =

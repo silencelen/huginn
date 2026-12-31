@@ -32,6 +32,8 @@ import kotlinx.serialization.json.jsonPrimitive
  * @property expiresAt when a session request is withdrawn by the daemon (ms), an
  *   hour after it was asked. Null on every other kind.
  * @property waitsUntil until when Claude Code waits before it blocks a permission by itself (ms), where its dialog counts down.
+ * @property note what Claude Code itself says over a permission's question of why it asks, where it says that: its safety check flagged it,
+ *   or it is out of reach. Null from an older server.
  * @property planCut the plan in [input] is the start of one of [planLength] characters: the rest is at `…/questions/:id/plan`
  *   ([WholePlan]). False from an older server, which does not say it.
  * @property always what [suggestions] allow, in the server's words. Null where nothing is offered, and from an older server.
@@ -57,6 +59,7 @@ data class SessionQuestion(
     val requester: QuestionRequester? = null,
     val expiresAt: Long? = null,
     val waitsUntil: Long? = null,
+    val note: String? = null,
     val planCut: Boolean = false,
     val planLength: Int? = null,
     val always: AlwaysAllowed? = null,
@@ -122,7 +125,7 @@ data class SessionQuestion(
      */
     fun headline(): String = when {
         isAsk -> askQuestions().firstOrNull()?.question ?: "Claude is asking a question"
-        isPlan -> "Plan ready — approve to continue"
+        isPlan -> "The plan is ready. Approve it to go on."
         isSession -> sessionRequest()?.directory?.takeIf { it.isNotBlank() }
             ?.let { "Claude wants to start a session in $it" } ?: "Claude wants to start a session"
         else -> {

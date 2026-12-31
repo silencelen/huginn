@@ -50,7 +50,11 @@ data class Ask(
     val waitsUntil: Long? get() = if (read != null) read.until else until
 
     @Serializable
-    data class Answer(val number: Int, val label: String)
+    data class Answer(
+        val number: Int, val label: String,
+        /** [label] is only its beginning, and nowhere beside it stands the rest: it is on no button. */
+        val goesOn: Boolean = false,
+    )
 
     private val words: PromptWords? get() = read?.run { PromptWords(about, asks, whole) }
 
@@ -278,8 +282,8 @@ object AskTurns {
     fun buttons(answers: List<Ask.Answer>, room: Int, wide: (String) -> Int): List<Ask.Answer> {
         fun left(row: List<Ask.Answer>) = room - row.sumOf { wide(it.label) }
         fun List<Ask.Answer>.with(one: Ask.Answer) = if (size < BUTTONS && left(this + one) >= 0) this + one else this
-        if (answers.size <= BUTTONS && left(answers) >= 0) return answers.with(LATER)
-        val some = answers.fold(emptyList<Ask.Answer>()) { row, one -> if (row.size < BUTTONS - 1 && left(row + one + MORE) >= 0) row + one else row }
+        if (answers.size <= BUTTONS && left(answers) >= 0 && answers.none { it.goesOn }) return answers.with(LATER)
+        val some = answers.fold(emptyList<Ask.Answer>()) { row, one -> if (!one.goesOn && row.size < BUTTONS - 1 && left(row + one + MORE) >= 0) row + one else row }
         return if (some.isEmpty()) listOf(LATER) else (some + MORE).with(LATER)
     }
 
@@ -289,17 +293,26 @@ object AskTurns {
     /** What [screen] says of the question on it. Null: there is none on it that anybody can read. */
     fun read(screen: Screen): Ask.Read? {
         val prompt = screen.prompt ?: return screen.ask?.question?.takeIf { it.isNotBlank() }?.let { Ask.Read(asks = it.trim()) }
-        val words = PromptWords.of(prompt)
+        val request = screen.questions.filter { it.bound && !it.isPlan }.singleOrNull()
+        val words = PromptWords.short(prompt, request)
+        val goesOn = if (words == PromptWords.of(prompt)) emptySet() else PromptWords.goingOn(prompt)
         val print = prompt.fingerprint.orEmpty()
         // The server's push has the request's own print where there is one of those.
-        val request = screen.questions.filter { it.bound && !it.isPlan }.singleOrNull()?.fingerprint.orEmpty()
+        val known = request?.fingerprint.orEmpty()
         // Several answers in one, or several questions in one: a press would give an answer that nobody has chosen.
         val one = print.isNotEmpty() && !prompt.multiSelect && !PromptGate.paneOnlyMultiQuestion(prompt)
         return Ask.Read(
-            words.about, words.asks, words.whole, print, if (one) prompt.options.filter { !it.extra && it.number > 0 }.map { Ask.Answer(it.number, it.label.trim()) } else emptyList(),
-            setOf(print, request).filter { it.isNotEmpty() }.toSet(), prompt.waitsUntil,
+            words.about, words.asks, words.whole, print, if (one) prompt.options.filter { !it.extra && it.number > 0 }.map { Ask.Answer(it.number, it.label.trim(), it.number in goesOn) } else emptyList(),
+            setOf(print, known).filter { it.isNotEmpty() }.toSet(), prompt.waitsUntil,
         )
     }
+
+    /**
+     * What the phone's own notice of one [session] says where no buddy tells of all of them in turn, and the answers under it: its [screen] as it
+     * was read just now, or, where nobody could read that, what was [said] of it.
+     */
+    fun alone(session: String, screen: Screen?, said: String? = null): Ask =
+        screen?.let(::read).let { Ask(session, 0, title = "", says = said.orEmpty(), since = 0, read = it, sure = !it?.print.isNullOrEmpty()) }
 
     /** No notice has this number of others beside it, nor such a button, so the next one is always another one. */
     private const val GONE = -9

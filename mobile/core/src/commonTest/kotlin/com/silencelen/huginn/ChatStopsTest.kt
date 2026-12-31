@@ -1,7 +1,9 @@
 package com.silencelen.huginn
 
+import com.silencelen.huginn.data.ChatDetail
 import com.silencelen.huginn.data.Message
 import com.silencelen.huginn.data.TranscriptEvent
+import com.silencelen.huginn.data.TranscriptPage
 import com.silencelen.huginn.ui.ChatStops
 import com.silencelen.huginn.ui.TranscriptGroups
 import kotlin.test.Test
@@ -101,5 +103,20 @@ class ChatStopsTest {
         assertTrue(once.none { '#' in it }, "two rows would have had one key")
         val later = TranscriptGroups.keys(TranscriptGroups.group(ChatStops.withStops(page + user(401, 9_000, "more"), record + asked(9_000, "more"))))
         assertEquals(once, later.dropLast(1))
+    }
+
+    /** The server puts the page before the words, in a frame. The view shows the words alone, and only once. */
+    @Test
+    fun `a message with a page is the one that is on its way and is over when its run failed`() {
+        val asked = Message(type = "user", ts = 5, text = "[Scratchpad \"Main\"]\nmilk\nLook at this\n[End scratchpad]\n\nLook at this")
+        val failed = Message(type = "error", ts = 9, text = "the model is not there")
+        fun shown(vararg record: Message, sending: String?) = ChatStops.conversation(TranscriptPage(), ChatDetail(id = "c", messages = record.toList()), gone = false, sending = sending).map { it.kind }
+        assertEquals(listOf(), shown(asked, sending = "Look at this"))
+        assertEquals(listOf("user"), shown(asked, sending = null))
+        assertFalse(ChatStops.over(listOf(asked), "Look at this"))
+        assertTrue(ChatStops.over(listOf(asked, failed), "Look at this"))
+        // The end of another message, or of a page without one.
+        assertFalse(ChatStops.over(listOf(asked.copy(text = "Do not Look at this"), failed), "Look at this"))
+        assertFalse(ChatStops.over(listOf(asked.copy(text = "[Scratchpad \"Main\"]\nmilk\n[End scratchpad]\n\nand Look at this"), failed), "Look at this"))
     }
 }

@@ -264,7 +264,7 @@ object SetupScaffoldRules {
      *
      * It is NOT the skip button under another name: skipping OVERWRITES the
      * result, and a failure quietly rewritten as "skipped" loses the one line
-     * the finish summary needs — "1 could not be proven" — and with it the
+     * the finish summary needs — "1 did not work" — and with it the
      * reason. So this moves on and leaves the failure exactly where it is.
      */
     fun canMoveOn(state: SetupState): Boolean =
@@ -321,7 +321,7 @@ object SetupScaffoldRules {
     const val WORKING_WORDS: String = "setting up"
 
     /** What a [StepStatus.Checked] step is, in four words: the machine has answered, you have not. */
-    const val CHECKED_WORDS: String = "checked, waiting on you"
+    const val CHECKED_WORDS: String = "checked, waiting for you"
 }
 
 /**

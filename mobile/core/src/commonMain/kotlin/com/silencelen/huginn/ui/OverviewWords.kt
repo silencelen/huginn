@@ -17,6 +17,9 @@ data class OverviewFigure(val about: String?, val value: String, val words: Stri
 /** What the Overview says of a session, in words of every day. The picture's own sentences, the three figures, and the list under "More". */
 object OverviewWords {
     const val DAY: String = "The last 24 hours"
+
+    /** Over the three figures: the picture above them is of a day, and they are not. */
+    const val WHOLE: String = "The whole session"
     const val MORE_HINT: String = "Messages, files, helpers, model, pace and every step"
     private const val COUNTING = "Still counting"
     private const val UNKNOWN = "Not known yet"

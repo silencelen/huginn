@@ -22,10 +22,10 @@ import kotlin.math.roundToInt
 object CleanupWords {
 
     const val UPDATE_NEEDED: String =
-        "Server storage needs huginn-appd 3.23.0 or newer on the server. Update huginn there to see what can be cleaned."
+        "This needs Huginn 3.23.0 or newer on the server. Update it there to see what can be deleted."
     const val SCAN_RUNNING: String = "A scan is already running."
     const val CLEANUP_RUNNING: String = "Another cleanup is running on the server. Waiting for it to finish."
-    const val AUTO_ENV_OFF: String = "Turned off on the server (HUGINN_CLEANUP=off)."
+    const val AUTO_ENV_OFF: String = "Turned off on the server itself (HUGINN_CLEANUP=off)."
     const val NOTHING_TO_APPROVE: String = "Nothing to approve."
     const val NO_REPORT: String = "No scan yet. The server scans every night; you can scan now."
     const val AUTO_OFF: String = "Automatic cleaning is off, so nothing was removed on its own."
@@ -66,9 +66,9 @@ object CleanupWords {
     /** The text of the `storage` notice the server pushes, as the client would word it. */
     fun notice(percent: Double, reclaimableBytes: Long): String =
         if (reclaimableBytes > 0) {
-            "Disk ${percent.roundToInt()}% full. ${bytes(reclaimableBytes)} can be freed — open Server storage to choose."
+            "Disk ${percent.roundToInt()}% full. ${bytes(reclaimableBytes)} can be freed: open Server storage to choose."
         } else {
-            "Disk ${percent.roundToInt()}% full — open Server storage to see what uses it."
+            "Disk ${percent.roundToInt()}% full. Open Server storage to see what fills it."
         }
 
     fun disk(d: CleanupDisk): String =
@@ -105,15 +105,15 @@ object CleanupWords {
     fun deleteSummary(results: List<CleanupDeleteResult>): String {
         val refused = results.count { !it.ok }
         val freed = "Freed ${bytes(CleanupRules.freedBytes(results))}."
-        return if (refused == 0) freed else "$freed $refused refused."
+        return if (refused == 0) freed else "$freed $refused not deleted."
     }
 
-    fun transcriptsHeading(t: CleanupTranscripts): String = "Transcripts of ended sessions: ${bytes(t.totalBytes)}"
+    fun transcriptsHeading(t: CleanupTranscripts): String = "Conversations of ended sessions: ${bytes(t.totalBytes)}"
 
     fun liveLine(live: Int): String? = when {
         live <= 0 -> null
-        live == 1 -> "1 live session is kept and never offered."
-        else -> "$live live sessions are kept and never offered."
+        live == 1 -> "1 session still runs and is not offered here."
+        else -> "$live sessions still run and are not offered here."
     }
 
     /** What is left alone beside the live sessions, where the server says so. */
@@ -124,7 +124,7 @@ object CleanupWords {
         else -> "${kept.all} conversations of chats, rounds, projects and archived sessions are kept."
     }
 
-    fun claudePeriod(days: Int?): String? = days?.let { "Claude Code itself removes transcripts after $it days." }
+    fun claudePeriod(days: Int?): String? = days?.let { "Claude Code itself deletes conversations after $it days." }
 
     fun ageChoice(days: Int, bytes: Long?): String =
         "Older than $days days" + (bytes?.let { " · ${bytes(it)}" } ?: "")

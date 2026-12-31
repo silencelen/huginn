@@ -78,7 +78,7 @@ class QuestionAnswerTest {
         assertEquals("/home/alex/.claude/plans/p.md", plan().planFilePath())
         assertEquals("grafana · query: up", qs[3].headline())
         assertEquals("Which colour?", ask().headline())
-        assertEquals("Plan ready — approve to continue", plan().headline())
+        assertEquals("The plan is ready. Approve it to go on.", plan().headline())
         // Unknown fields from a newer daemon are ignored; a Screen carries the list.
         val list = json.encodeToString(ListSerializer(SessionQuestion.serializer()), qs)
         val s = json.decodeFromString<Screen>("""{"width":80,"height":24,"questions":$list}""")

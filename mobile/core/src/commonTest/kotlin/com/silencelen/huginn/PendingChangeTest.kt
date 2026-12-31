@@ -75,7 +75,7 @@ class PendingChangeTest {
             ),
             lines,
         )
-        assertEquals("1 added · 1 removed · 1 re-roled", PendingChangeRules.countWords(change()))
+        assertEquals("1 added · 1 removed · 1 with a new role", PendingChangeRules.countWords(change()))
         assertEquals("Add a tester, drop the docs role", PendingChangeRules.headline(change()))
         assertNull(PendingChangeRules.approvable(change()), "every text is there to show")
     }
@@ -136,7 +136,7 @@ class PendingChangeTest {
         val c = ProjectPendingChange(rev = 1, removed = listOf(com.silencelen.huginn.data.PendingRemoved("docs")))
         assertEquals(listOf("Removed (asked to wrap up)", "  docs"), PendingChangeRules.lines(c))
         assertEquals("1 removed", PendingChangeRules.countWords(c))
-        assertEquals("The lead proposes a change to the roster.", PendingChangeRules.headline(c))
+        assertEquals("The lead proposes to change who works on this.", PendingChangeRules.headline(c))
         assertEquals("nothing changes", PendingChangeRules.countWords(ProjectPendingChange()))
     }
 

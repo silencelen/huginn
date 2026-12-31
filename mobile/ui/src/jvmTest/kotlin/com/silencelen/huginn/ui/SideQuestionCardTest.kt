@@ -101,12 +101,12 @@ class SideQuestionCardTest {
     fun `a Dismiss that fails says so and keeps the card`() = runComposeUiTest {
         setContent {
             HuginnTheme {
-                SideQuestionCard(side = up, onDismiss = { throw IllegalStateException("tmux is not answering right now") }, onOpenScreen = {})
+                SideQuestionCard(side = up, onDismiss = { throw IllegalStateException("the sessions on the server do not answer right now. Try again in a moment") }, onOpenScreen = {})
             }
         }
         onNodeWithTag("$SIDE_CARD_TAG.dismiss").performClick()
         waitForIdle()
         onNodeWithText(up.answer).assertExists()
-        onNodeWithText("tmux is not answering right now").assertExists()
+        onNodeWithText("the sessions on the server do not answer right now. Try again in a moment").assertExists()
     }
 }

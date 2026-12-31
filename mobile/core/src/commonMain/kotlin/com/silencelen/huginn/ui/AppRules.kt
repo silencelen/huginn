@@ -66,12 +66,12 @@ object AppRules {
      *
      * ⚠ THE UNKNOWN BRANCH MUST NOT CONTAIN "not answering", and there is a test
      * that greps for exactly that. "not checked yet" is what a daemon that has
-     * just started honestly knows; "no verdict yet" is what it knows after a
+     * just started honestly knows; "no answer yet" is what it knows after a
      * probe that neither answered nor failed. Both are quiet; neither accuses the
      * page.
      *
      * @param retrofitApplied whether the owner has run the retrofit. While it is
-     *   false the line says **from the host**, because that is the only place the
+     *   false the line says **on the server**, because that is the only place the
      *   page can be reached from and the person reading this is usually somewhere
      *   else. Once it is true the caveat has stopped being true, and repeating it
      *   would be the row arguing with itself.
@@ -82,14 +82,14 @@ object AppRules {
         nowMs: Long,
         retrofitApplied: Boolean = false,
     ): String {
-        val where = if (retrofitApplied) "" else " from the host"
+        val where = if (retrofitApplied) "" else " on the server"
         val checked = agoWords(lastProbeAt.takeIf { it > 0 }, nowMs)
             .takeIf { it.isNotBlank() }?.let { "checked $it" }
         val head = when (reach(up)) {
             Reach.UP -> "up$where"
             Reach.DOWN -> "not answering$where"
             // ⚠ NOT A VERDICT. Do not make this branch accuse anything.
-            Reach.UNKNOWN -> if (checked == null) DEVICE_UNCHECKED else "no verdict yet"
+            Reach.UNKNOWN -> if (checked == null) DEVICE_UNCHECKED else "no answer yet"
         }
         return listOfNotNull(head, checked).joinToString(" · ")
     }
@@ -109,18 +109,18 @@ object AppRules {
         return bits.joinToString(" · ").takeIf { it.isNotEmpty() }
     }
 
-    // ----------------------------------------- reachable from your devices
+    // ----------------------------------------- opens on your devices
 
     /** Whether the app answers where a phone or a laptop would ask for it. */
     enum class DeviceReach { REACHABLE, RETROFIT, UNCHECKED }
 
-    const val DEVICE_REACHABLE: String = "reachable from your devices"
-    const val DEVICE_RETROFIT: String = "needs retrofit"
+    const val DEVICE_REACHABLE: String = "opens on your devices"
+    const val DEVICE_RETROFIT: String = "does not open on your devices"
     const val DEVICE_UNCHECKED: String = "not checked yet"
 
     /**
      * ⚠ `null` ⇒ [DeviceReach.UNCHECKED], never [DeviceReach.RETROFIT]. Same rule
-     * as [reach] and for the same reason: "needs retrofit" about a row nobody has
+     * as [reach] and for the same reason: "does not open on your devices" about a row nobody has
      * checked is an accusation, and after a daemon restart that is every row.
      */
     fun deviceReach(ok: Boolean?): DeviceReach = when (ok) {
@@ -141,7 +141,7 @@ object AppRules {
      * What a row says about a check that has not run, once the OTHER question has
      * already been answered.
      *
-     * ⚠⚠ "not checked yet · reachable from your devices" IS TWO OPPOSITE TENSES
+     * ⚠⚠ "not checked yet · opens on your devices" IS TWO OPPOSITE TENSES
      * IN ONE LINE (P-32/D-32), and it is what every freshly added app read. Both
      * halves were true — the add-time probe proved the addresses, the periodic
      * liveness probe had not run yet — but a reader cannot hold "nothing has been
@@ -165,7 +165,7 @@ object AppRules {
     fun rowWords(app: App, nowMs: Long, retrofitApplied: Boolean = false): String {
         // ⚠ THE JUST-ADDED ROW, and it is its own sentence rather than a reorder
         // of the general one — see [FIRST_CHECK_PENDING]. Narrow on purpose: an
-        // unknown verdict that HAS been probed ("no verdict yet") is a different
+        // unknown verdict that HAS been probed ("no answer yet") is a different
         // fact and keeps the ordinary line.
         if (reach(app) == Reach.UNKNOWN &&
             app.lastProbeAt <= 0 &&
@@ -195,7 +195,7 @@ object AppRules {
         app.reachable.ok == false ||
             app.reachable.fix.any { it.isNotBlank() } ||
             // ⚠ AN ADVISORY MISS IS NOT A FAILURE (2026-10-02). A row read
-            // "reachable from your devices" with a "Why" toggle beside it, because
+            // "opens on your devices" with a "Why" toggle beside it, because
             // an address the daemon marks `required:false` still counted here. Null
             // is a pre-3.9 daemon, where every address counted, and still does.
             app.reachable.addresses.any { !it.ok && it.required != false }
@@ -371,7 +371,7 @@ object AppRules {
      * The Apps page's line about routes the daemon does not check, or null.
      *
      * Without it a device pinned only to `huginn.home.arpa` reads every row as
-     * "reachable from your devices" while the address it actually dials was never
+     * "opens on your devices" while the address it actually dials was never
      * asked.
      */
     fun routeNotice(refused: List<String>): String? {
@@ -426,7 +426,7 @@ object AppRules {
      * Somebody would eventually wire it up.
      */
     const val FIX_NEVER_RUN: String =
-        "huginn never runs these. Copy them into a session on the host and run them yourself."
+        "Huginn never runs these. Copy them and run them yourself on the server."
 
     /**
      * The whole fix as one block of text, for the copy control.
@@ -553,32 +553,32 @@ object AppRules {
      */
     fun urlProblem(raw: String): String? {
         val url = raw.trim()
-        if (url.isEmpty()) return "an app needs an address"
-        if (url.length > URL_MAX) return "that address is too long"
+        if (url.isEmpty()) return "Enter the app's address."
+        if (url.length > URL_MAX) return "This address is too long."
         // The daemon's own first refusal, mirrored: a browser drops tabs and
         // newlines from inside a host and reads `\` as `/`, so either one makes
         // the address it visits differ from the text judged here.
         if (url.any { it.code <= 0x20 || it.code in 0x7f..0x9f || it == '\\' }) {
-            return "an app address must not contain spaces, control characters or backslashes"
+            return "An address has no spaces and no backslashes."
         }
         val scheme = url.substringBefore("://", missingDelimiterValue = "").lowercase()
         // ⚠ THE SCHEME IS REQUIRED, unlike the client's convenience upgrade of a
         // bare address: `huginn:8088` reads as a scheme called "huginn", and a
         // guard that silently made it http would be judging something other than
         // what was typed.
-        if (scheme !in SCHEMES) return "an app address must start with http:// or https://"
+        if (scheme !in SCHEMES) return "The address has to start with http:// or https://"
         val rest = url.substringAfter("://")
         val authority = rest.substringBefore('/').substringBefore('?').substringBefore('#')
-        if (authority.isEmpty()) return "an app address needs a host"
-        if ('@' in authority) return "an app address cannot carry a user name or password"
+        if (authority.isEmpty()) return "This address is not complete: the name or number after http:// is missing."
+        if ('@' in authority) return "Leave out the user name and the password."
         // Refused outright rather than normalised away: a path a client resolves
         // differently from the daemon is a link that goes somewhere else.
-        if (".." in url) return "an app address cannot contain .."
+        if (".." in url) return "An address cannot contain .."
         val host = when (val h = browserHost(authority)) {
             is BrowserHost.Refused -> return h.why
             is BrowserHost.Name -> h.host
         }
-        if (host.isEmpty()) return "an app address needs a host"
+        if (host.isEmpty()) return "This address is not complete: the name or number after http:// is missing."
         if (host.length > HOST_MAX) return "an app address's host is too long"
         // Single-label names first: `huginn` cannot leave the local search domain
         // and is what the whole seeded registry is written with.
@@ -588,7 +588,7 @@ object AppRules {
         // as the browser reads it, never on the text as written.
         val asUrl = if (':' in host) "http://[$host]" else "http://$host"
         if (RouteGuard.kindOf(asUrl) != RouteKind.CUSTOM) return null
-        return "an app address must be on this host, the LAN, the tailnet or the mesh"
+        return "An app has to be on the server, at home or in your VPN."
     }
 
     /**
@@ -603,8 +603,8 @@ object AppRules {
     private const val HOST_MAX: Int = 253
     private const val URL_MAX: Int = 2000
 
-    private const val NOT_AN_ADDRESS = "that is not a valid address"
-    private const val NOT_ASCII = "an app address must spell its host in plain ASCII (an international name in its xn-- form)"
+    private const val NOT_AN_ADDRESS = "This is not an address."
+    private const val NOT_ASCII = "Write the name in this address with plain letters only (a name with umlauts in its xn-- form)."
 
     /** What [browserHost] made of an authority. */
     private sealed interface BrowserHost {
@@ -673,7 +673,7 @@ object AppRules {
             i += 3
         }
         val host = decoded.toString().lowercase()
-        if (host.isEmpty()) return BrowserHost.Refused("an app address needs a host")
+        if (host.isEmpty()) return BrowserHost.Refused("This address is not complete: the name or number after http:// is missing.")
         // What no host may contain, decoded or not (WHATWG's forbidden domain
         // code points): the browser refuses the whole address.
         if (host.any { it.code < 0x20 || it in FORBIDDEN_IN_HOST }) return BrowserHost.Refused(NOT_AN_ADDRESS)
@@ -761,7 +761,7 @@ object AppRules {
      * The one line at the bottom of the page while the retrofit is outstanding,
      * or null.
      *
-     * It names the addresses the daemon probes from, because "needs retrofit"
+     * It names the addresses the daemon probes from, because "opens on the server only"
      * with no addresses beside it is a verdict with no way to check it — and
      * those addresses are the whole content of the rule the owner set: if a
      * device can reach huginn to read this page, it must be able to reach the
@@ -771,9 +771,9 @@ object AppRules {
         if (list.retrofitApplied) return null
         val needs = list.apps.count { deviceReach(it.reachable.ok) == DeviceReach.RETROFIT }
         if (needs == 0) return null
-        val parts = mutableListOf("Retrofit not applied", "$needs of ${list.apps.size} needs it")
+        val parts = mutableListOf("Opens on the server only: $needs of ${list.apps.size}")
         list.clientAddresses.filter { it.isNotBlank() }.takeIf { it.isNotEmpty() }
-            ?.let { parts += "your devices arrive on ${it.joinToString(", ")}" }
+            ?.let { parts += "your devices reach the server at ${it.joinToString(", ")}" }
         return parts.joinToString(" · ")
     }
 }

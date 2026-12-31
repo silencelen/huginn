@@ -43,9 +43,9 @@ object AgentRequestLabels {
 
     private val pretty = Json { prettyPrint = true }
 
-    /** "general-purpose wants to run" / "An agent wants to use WebFetch". */
+    /** "general-purpose wants to run" / "A helper wants to use WebFetch". */
     fun headline(r: AgentRequest): String {
-        val who = r.agentType?.trim()?.takeIf { it.isNotEmpty() } ?: "An agent"
+        val who = r.agentType?.trim()?.takeIf { it.isNotEmpty() } ?: "A helper"
         return if (isBash(r)) "$who wants to run" else "$who wants to use ${toolName(r)}"
     }
 
@@ -145,8 +145,8 @@ object AgentRequestLabels {
     /** The list row's quiet mark, or null with nothing waiting. */
     fun rowMark(count: Int): String? = when {
         count <= 0 -> null
-        count == 1 -> "agent asks"
-        else -> "$count agent requests"
+        count == 1 -> "helper asks"
+        else -> "$count helpers ask"
     }
 
     private fun JsonPrimitive.contentOrNullSafe(): String? = if (this is JsonNull) null else content

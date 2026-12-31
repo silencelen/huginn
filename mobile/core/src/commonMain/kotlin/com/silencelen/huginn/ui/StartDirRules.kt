@@ -18,8 +18,8 @@ object StartDirRules {
     /** The hint under an empty field, with the server default when it is known. */
     fun hint(recent: RecentDirs?): String {
         val d = recent?.default?.trim()?.takeIf { it.isNotEmpty() }
-        return if (d == null) "Leave empty for the server's default directory."
-        else "Leave empty for the server's default ($d)."
+        return if (d == null) "Empty: the server's usual folder."
+        else "Empty: the server's usual folder, $d."
     }
 
     /**

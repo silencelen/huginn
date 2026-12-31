@@ -28,8 +28,8 @@ class ScratchpadRulesTest {
 
     @Test
     fun `a page needs a name that is actually a name`() {
-        assertEquals("a page needs a name", ScratchpadRules.nameProblem(""))
-        assertEquals("a page needs a name", ScratchpadRules.nameProblem("   "))
+        assertEquals("Give the page a name.", ScratchpadRules.nameProblem(""))
+        assertEquals("Give the page a name.", ScratchpadRules.nameProblem("   "))
         assertNull(ScratchpadRules.nameProblem("Deploy notes"))
     }
 
@@ -57,7 +57,7 @@ class ScratchpadRulesTest {
     @Test
     fun `names collide case-insensitively, because that is how a picker reads`() {
         assertEquals(
-            "there is already a page with that name",
+            "There is a page with this name already.",
             ScratchpadRules.nameProblem("notes", listOf("Notes")),
         )
         assertNull(ScratchpadRules.nameProblem("notes", listOf("Deploy notes")), "a substring is not a collision")
@@ -67,12 +67,12 @@ class ScratchpadRulesTest {
     fun `the caps are the daemon's own`() {
         assertNull(ScratchpadRules.nameProblem("x".repeat(60)))
         assertEquals(
-            "a page name is at most 60 characters",
+            "A name has at most 60 characters.",
             ScratchpadRules.nameProblem("x".repeat(61)),
         )
         assertNull(ScratchpadRules.contentProblem("x".repeat(100_000)))
         assertEquals(
-            "a page holds at most 100000 characters",
+            "A page holds at most 100000 characters.",
             ScratchpadRules.contentProblem("x".repeat(100_001)),
         )
     }
@@ -95,7 +95,7 @@ class ScratchpadRulesTest {
         assertNull(ScratchpadRules.nameProblem("  " + "x".repeat(60) + "  "))
         // Still over once collapsed, and still refused.
         assertEquals(
-            "a page name is at most 60 characters",
+            "A name has at most 60 characters.",
             ScratchpadRules.nameProblem(List(31) { "ab" }.joinToString("     ")),
         )
     }

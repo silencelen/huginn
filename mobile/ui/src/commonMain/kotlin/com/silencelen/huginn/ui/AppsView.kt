@@ -426,7 +426,7 @@ fun appsStatusWords(apps: List<App>): String {
     val retrofit = apps.count { AppRules.deviceReach(it) == AppRules.DeviceReach.RETROFIT }
     val unknown = apps.count { AppRules.reach(it) == AppRules.Reach.UNKNOWN }
     val parts = mutableListOf("$up of ${apps.size} up")
-    if (retrofit > 0) parts += "$retrofit ${if (retrofit == 1) "needs" else "need"} retrofit"
+    if (retrofit > 0) parts += "$retrofit on the server only"
     if (unknown > 0) parts += "$unknown not checked"
     return parts.joinToString(" · ")
 }

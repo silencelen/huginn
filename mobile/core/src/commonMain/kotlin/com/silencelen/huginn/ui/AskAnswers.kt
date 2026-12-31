@@ -139,11 +139,14 @@ object AskAnswers {
             // are doing…"); the heading is the whole fact. Anything else that
             // failed — a timeout from a hook — says why, in its first sentence.
             val why = firstSentence(r)
-            val toModel = why.startsWith("The user doesn't want to proceed") || why.startsWith("The user did not answer")
+            val toModel = refused(why) || why.startsWith("The user did not answer")
             return Outcome(false, if (toModel || why.isEmpty()) emptyList() else listOf(why))
         }
         return Outcome(true, listOf(firstSentence(r)))
     }
+
+    /** Whether this [result] of a call that did not go through says that somebody has refused it. Claude Code writes it for the model, in these words. */
+    fun refused(result: String?): Boolean = result?.trimStart()?.startsWith("The user doesn't want to proceed") == true
 
     /** The label for [question]: its header from the card, else the question, shortened at a word. */
     fun label(question: String, questions: List<AskQuestion>): String {

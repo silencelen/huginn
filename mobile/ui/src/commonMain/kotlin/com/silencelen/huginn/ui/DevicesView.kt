@@ -296,7 +296,7 @@ fun describeDevice(device: Device, includePlatform: Boolean = true, nowMs: Long?
     if (device.scope == "generate") {
         val parts = mutableListOf<String>()
         if (includePlatform) parts += device.platform
-        parts += "serves local models"
+        parts += "local AI"
         if (device.models.isNotEmpty()) parts += device.models.joinToString(", ") { it.display.ifBlank { it.slug } }
         // Whether this box serves when nobody is logged in. The INFORMATIVE
         // half is the negative one: a machine that only serves while its owner
@@ -305,7 +305,7 @@ fun describeDevice(device: Device, includePlatform: Boolean = true, nowMs: Long?
         // A row that never said renders nothing rather than a guess.
         when (device.persistent) {
             true -> parts += "always on"
-            false -> parts += "only while someone is logged in"
+            false -> parts += "only while somebody is logged in"
             null -> Unit
         }
         parts += when {
@@ -330,7 +330,7 @@ fun describeDevice(device: Device, includePlatform: Boolean = true, nowMs: Long?
         else -> device.scope
     }
     parts += when {
-        device.running -> "running something"
+        device.running -> "working"
         !device.online -> "not reachable"
         device.queued > 0 -> "${device.queued} queued"
         // Said as a QUESTION, because that is the honest shape of it. Claiming

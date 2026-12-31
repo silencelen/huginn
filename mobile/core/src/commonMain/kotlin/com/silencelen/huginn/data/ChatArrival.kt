@@ -12,9 +12,12 @@ import kotlinx.coroutines.withTimeoutOrNull
  * ([before], from [times]). The daemon writes a message down, or holds it, before it answers.
  */
 object ChatArrival {
+    /** Said by the person. The page has a slash command as one, and only what it stands for as a message. */
+    val TranscriptEvent.isSaid: Boolean get() = kind == "user" || kind == "command"
+
     /** How often [page] has [text] as a message of the person's, the ones that wait included. A page rides with it as a frame round it. */
     fun times(page: TranscriptPage?, text: String): Int =
-        page?.events.orEmpty().takeLast(LOOK).count { it.kind == "user" && text.trim() in it.text.orEmpty() }
+        page?.events.orEmpty().takeLast(LOOK).count { it.isSaid && text.trim() in it.text.orEmpty() }
 
     /** True: huginn has it. False: it does not stand there, or nobody could look, so it is as unknown as before. */
     suspend fun look(client: HuginnClient, chat: String, text: String, wasRunning: Boolean, before: Int): Boolean =

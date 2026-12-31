@@ -64,10 +64,9 @@ object WrapUpWatch {
      * from, and the session is sitting waiting for an answer.
      */
     const val NOTICE: String =
-        "Wrap-up held — it asked a question instead of finishing, so the session is still " +
-            "running. Answer it, or end the session yourself."
+        "The session asks something instead of ending, so it still runs. Answer it, or end the session yourself."
 
     /** The same about [session], as the reading that found it has it: one that stopped over its account has asked nothing. */
     fun notice(session: Session?): String = SessionNeeds.why(session?.state, session?.needs)
-        ?.let { "Wrap-up held — the session $it. Do what the last line of its conversation says, or end the session yourself." } ?: NOTICE
+        ?.let { "The session $it. Do what the last line of its conversation says, or end it yourself." } ?: NOTICE
 }

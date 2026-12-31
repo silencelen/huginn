@@ -116,7 +116,7 @@ class OpenCardsHostileTest {
     /** A click on the header of the card holding [seq] (scrolled to the top), and time to unfold or fold. */
     private fun ComposeUiTest.toggle(c: Conv, seq: Int) {
         scrollTo(c, cardIndex(c, seq))
-        onAllNodesWithText("Subagent", useUnmergedTree = true)[0].performClick()
+        onAllNodesWithText("Helper", useUnmergedTree = true)[0].performClick()
         frames(60)
     }
 
@@ -222,7 +222,7 @@ class OpenCardsHostileTest {
         c.followKey = "s/agent-1"
         c.events = (16..40).map { sub(it).copy(sidechain = false) }
         frames(30)
-        val cardsThere = onAllNodesWithText("Subagent", useUnmergedTree = true).fetchSemanticsNodes().size
+        val cardsThere = onAllNodesWithText("Helper", useUnmergedTree = true).fetchSemanticsNodes().size
         val linesThere = lineAt("agent 16") != null
         c.followKey = "s"
         c.events = main

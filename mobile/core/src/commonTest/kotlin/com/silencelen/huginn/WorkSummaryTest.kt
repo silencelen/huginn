@@ -42,13 +42,13 @@ class WorkSummaryTest {
             tasks = emptyList(),
             bgAgents = 0,
         )
-        assertEquals("Bash  gradle test  ·  2 subagents", s.headline)
+        assertEquals("Bash  gradle test  ·  2 helpers", s.headline)
     }
 
     @Test
     fun `one subagent is singular`() {
         val s = WorkSummary.strip(null, emptyList(), null, Activity(tool = "Task", subagents = 1), emptyList(), 0)
-        assertEquals("Task  ·  1 subagent", s.headline)
+        assertEquals("Task  ·  1 helper", s.headline)
     }
 
     @Test
@@ -104,7 +104,7 @@ class WorkSummaryTest {
     @Test
     fun `background agents are counted when no pane row mentions them`() {
         val s = WorkSummary.strip(null, emptyList(), null, null, emptyList(), 1)
-        assertEquals(listOf("1 background agent"), s.details)
+        assertEquals(listOf("1 helper at work"), s.details)
     }
 
     @Test
@@ -145,19 +145,19 @@ class WorkSummaryTest {
     @Test
     fun `the count uses the TUI's denominator, not the file count`() {
         val agents = AgentsInfo(agents = listOf(AgentRun(id = "a", active = false), AgentRun(id = "b", active = true)))
-        assertEquals("1 of 6 agents done", WorkSummary.agentCount(agents, listOf("1/6 agents done")))
+        assertEquals("1 of 6 helpers done", WorkSummary.agentCount(agents, listOf("1/6 agents done")))
     }
 
     @Test
     fun `more files than the TUI planned still counts every file`() {
         val agents = AgentsInfo(agents = List(5) { AgentRun(id = "$it", active = false) })
-        assertEquals("5 of 5 agents done", WorkSummary.agentCount(agents, listOf("0/2 agents done")))
+        assertEquals("5 of 5 helpers done", WorkSummary.agentCount(agents, listOf("0/2 agents done")))
     }
 
     @Test
     fun `nothing known yet is not an assertion of zero`() {
         assertNull(WorkSummary.agentCount(null, listOf("1/6 agents done")))
-        assertEquals("No agents in this session recently", WorkSummary.agentCount(AgentsInfo(), emptyList()))
+        assertEquals("No helpers in this session lately", WorkSummary.agentCount(AgentsInfo(), emptyList()))
     }
 
     // ------------------------------------------------------------- formatting

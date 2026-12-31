@@ -81,17 +81,17 @@ class AppRulesTest {
             undecided.contains("not answering"),
             "an unknown verdict must not accuse the page: $undecided",
         )
-        assertEquals("no verdict yet · checked 2h ago", undecided)
+        assertEquals("no answer yet · checked 2h ago", undecided)
     }
 
     @Test
     fun `an up row says where it was seen from, because that is the whole caveat`() {
         assertEquals(
-            "up from the host · checked 2h ago",
+            "up on the server · checked 2h ago",
             AppRules.reachabilityWords(true, nowSec - 7_200, nowMs),
         )
         assertEquals(
-            "not answering from the host · checked 2h ago",
+            "not answering on the server · checked 2h ago",
             AppRules.reachabilityWords(false, nowSec - 7_200, nowMs),
         )
     }
@@ -107,8 +107,8 @@ class AppRulesTest {
 
     @Test
     fun `a never-stamped probe leaves no dangling separator`() {
-        assertEquals("up from the host", AppRules.reachabilityWords(true, 0, nowMs))
-        assertEquals("not answering from the host", AppRules.reachabilityWords(false, 0, nowMs))
+        assertEquals("up on the server", AppRules.reachabilityWords(true, 0, nowMs))
+        assertEquals("not answering on the server", AppRules.reachabilityWords(false, 0, nowMs))
     }
 
     @Test
@@ -135,8 +135,8 @@ class AppRulesTest {
      */
     @Test
     fun `the device verdict is its own tri-state with its own words`() {
-        assertEquals("reachable from your devices", AppRules.deviceWords(true))
-        assertEquals("needs retrofit", AppRules.deviceWords(false))
+        assertEquals("opens on your devices", AppRules.deviceWords(true))
+        assertEquals("does not open on your devices", AppRules.deviceWords(false))
         assertEquals("not checked yet", AppRules.deviceWords(null))
         assertEquals(AppRules.DeviceReach.REACHABLE, AppRules.deviceReach(true))
         assertEquals(AppRules.DeviceReach.RETROFIT, AppRules.deviceReach(false))
@@ -152,11 +152,11 @@ class AppRulesTest {
     @Test
     fun `the row line joins both verdicts and never says one of them twice`() {
         assertEquals(
-            "up from the host · checked 2h ago · 12 ms · HTTP 200 · reachable from your devices",
+            "up on the server · checked 2h ago · 12 ms · HTTP 200 · opens on your devices",
             AppRules.rowWords(app(latency = 12, status = 200), nowMs),
         )
         assertEquals(
-            "not answering from the host · checked 2h ago · needs retrofit",
+            "not answering on the server · checked 2h ago · does not open on your devices",
             AppRules.rowWords(
                 app(up = false, reachable = AppReachability(ok = false, checkedAt = nowSec)),
                 nowMs,
@@ -181,7 +181,7 @@ class AppRulesTest {
     fun `a freshly added app leads with what was proven, not with what has not run`() {
         val added = app(up = null, probedAgo = null, reachable = AppReachability(ok = true, checkedAt = nowSec))
         val line = AppRules.rowWords(added, nowMs)
-        assertEquals("reachable from your devices · waiting for the first check", line)
+        assertEquals("opens on your devices · waiting for the first check", line)
         assertTrue(
             line.indexOf(AppRules.DEVICE_REACHABLE) < line.indexOf(AppRules.FIRST_CHECK_PENDING),
             "the fact that was established leads: $line",
@@ -191,7 +191,7 @@ class AppRulesTest {
         // The retrofit half of the same state: still one tense, still leading
         // with the answer somebody can act on.
         assertEquals(
-            "needs retrofit · waiting for the first check",
+            "does not open on your devices · waiting for the first check",
             AppRules.rowWords(
                 app(up = null, probedAgo = null, reachable = AppReachability(ok = false, checkedAt = nowSec)),
                 nowMs,
@@ -204,7 +204,7 @@ class AppRulesTest {
         // "no verdict yet" is a different fact from "has not run yet" — the probe
         // neither answered nor failed — and it is not what this narrowing is for.
         assertEquals(
-            "no verdict yet · checked 2h ago · reachable from your devices",
+            "no answer yet · checked 2h ago · opens on your devices",
             AppRules.rowWords(app(up = null), nowMs),
         )
     }
@@ -442,8 +442,8 @@ class AppRulesTest {
     @Test
     fun `the scheme is required, not inferred`() {
         assertNull(AppRules.urlProblem("http://huginn:8088/"))
-        assertEquals("an app needs an address", AppRules.urlProblem("  "))
-        val scheme = "an app address must start with http:// or https://"
+        assertEquals("Enter the app's address.", AppRules.urlProblem("  "))
+        val scheme = "The address has to start with http:// or https://"
         assertEquals(scheme, AppRules.urlProblem("huginn:8088"))
         assertEquals(scheme, AppRules.urlProblem("file:///etc/passwd"))
         assertEquals(scheme, AppRules.urlProblem("javascript:alert(1)"))
@@ -467,7 +467,7 @@ class AppRulesTest {
      */
     @Test
     fun `a public host is refused even over https`() {
-        val off = "an app address must be on this host, the LAN, the tailnet or the mesh"
+        val off = "An app has to be on the server, at home or in your VPN."
         assertEquals(off, AppRules.urlProblem("https://example.com/dash"))
         assertEquals(off, AppRules.urlProblem("http://example.com/dash"))
         assertEquals(off, AppRules.urlProblem("https://8.8.8.8/"))
@@ -476,14 +476,14 @@ class AppRulesTest {
     @Test
     fun `userinfo and dot-dot are refused rather than stripped`() {
         assertEquals(
-            "an app address cannot carry a user name or password",
+            "Leave out the user name and the password.",
             AppRules.urlProblem("http://user:pw@huginn:8088/"),
         )
         assertEquals(
-            "an app address cannot contain ..",
+            "An address cannot contain ..",
             AppRules.urlProblem("http://huginn:8088/board/../admin"),
         )
-        assertEquals("an app address needs a host", AppRules.urlProblem("http:///v1/status"))
+        assertEquals("This address is not complete: the name or number after http:// is missing.", AppRules.urlProblem("http:///v1/status"))
     }
 
     /**
@@ -494,7 +494,7 @@ class AppRulesTest {
      */
     @Test
     fun `a host is judged after the browser has decoded, mapped and numbered it`() {
-        val off = "an app address must be on this host, the LAN, the tailnet or the mesh"
+        val off = "An app has to be on the server, at home or in your VPN."
         assertEquals(off, AppRules.urlProblem("http://evil%2ecom/"), "a percent-escaped dot")
         assertEquals(off, AppRules.urlProblem("https://evil%2Eexample%2Ecom:8443/board"))
         assertEquals(off, AppRules.urlProblem("http://0x08080808/"), "8.8.8.8 in hex")
@@ -511,7 +511,7 @@ class AppRulesTest {
             "http://ｈｕｇｉｎｎ/", // fullwidth letters
         )) {
             assertEquals(
-                "an app address must spell its host in plain ASCII (an international name in its xn-- form)",
+                "Write the name in this address with plain letters only (a name with umlauts in its xn-- form).",
                 AppRules.urlProblem(bad),
                 bad,
             )
@@ -531,7 +531,7 @@ class AppRulesTest {
             "http://huginn:80x/",
             "http://huginn:8088:1/",
         )) {
-            assertEquals("that is not a valid address", AppRules.urlProblem(bad), bad)
+            assertEquals("This is not an address.", AppRules.urlProblem(bad), bad)
         }
         // And what the daemon writes, or what decodes to it, still opens.
         for (ok in listOf(
@@ -553,10 +553,10 @@ class AppRulesTest {
         }
         assertEquals(off, AppRules.urlProblem("http://xn--e1afmkfd.com/"), "an ASCII-form name with a dot is a domain")
         assertEquals(
-            "an app address must not contain spaces, control characters or backslashes",
+            "An address has no spaces and no backslashes.",
             AppRules.urlProblem("http://huginn\\.evil.com/"),
         )
-        assertEquals("that address is too long", AppRules.urlProblem("http://huginn/" + "a".repeat(2000)))
+        assertEquals("This address is too long.", AppRules.urlProblem("http://huginn/" + "a".repeat(2000)))
         assertFalse(AppRules.openable(app(url = "http://evil%2ecom/")))
         assertFalse(AppRules.openable(app(url = "http://0x08080808/")))
     }
@@ -593,7 +593,7 @@ class AppRulesTest {
             clientAddresses = listOf("192.168.10.31", "100.101.102.103"),
         )
         assertEquals(
-            "Retrofit not applied · 1 of 2 needs it · your devices arrive on 192.168.10.31, 100.101.102.103",
+            "Opens on the server only: 1 of 2 · your devices reach the server at 192.168.10.31, 100.101.102.103",
             AppRules.retrofitNote(list),
         )
         assertNull(

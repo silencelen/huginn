@@ -82,7 +82,7 @@ object WorkSummary {
                     append(a.tool ?: "working")
                     a.detail?.takeIf { it.isNotBlank() }?.let { append("  ").append(it) }
                     if (a.subagents > 0) {
-                        append("  ·  ${a.subagents} subagent${if (a.subagents == 1) "" else "s"}")
+                        append("  ·  ${a.subagents} helper${if (a.subagents == 1) "" else "s"}")
                     }
                 }
             }
@@ -104,7 +104,7 @@ object WorkSummary {
             // Only when no pane row already says it, or the same fan-out is
             // counted twice in three lines.
             if (bgAgents > 0 && statusLines.none { it.contains("agent") }) {
-                add("$bgAgents background agent${if (bgAgents == 1) "" else "s"}")
+                add("$bgAgents helper${if (bgAgents == 1) "" else "s"} at work")
             }
             transient?.let { add(it) }
         }.take(maxDetails)
@@ -119,8 +119,8 @@ object WorkSummary {
      * THE ONE SENTENCE the desktop's status bar says: no rows, no per-task or
      * per-agent text, nothing to open.
      *
-     * The turn's own spinner words while a turn runs; else the background agents
-     * as Claude Code words them; else a short background line; else the lingering
+     * The turn's own spinner words while a turn runs; else how many
+     * helpers it waits for; else a short background line; else the lingering
      * "just finished". A spinner is believed only while [working] is true.
      *
      * @param asks a question, a permission or a plan waits for somebody. That comes before all else: over a question the session has
@@ -129,14 +129,14 @@ object WorkSummary {
     fun sentence(spinner: String?, working: Boolean, tasks: List<BgTask>, bgAgents: Int, live: Boolean, asks: Boolean = false): String = when {
         asks -> ASKS
         working -> spinner?.takeIf { it.isNotBlank() } ?: "Working"
-        bgAgents > 0 -> "Waiting for $bgAgents background agent${if (bgAgents == 1) "" else "s"} to finish"
+        bgAgents > 0 -> "Waiting for $bgAgents helper${if (bgAgents == 1) "" else "s"} to finish"
         tasks.isNotEmpty() -> "Background work"
         !live -> "Just finished"
         else -> "Working"
     }
 
     /**
-     * "2 of 6 agents done", in the TUI's own phrasing and with the TUI's own
+     * "2 of 6 helpers done", with the TUI's own
      * denominator — see [TranscriptGroups.plannedAgents] for why the file count
      * cannot be it. Null while nothing is known yet, so a caller can say "Agents…"
      * rather than assert a count it does not have.
@@ -144,9 +144,9 @@ object WorkSummary {
     fun agentCount(agents: AgentsInfo?, statusLines: List<String>): String? {
         val list = agents?.agents ?: return null
         val planned = TranscriptGroups.plannedAgents(statusLines)
-        if (list.isEmpty() && planned == null) return "No agents in this session recently"
+        if (list.isEmpty() && planned == null) return "No helpers in this session lately"
         val done = list.count { !it.active }
-        return "$done of ${maxOf(planned ?: list.size, list.size)} agents done"
+        return "$done of ${maxOf(planned ?: list.size, list.size)} helpers done"
     }
 
     /** "12s", "4m", "1h 12m" — elapsed for a background task, kept short. */

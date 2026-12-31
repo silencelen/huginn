@@ -120,7 +120,7 @@ class CleanupControllerTest {
         val s = c.state.value
         assertFalse(s.deleting)
         assertEquals("it grew since the scan", s.results["b"]?.error)
-        assertEquals("Freed 4 GB. 1 refused.", s.message)
+        assertEquals("Freed 4 GB. 1 not deleted.", s.message)
         assertEquals(setOf("b"), s.selected, "a refused item stays selected; a freed one does not")
     }
 
@@ -200,7 +200,7 @@ class CleanupControllerTest {
         c.scan()
         advanceUntilIdle()
         assertFalse(c.state.value.scanning)
-        assertEquals("huginn refused: the cleanup tool is not installed", c.state.value.message)
+        assertEquals("Not done: the cleanup tool is not installed", c.state.value.message)
         assertTrue(c.state.value.canScan)
     }
 
@@ -211,7 +211,7 @@ class CleanupControllerTest {
         assertEquals(CleanupPhase.UNSUPPORTED, s.phase)
         assertFalse(s.canScan)
         assertFalse(s.canDelete)
-        assertTrue(CleanupWords.UPDATE_NEEDED.contains("huginn-appd 3.23.0 or newer"), CleanupWords.UPDATE_NEEDED)
+        assertTrue(CleanupWords.UPDATE_NEEDED.contains("Huginn 3.23.0 or newer"), CleanupWords.UPDATE_NEEDED)
     }
 
     @Test

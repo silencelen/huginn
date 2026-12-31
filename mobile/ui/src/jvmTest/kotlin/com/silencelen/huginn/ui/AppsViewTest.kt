@@ -46,13 +46,13 @@ class AppsViewTest {
             app("board", false, deviceOk = null),
             app("bursar", null, deviceOk = null),
         )
-        assertEquals("2 of 4 up · 1 needs retrofit · 1 not checked", appsStatusWords(rows))
+        assertEquals("2 of 4 up · 1 on the server only · 1 not checked", appsStatusWords(rows))
         assertEquals(
             "2 of 2 up",
             appsStatusWords(listOf(app("a", true), app("b", true))),
         )
         assertEquals(
-            "1 of 2 up · 2 need retrofit",
+            "1 of 2 up · 2 on the server only",
             appsStatusWords(listOf(app("a", true, deviceOk = false), app("b", false, deviceOk = false))),
         )
         assertEquals("none listed", appsStatusWords(emptyList()))

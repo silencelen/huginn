@@ -470,6 +470,8 @@ internal fun StatsHeader(
     rate: com.silencelen.huginn.data.GraphRate?,
     /** How many agents work now. None are said to while the numbers are old. */
     agentsNow: Int,
+    /** Some of what belongs to it is still being counted: the cost is what is known so far. */
+    soFar: Boolean = false,
 ) {
     // Null when nothing in the transcript carried usage — then there is no chip
     // and no caption, rather than a $0.00 nobody could stand behind.
@@ -508,7 +510,7 @@ internal fun StatsHeader(
             // Last because it is the widest chip by far — the agents' share rides
             // in the value the way "3 · 1 live" does — so it wraps to its own row
             // instead of shunting the short ones into a ragged one.
-            cost?.let { Stat("api cost", it.statValue) }
+            cost?.let { Stat(if (soFar) "api cost so far" else "api cost", it.statValue) }
         }
         Spacer(Modifier.height(6.dp))
         // The cache share is stated because it is most of the total and almost

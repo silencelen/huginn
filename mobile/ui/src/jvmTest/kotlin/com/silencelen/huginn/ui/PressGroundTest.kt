@@ -6,9 +6,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.Recomposer
-import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.State
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -63,7 +60,9 @@ import kotlin.test.assertTrue
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
+import java.lang.reflect.InvocationTargetException
 import java.util.concurrent.ConcurrentLinkedQueue
+import javax.swing.SwingUtilities
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CoroutineDispatcher
 
@@ -371,17 +370,13 @@ class PressGroundTest {
     /**
      * A minute of a phone whose drawing thread stands still again and again, and of a finger that taps where "Yes" stands, faster than
      * anybody reads. The screen says itself when it drew what; the test knows when each tap was made, and hands it over when the thread gets to it.
+     *
+     * ⚠ ON THE WINDOW'S THREAD, LIKE THE APP. Compose tells of a change on that thread, whoever draws the scene: drawn on another one, a card now
+     * and then did not come for seconds (20 minutes of 480 on a busy machine, and none of 480 here).
      */
-    private fun minute(seed: Int) {
-        repeat(3) { if (goesOn(seed)) return }
-        error("seed $seed: the scene stood still three times")
-    }
+    private fun minute(seed: Int) = try { SwingUtilities.invokeAndWait { goesBy(seed) } } catch (e: InvocationTargetException) { throw e.cause ?: e }
 
-    /**
-     * ⚠ FALSE WHEN THE SCENE ITSELF STANDS STILL: once in some hundred minutes, on a busy machine, it composes nothing any more, whatever changes, and why is not
-     * known (30 December). It is asked with something beside the card: if that still comes, only the card does not, and that is a fault.
-     */
-    private fun goesOn(seed: Int): Boolean {
+    private fun goesBy(seed: Int) {
         val r = Random(seed)
         val on = mutableStateOf<Int?>(1)
         val drawn = HashMap<Int, Long>()
@@ -395,12 +390,9 @@ class PressGroundTest {
         val done = HashSet<Int>()
         fun thread() = if (r.nextInt(6) == 0) 300L else r.nextLong(0, 12)
         val turns = Turns()
-        val beside = mutableStateOf(0)
-        var besideDrawn = 0
         ImageComposeScene(400, 700, Density(1f), coroutineContext = turns).use { scene ->
             scene.setContent { HuginnTheme(darkTheme = true) { CompositionLocalProvider(LocalPressClock provides { now }) { Column(Modifier.fillMaxSize()) {
                 Box(Modifier.weight(1f).fillMaxWidth())
-                Beside(beside) { besideDrawn = it }
                 Box(Modifier.fillMaxWidth().layout { m, c -> now += hold; hold = 0; val p = m.measure(c); layout(p.width, p.height) { p.place(0, 0) } }) {
                     on.value?.let { n -> key(n) { Box(Modifier.drawWithContent { drawContent(); drawn.getOrPut(n) { now }; shown = n }) {
                         QuestionCard(bash("q$n"), onAnswer = {
@@ -413,11 +405,10 @@ class PressGroundTest {
                 }
             } } } }
             var frame = 0L
-            fun draw() { Snapshot.sendApplyNotifications(); turns.all(); frame += 16_000_000L; scene.render(frame); turns.all() }
+            fun draw() { Snapshot.sendApplyNotifications(); turns.all(); frame += 16_000_000L; scene.render(frame).close(); turns.all() }
             draw()
             val end = now + 60_000
             var comes = Long.MAX_VALUE
-            var came = now
             var tap = now + 100
             val yes = Offset(40f, 700f - 36f)
             fun send(type: PointerEventType, at: Long, down: Boolean) = scene.sendPointerEvent(type, listOf(ComposeScenePointer(PointerId(1), yes, down, PointerType.Touch)), timeMillis = at)
@@ -438,16 +429,7 @@ class PressGroundTest {
                     tap = up + r.nextLong(30, 500)
                 }
                 if (on.value == null && comes == Long.MAX_VALUE) comes = now + r.nextLong(5, 700)
-                if (now >= comes) { on.value = next++; comes = Long.MAX_VALUE; came = now }
-                if (on.value != null && shown != on.value && now - came > 5_000) {
-                    beside.value++
-                    repeat(3) { draw() }
-                    if (besideDrawn != beside.value) {
-                        println("seed $seed: the scene stands still at ${on.value}, drawn was $shown: " + Recomposer.runningRecomposers.value.joinToString { "${it.state}, pending ${it.hasPendingWork}, ${it.changeCount} changes" })
-                        return false
-                    }
-                    came = now
-                }
+                if (now >= comes) { on.value = next++; comes = Long.MAX_VALUE }
                 hold = thread()
                 draw()
                 now += thread()
@@ -456,11 +438,7 @@ class PressGroundTest {
         }
         assertEquals(emptyList(), lost, "seed $seed")
         assertTrue(answers > 20, "seed $seed: only $answers answers in a minute")
-        return true
     }
-
-    @Composable
-    private fun Beside(what: State<Int>, drawn: (Int) -> Unit) { val now = what.value; SideEffect { drawn(now) } }
 
     /** The scene's work, done on the thread that draws it: without this a card's timer comes back on one of its own. */
     private class Turns : CoroutineDispatcher() {

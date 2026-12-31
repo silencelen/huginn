@@ -175,7 +175,7 @@ class PermissionCardTest {
         for (width in listOf(210, 260, 412)) {
             val size = Size(width * 2.625f, 2100f)
             card(plan("## Steps\n\nPart"), room = 700.dp, size = size, density = big) {
-                assertTrue(at("Plan ready — approve to continue").width > 120 * 2.625f, "at $width dp the title is ${at("Plan ready — approve to continue")}")
+                assertTrue(at("The plan is ready. Approve it to go on.").width > 120 * 2.625f, "at $width dp the title is ${at("The plan is ready. Approve it to go on.")}")
             }
             card(bash((1..400).joinToString("\n") { "echo $it" }, "w", "fw"), room = 700.dp, size = size, density = big) {
                 val said = onNodeWithText("391 lines not shown").fetchSemanticsNode().boundsInRoot

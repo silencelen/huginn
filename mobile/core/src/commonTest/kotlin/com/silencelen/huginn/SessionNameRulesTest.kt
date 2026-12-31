@@ -44,7 +44,7 @@ class SessionNameRulesTest {
     @Test
     fun `a dot is refused, and the sentence says why`() {
         val no = SessionNameRules.nameProblem("rv.phone")
-        assertTrue(no != null && "tmux rewrites it" in no, "a bare refusal sends somebody to try again: $no")
+        assertTrue(no != null && "it would become a “_”" in no, "a bare refusal sends somebody to try again: $no")
     }
 
     @Test
@@ -61,8 +61,8 @@ class SessionNameRulesTest {
 
     @Test
     fun `an empty name asks for one rather than reciting the grammar`() {
-        assertEquals("a session needs a name", SessionNameRules.nameProblem(""))
-        assertEquals("a session needs a name", SessionNameRules.nameProblem("   "))
+        assertEquals("Give the session a name.", SessionNameRules.nameProblem(""))
+        assertEquals("Give the session a name.", SessionNameRules.nameProblem("   "))
     }
 
     @Test

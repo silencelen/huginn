@@ -26,11 +26,11 @@ class StatusSentenceTest {
     @Test
     fun `background agents alone are one sentence with the count in it`() {
         assertEquals(
-            "Waiting for 4 background agents to finish",
+            "Waiting for 4 helpers to finish",
             WorkSummary.sentence(null, working = false, tasks = emptyList(), bgAgents = 4, live = true),
         )
         assertEquals(
-            "Waiting for 1 background agent to finish",
+            "Waiting for 1 helper to finish",
             WorkSummary.sentence(null, working = false, tasks = emptyList(), bgAgents = 1, live = true),
         )
     }

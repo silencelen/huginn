@@ -32,16 +32,23 @@ object BlockLabel {
     /**
      * The label to draw: the daemon's own words, or a table said in words.
      *
-     * Everything that is not a pipe-table row is returned untouched — including
-     * prose that merely contains a pipe, which is most shell pipelines.
+     * Everything that is not a pipe-table row is returned as it is, but for the
+     * marks around bold words — prose that merely contains a pipe as well, which
+     * is most shell pipelines.
      */
     fun words(label: String): String {
-        val cells = tableCells(label) ?: return label
+        val cells = tableCells(label) ?: return plain(label)
         val named = cells.filter { it.isNotEmpty() }
         if (named.isEmpty()) return BARE
         val head = named.take(MAX_CELLS).joinToString(", ")
         return if (named.size > MAX_CELLS) "$BARE: $head, …" else "$BARE: $head"
     }
+
+    /** Without the marks of bold words, the first of them also where the server has cut the row before its end. A pattern such as `src/**/x` has none. */
+    private fun plain(label: String): String = label.replace(BOLD, "$1").replace(BOLD_CUT, "")
+
+    private val BOLD = Regex("""(?<![^\s("'])\*\*([\p{L}\p{N}](?:[^*]*[^*\s])?)\*\*(?![\p{L}\p{N}/*])""")
+    private val BOLD_CUT = Regex("""^\*\*(?=[\p{L}\p{N}][^*]*$)""")
 
     /**
      * The cells of a GFM pipe-table row, or null when this line is not one.

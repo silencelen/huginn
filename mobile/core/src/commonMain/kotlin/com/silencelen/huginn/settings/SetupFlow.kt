@@ -96,7 +96,7 @@ sealed interface StepStatus {
 
     /**
      * Underway, and nobody needs to do anything: the local-AI card's install
-     * downloading in the background. Run 5 read "checked, waiting on you" over
+     * downloading in the background. Run 5 read "checked, waiting for you" over
      * a download that was running. [detail] is its latest progress line.
      *
      * RESOLVED - the reader has answered, and the flow may move on and finish
@@ -360,10 +360,10 @@ object SetupFlow {
             // Second, and before the two settled counts: it is the only clause
             // that names something still to do. A checked step counted as
             // nothing at all is how "4 of 7" came to sit under a printed verdict.
-            if (waiting > 0) add("$waiting waiting on you")
-            if (working > 0) add("$working still setting up")
+            if (waiting > 0) add("$waiting waiting for you")
+            if (working > 0) add("$working still being set up")
             if (skipped > 0) add("$skipped skipped")
-            if (failed > 0) add("$failed could not be proven")
+            if (failed > 0) add("$failed did not work")
         }
         return parts.joinToString(" · ")
     }

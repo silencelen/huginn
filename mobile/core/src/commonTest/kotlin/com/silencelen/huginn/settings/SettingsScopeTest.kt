@@ -97,7 +97,7 @@ class SettingsScopeTest {
             val words = SettingScope.entries.map { it.heading(surface) }
             assertEquals(words.size, words.toSet().size, "two scopes read the same on $surface: $words")
         }
-        assertTrue("huginn" in SettingScope.SERVER.heading(Surface.DESKTOP))
+        assertTrue("server" in SettingScope.SERVER.heading(Surface.DESKTOP))
         assertTrue("core" in SettingScope.CORE.heading(Surface.DESKTOP))
         assertEquals("This phone", SettingScope.DEVICE.heading(Surface.PHONE))
         assertEquals("This app", SettingScope.DEVICE.heading(Surface.DESKTOP))

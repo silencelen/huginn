@@ -116,17 +116,17 @@ object DeliveryCopy {
             // of those used to fall through to the fallback, whose only remaining
             // material is the address.
             has("connect timeout", "connecttimeout", "etimedout", "connection timed out", "connect timed out") ->
-                "huginn did not answer in time — usually this phone being off the tailnet."
+                "your server did not answer in time. Check the network or the VPN."
             has("socket timeout", "sockettimeout", "request timeout", "read timed out") ->
                 "your server was reached, but its answer did not come in time."
             has("unknownhost", "unable to resolve host", "nodename nor servname", "name or service not known") ->
-                "this phone could not look huginn up on the network it was on."
+                "this phone did not find your server in the network it was in."
             has("connection refused", "econnrefused") ->
-                "huginn's machine answered but nothing was listening — the daemon was down or restarting."
+                "Huginn on your server did not answer. It was not running, or just starting."
             has("network is unreachable", "no route to host", "enetunreach", "ehostunreach") ->
-                "there was no route to huginn from the network this phone was on."
+                "your server could not be reached from the network this phone was in."
             has("connection reset", "econnreset", "unexpected end of stream", "stream closed", "broken pipe") ->
-                "the connection to huginn dropped mid-answer."
+                "the connection to your server broke."
             has("ssl", "certificate", "handshake", "trust anchor") ->
                 "no safe connection to your server could be made."
             has("401", "unauthorized") ->
@@ -140,7 +140,7 @@ object DeliveryCopy {
             // a fallback whose only material is the address it just replaced.
             // Everything above matches first when the reason survived.
             has("failed to connect", "unable to connect") ->
-                "this phone could not reach huginn — the connection did not get through."
+                "your server could not be reached."
             else -> {
                 val rest = scrub(raw.substringBefore('[').substringBefore('(')).take(60).trim()
                 if (rest.isEmpty()) "this phone could not reach huginn."
@@ -184,21 +184,18 @@ object DeliveryCopy {
     ): List<String> {
         val tally = when {
             arrived <= 0L ->
-                "No push has arrived here yet, so the backup check runs every 10 minutes " +
-                    "until one proves it can."
+                "No push has arrived yet, so this phone looks by itself every 10 minutes until one does."
             missing > 0L ->
-                "$missing push(es) huginn sent never arrived, so the backup check has " +
-                    "tightened to every 10 minutes."
+                "$missing push(es) did not arrive, so this phone looks by itself every 10 minutes."
             else ->
-                "$arrived of $sent pushes arrived — nothing dropped, so the backup check " +
-                    "only runs hourly."
+                "$arrived of $sent pushes arrived. None was lost, so this phone looks by itself only every hour."
         }
         val provenance = when {
             lifetime > 0L && rebaselined ->
-                "Counted since huginn's own counter last restarted; it has sent $lifetime in total, to every device it knows."
+                "Counted since the server last began to count anew; it has sent $lifetime in all, to all devices."
             lifetime > 0L ->
                 "The server has sent $lifetime in all, to all devices."
-            rebaselined -> "Counted since huginn's own counter last restarted."
+            rebaselined -> "Counted since the server last began to count anew."
             else -> null
         }
         return listOfNotNull(tally, provenance)
@@ -226,12 +223,12 @@ object DeliveryCopy {
      */
     fun cadence(intervalMs: Long, lastAlarmAt: Long, nowMs: Long): String {
         val words = cadenceWords(intervalMs)
-        if (lastAlarmAt <= 0L) return "Background check runs $words when Android lets it; it has not run yet."
+        if (lastAlarmAt <= 0L) return "This phone looks by itself $words, when Android lets it. It has not done so yet."
         val ago = agoWordsMs(lastAlarmAt, nowMs).ifBlank { "just now" }
         val gap = nowMs - lastAlarmAt
         val deferred = intervalMs > 0L && gap > DEFERRAL_FACTOR * intervalMs
         return if (deferred) {
-            "Background check runs $words when Android lets it; last ran $ago — Android has been deferring it."
+            "This phone looks by itself $words, when Android lets it. Last $ago: Android has been holding it back."
         } else {
             "This phone looks by itself $words, when Android lets it. Last $ago."
         }

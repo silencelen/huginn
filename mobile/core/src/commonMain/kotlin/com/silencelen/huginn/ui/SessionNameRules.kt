@@ -41,10 +41,9 @@ object SessionNameRules {
      */
     fun nameProblem(raw: String): String? {
         val s = raw.trim().lowercase()
-        if (s.isEmpty()) return "a session needs a name"
+        if (s.isEmpty()) return "Give the session a name."
         if ('.' in s) {
-            return "a session name cannot contain a \".\" — tmux rewrites it to \"_\", " +
-                "so the name you asked for would not be the name you got"
+            return "A session name cannot have a “.” in it: it would become a “_”."
         }
         if (!NAME.matches(s)) {
             return "A session name has letters, digits, _ and -, starts with a letter, a digit or _, and is at most 50 long."

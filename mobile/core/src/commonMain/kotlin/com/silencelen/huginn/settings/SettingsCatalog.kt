@@ -73,7 +73,7 @@ enum class SettingScope { SERVER, CORE, DEVICE }
  * one set of words.
  */
 fun SettingScope.heading(surface: Surface): String = when (this) {
-    SettingScope.SERVER -> "On huginn · every app"
+    SettingScope.SERVER -> "On the server · every app"
     SettingScope.CORE -> "huginn core · this computer"
     SettingScope.DEVICE -> if (surface == Surface.PHONE) "This phone" else "This app"
 }
@@ -558,7 +558,7 @@ object SettingsCatalog {
             SettingsItem(
                 id = "chats.quick-actions",
                 title = "Quick actions",
-                summary = "What Explain, Execute and Ask in a new chat put in the composer for selected text.",
+                summary = "What Explain, Execute and Ask in a new chat put into the message box when you select text.",
                 keywords = listOf("explain", "execute", "ask", "quote", "selection", "composer", "templates", "wording"),
                 availability = { it.quickActions },
                 inventory = listOf(42, 43, 44, 45, 46),

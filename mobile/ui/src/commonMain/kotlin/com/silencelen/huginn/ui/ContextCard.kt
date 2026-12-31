@@ -104,7 +104,7 @@ fun ContextCard(
             Spacer(Modifier.weight(1f))
             // The meter beside this card says "not known yet" for a nought, and so does the total: no "0%" next to it.
             val total = if (percent != null && !contextKnown(percent)) CONTEXT_UNKNOWN
-                else ContextFormat.totalLine(facts.usage, breakdown) ?: percent?.let { "$it% of the window" }
+                else ContextFormat.totalLine(facts.usage, breakdown) ?: percent?.let { "$it% used" }
             if (total != null) {
                 Text(
                     total,

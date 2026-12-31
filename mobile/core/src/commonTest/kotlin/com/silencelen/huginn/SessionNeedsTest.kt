@@ -138,7 +138,7 @@ class SessionNeedsTest {
     @Test
     fun `a wrap-up that such a stop held does not speak of a question`() = runTest {
         assertEquals(
-            "Wrap-up held — the session $why. Do what the last line of its conversation says, or end the session yourself.",
+            "The session $why. Do what the last line of its conversation says, or end it yourself.",
             WrapUpWatch.notice(session("""{"name":"build","state":"attention","needs":"account"}""")),
         )
         assertEquals(WrapUpWatch.NOTICE, WrapUpWatch.notice(session("""{"name":"build","state":"attention"}""")))

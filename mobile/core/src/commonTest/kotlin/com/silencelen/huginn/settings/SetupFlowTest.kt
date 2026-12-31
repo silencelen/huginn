@@ -326,7 +326,7 @@ class SetupFlowTest {
         s = SetupFlow.fail(s, "nothing appeared"); s = SetupFlow.next(s)
         s = SetupFlow.pass(s, "starts with your session")
 
-        assertEquals("4 of 7 set up · 2 skipped · 1 could not be proven", SetupFlow.summary(s))
+        assertEquals("4 of 7 set up · 2 skipped · 1 did not work", SetupFlow.summary(s))
 
         // A clean run says only the good number — no zero clauses invented to
         // fill the line out.
@@ -441,7 +441,7 @@ class SetupCheckedTest {
         s = SetupFlow.pass(s, "enrolled"); s = SetupFlow.next(s)
         assertEquals(SetupStep.LOCAL_AI, s.current)
         s = SetupFlow.checked(s, plan)
-        assertEquals("4 of 7 set up · 1 waiting on you", SetupFlow.summary(s))
+        assertEquals("4 of 7 set up · 1 waiting for you", SetupFlow.summary(s))
     }
 
     @Test

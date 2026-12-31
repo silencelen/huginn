@@ -40,6 +40,12 @@ class WaitingWireTest {
         assertEquals(listOf("f", "# P and more", 12, false), listOf(w.fingerprint, w.plan, w.planLength, w.planCut))
     }
 
+    @Test fun whyItAsks() {
+        val q = json.decodeFromString<SessionQuestion>("{\"id\":\"p\",\"kind\":\"permission\",\"toolName\":\"Bash\",\"note\":\"Allow it only if you asked Claude to do this.\"}")
+        assertEquals("Allow it only if you asked Claude to do this.", q.note)
+        assertNull(json.decodeFromString<SessionQuestion>("{\"id\":\"p\",\"kind\":\"permission\"}").note)
+    }
+
     @Test fun theQuestionOnTheRow() {
         val s = json.decodeFromString<Session>("""{"name":"alex","state":"attention","asks":{"text":"Wants to run a command: npm test","since":5,"waitsUntil":9}}""")
         assertEquals(listOf("Wants to run a command: npm test", 5L, 9L), listOf(s.asks!!.text, s.asks!!.since, s.asks!!.waitsUntil))

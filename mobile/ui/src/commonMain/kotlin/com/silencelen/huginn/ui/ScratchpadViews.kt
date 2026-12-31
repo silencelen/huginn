@@ -229,7 +229,7 @@ fun padSubtitle(pad: Scratchpad, nowMs: Long): String {
 private fun NewPadDialog(taken: List<String>, onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
     var name by remember { mutableStateOf("") }
     // Checked as you type rather than on submit: the daemon decides, but hearing
-    // "there is already a page with that name" before pressing anything is the
+    // "There is a page with this name already." before pressing anything is the
     // difference between a form and a round trip.
     val problem = if (name.isBlank()) null else ScratchpadRules.nameProblem(name, taken)
     DisableSelection {
@@ -554,7 +554,8 @@ private fun RenamePadDialog(
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
 ) {
-    var name by remember { mutableStateOf(current) }
+    var written by remember { mutableStateOf(TextFieldValue(current, TextRange(current.length))) }
+    val name = written.text
     val problem = if (name == current) null else ScratchpadRules.nameProblem(name, taken)
     DisableSelection {
         AlertDialog(
@@ -563,11 +564,11 @@ private fun RenamePadDialog(
             text = {
                 Column {
                     OutlinedTextField(
-                        value = name,
-                        onValueChange = { name = it },
+                        value = written,
+                        onValueChange = { written = it },
                         singleLine = true,
                         isError = problem != null,
-                        modifier = Modifier.takesKeyboard().enterDoes { if (name.isNotBlank() && problem == null && name != current) onConfirm(name.trim()) },
+                        modifier = Modifier.takesKeyboard(onPhoneToo = true).enterDoes { if (name.isNotBlank() && problem == null && name != current) onConfirm(name.trim()) },
                     )
                     problem?.let {
                         Text(

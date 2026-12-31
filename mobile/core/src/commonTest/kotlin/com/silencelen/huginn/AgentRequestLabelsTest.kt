@@ -34,7 +34,7 @@ class AgentRequestLabelsTest {
     fun aBashRequestFallsBackToTheInputsCommand() {
         val r = AgentRequest(tool = "Bash", input = buildJsonObject { put("command", "ls -la") })
         assertEquals("ls -la", AgentRequestLabels.body(r))
-        assertEquals("An agent wants to run", AgentRequestLabels.headline(r))
+        assertEquals("A helper wants to run", AgentRequestLabels.headline(r))
     }
 
     @Test
@@ -115,8 +115,8 @@ class AgentRequestLabelsTest {
     @Test
     fun theRowMarkIsQuietAndAbsentAtZero() {
         assertNull(AgentRequestLabels.rowMark(0))
-        assertEquals("agent asks", AgentRequestLabels.rowMark(1))
-        assertEquals("3 agent requests", AgentRequestLabels.rowMark(3))
+        assertEquals("helper asks", AgentRequestLabels.rowMark(1))
+        assertEquals("3 helpers ask", AgentRequestLabels.rowMark(3))
     }
 
     @Test

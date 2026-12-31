@@ -73,7 +73,7 @@ class OpenCardsTest {
 
     /** Opens the first card (a click on its header), lets it unfold, and scrolls [into] px into the list. */
     private fun ComposeUiTest.openCardAndRead(c: Conv, into: Int) {
-        onNodeWithText("Subagent", useUnmergedTree = true).performClick()
+        onNodeWithText("Helper", useUnmergedTree = true).performClick()
         repeat(60) { mainClock.advanceTimeByFrame() }
         runOnIdle { runBlocking { c.state.scrollToItem(0, into) } }
         repeat(5) { mainClock.advanceTimeByFrame() }
@@ -123,7 +123,7 @@ class OpenCardsTest {
     fun `a card opened stays open as its run grows at its end`() = runComposeUiTest {
         val c = Conv((1..5).map { said(it) } + (6..20).map { agent(it) })
         open(c)
-        onNodeWithText("Subagent", useUnmergedTree = true).performClick()
+        onNodeWithText("Helper", useUnmergedTree = true).performClick()
         repeat(60) { mainClock.advanceTimeByFrame() }
         c.events = c.events + agent(21)
         repeat(30) { mainClock.advanceTimeByFrame() }

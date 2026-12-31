@@ -1,5 +1,8 @@
 package com.silencelen.huginn.ui
 
+import com.silencelen.huginn.ui.system.takesKeyboard
+import com.silencelen.huginn.ui.system.LocalTypesAhead
+import com.silencelen.huginn.ui.system.LocalKeyboardAtHand
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
@@ -141,6 +144,9 @@ interface QueuedMessageHost {
 
     /** The row of [ev], which is open, is there, and [keyboard] is whether that is in it. Null: the list has let go of the row. */
     fun opened(ev: TranscriptEvent, keyboard: Boolean?) {}
+
+    /** The row of [ev] says for itself what [note] has to say, for as long as it [does]. */
+    fun tells(ev: TranscriptEvent, does: Boolean) {}
 
     /** How many times the edge under the list has come up while one is open. */
     val edges: Int get() = 0
@@ -572,7 +578,11 @@ class QueuedMessageController internal constructor(
     override fun doubt(ev: TranscriptEvent): String? = own.unsure[ev.pendingId]
 
     /** What the last answer left to say, unless the message it is about is open and says it itself. */
-    internal val note: String? get() = state.note?.takeUnless { it.id in own.drafts && it.id in there }?.text
+    internal val note: String? get() = state.note?.takeUnless { it.id in telling || it.id in own.drafts && it.id in there }?.text
+
+    /** The messages that are on the page and say it themselves. */
+    private var telling: Set<String> by mutableStateOf(emptySet())
+    override fun tells(ev: TranscriptEvent, does: Boolean) { val id = ev.pendingId ?: return; telling = if (does) telling + id else telling - id }
 
     /** What the list's last row says now: for whoever follows, something new there is something new at the end of the conversation. */
     val says: Any get() = listOf(note, unsent, left, lost, failed, more)
@@ -876,6 +886,10 @@ internal fun QueuedBubbleFooter(ev: TranscriptEvent) {
     val sending = host?.sending(ev) == true
     val slow = sending && produceState(false, sending) { value = false; if (sending) { delay(SLOW_MS); value = true } }.value
     val keyboard = remember { booleanArrayOf(false) }
+    // Set by whoever presses "Edit". A message that the list brings back while it is open takes the keyboard from nobody.
+    val opened = remember { booleanArrayOf(false) }
+    val ahead = LocalTypesAhead.current
+    val typed = LocalKeyboardAtHand.current
     if (words != null) {
         val caret = remember { Caret() }
         caret.at = words.selection.max
@@ -883,7 +897,7 @@ internal fun QueuedBubbleFooter(ev: TranscriptEvent) {
         val close = { host.write(ev, null) }.takeIf { words.text == host.words(ev) }
         Column(Modifier.onFocusChanged { keyboard[0] = it.hasFocus; host.opened(ev, it.hasFocus) }.leftByEscape(close).keptInView(ROW_ENDS, host, caret)) {
             // ⚠ IT TAKES NO WORDS WHILE ITS CHANGE IS ON ITS WAY, but it is not switched off: with that the keyboard goes.
-            WordsField(words, !sending, caret, Modifier.leftByTab()) {
+            WordsField(words, !sending, caret, (if (opened[0]) Modifier.takesKeyboard() else Modifier).leftByTab()) {
                 if (sending) return@WordsField
                 // Where somebody presses, and what they select, is where they look already.
                 if (it.selection.collapsed && it != words && !caret.pressed) caret.moves++
@@ -904,6 +918,12 @@ internal fun QueuedBubbleFooter(ev: TranscriptEvent) {
         val returns = remember { keyboard[0].also { keyboard[0] = false } }
         LaunchedEffect(Unit) { if (returns) runCatching { back.requestFocus() } }
         Spacer(Modifier.height(3.dp))
+        // Where they have pressed: the end of the conversation may be out of sight.
+        if (host != null) DisposableEffect(host, ev.pendingId) { host.tells(ev, true); onDispose { host.tells(ev, false) } }
+        host?.note(ev)?.let {
+            Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.labelMedium, color = muted)
+            TextButton(onClick = { host.write(ev, null) }, contentPadding = QUIET_PAD, modifier = Modifier.heightIn(min = 32.dp)) { Text("Dismiss", style = MaterialTheme.typography.labelSmall) }
+        }
         // It is not queued any more.
         val doubt = host?.doubt(ev)
         if (doubt != null) Text(doubt, style = MaterialTheme.typography.labelMedium, color = muted)
@@ -914,7 +934,11 @@ internal fun QueuedBubbleFooter(ev: TranscriptEvent) {
             if (actions.edit) {
                 TextButton(
                     enabled = actions.enabled,
-                    onClick = { host?.write(ev, TextFieldValue(host.words(ev))) },
+                    onClick = {
+                        opened[0] = true
+                        ahead?.opens()
+                        host?.write(ev, host.words(ev).let { TextFieldValue(it, TextRange(if (typed) it.length else 0)) })
+                    },
                     contentPadding = QUIET_PAD,
                     modifier = Modifier.heightIn(min = 32.dp).focusRequester(back),
                 ) { Text("Edit", style = MaterialTheme.typography.labelSmall) }

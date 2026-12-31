@@ -2114,7 +2114,7 @@ data class StatusHeadroom(
      *
      * ⚠ NULLABLE, and the three-valued-ness is the point: `null` is a daemon too
      * old to have been asked, which is not the same answer as `false`. Read as a
-     * plain Boolean, an older host would report "no window running" forever and
+     * plain Boolean, an older host would report "5-hour limit not running" forever and
      * the Status line would say so with total confidence.
      *
      * The daemon derives it from ONE field — the session row's `resets_at` comes
@@ -3851,6 +3851,8 @@ data class ProjectDashboardMember(
     val reportsFiled: Int = 0,
     val compactions: Int = 0,
     val spendShare: Double? = null,
+    /** Its conversation is still being counted: its numbers are the last ones known, or none. */
+    val pending: Boolean = false,
     override val endedAt: Long? = null,
     override val spawnedAt: Long? = null,
     override val label: String? = null,
@@ -3928,6 +3930,8 @@ data class ProjectDashboard(
     val members: List<ProjectDashboardMember> = emptyList(),
     /** Null when the project has no budget, or the daemon predates 3.24. */
     val budget: ProjectBudgetView? = null,
+    /** How many of the members are still being counted. [totals] are without them, or with their last known numbers. */
+    val pending: Int = 0,
 )
 
 /** One role a spawn could not create, with the daemon's own sentence about why. */
@@ -4242,7 +4246,7 @@ data class RoutePinner(val client: String = "", val name: String? = null)
  */
 @Serializable
 data class AppReachability(
-    /** true reachable · false needs retrofit · NULL not checked yet. */
+    /** true reachable · false does not open there · NULL not checked yet. */
     val ok: Boolean? = null,
     /** Epoch SECONDS; 0 when nothing has been checked. */
     val checkedAt: Long = 0,
@@ -4308,7 +4312,7 @@ data class App(
     val addedAt: Long = 0,
     /** The revision a PATCH quotes back, so two clients cannot silently overwrite. */
     val version: Int = 1,
-    /** true up · false not answering · NULL no verdict yet. Never collapse the third. */
+    /** true up · false not answering · NULL no answer yet. Never collapse the third. */
     val up: Boolean? = null,
     /** Epoch SECONDS; 0 when nothing has been probed. */
     val lastProbeAt: Long = 0,

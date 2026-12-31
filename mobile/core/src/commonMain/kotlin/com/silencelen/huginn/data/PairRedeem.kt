@@ -137,8 +137,8 @@ sealed interface PairOutcome {
 object PairWords {
     /** PAIR-CONTRACT phone rule 2, verbatim. */
     const val MISMATCH: String = "This address is not the server that made the code."
-    const val EXPIRED: String = "This code has expired or was already used — make a new one"
-    const val TOO_MANY: String = "Too many tries — wait a minute"
+    const val EXPIRED: String = "This code has expired or was used already. Make a new one."
+    const val TOO_MANY: String = "Too many tries. Wait a minute."
     const val UNREACHABLE: String =
         "Could not reach the server at any address in the code. Check that this phone is on the same " +
             "network or VPN as the server, then try again."

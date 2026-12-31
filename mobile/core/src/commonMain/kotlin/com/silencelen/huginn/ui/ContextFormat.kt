@@ -57,7 +57,7 @@ object ContextFormat {
         usage != null && usage.window > 0L -> usedOfWindow(usage.used, usage.window) + " · " + wholePercent(usage.used, usage.window)
         breakdown != null && breakdown.maxTokens > 0L ->
             usedOfWindow(breakdown.totalTokens, breakdown.maxTokens) + " · " + wholePercent(breakdown.totalTokens, breakdown.maxTokens)
-        usage != null -> "${usage.percent}% of the window"
+        usage != null -> "${usage.percent}% used"
         else -> null
     }
 
@@ -128,14 +128,14 @@ object ContextFormat {
     fun refreshNote(q: Queued): String {
         val said = q.error?.trim().orEmpty()
         return when {
-            q.queued && q.delivered == false && q.blockedBy == "draft" -> "held · the composer has unsent text"
-            q.queued -> "queued · appears when the session is idle"
+            q.queued && q.delivered == false && q.blockedBy == "draft" -> "waiting · there is unsent text on the Screen tab"
+            q.queued -> "asked for · comes when Claude has finished"
             said.isNotEmpty() -> said
-            q.reason == "busy" -> "not now · already queued for this session"
-            q.reason == "shell" -> "not here · this pane is a shell, not Claude"
-            q.reason == "dialog" -> "not now · a question is waiting in the pane"
+            q.reason == "busy" -> "asked for already"
+            q.reason == "shell" -> "not possible · Claude Code is not running here"
+            q.reason == "dialog" -> "not now · answer the waiting question first"
             !q.reason.isNullOrBlank() -> "not now · ${q.reason}"
-            else -> "could not ask for a refresh"
+            else -> "not refreshed"
         }
     }
 

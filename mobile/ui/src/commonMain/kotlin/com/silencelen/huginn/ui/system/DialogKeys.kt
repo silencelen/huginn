@@ -1,17 +1,21 @@
 package com.silencelen.huginn.ui.system
 
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.TextRange
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.FocusDirection
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
@@ -22,6 +26,10 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
+import kotlinx.coroutines.flow.first
 
 /** Whether there is a keyboard to type with at once, as at a computer. On a phone a field that takes it by itself covers half the screen. */
 val LocalKeyboardAtHand = staticCompositionLocalOf { false }
@@ -39,10 +47,13 @@ interface TypesAhead {
 }
 val LocalTypesAhead = staticCompositionLocalOf<TypesAhead?> { null }
 
-/** The field to begin with: it has the keyboard as soon as it is there. One in a dialog. Nothing on a phone. */
+/**
+ * The field to begin with: it has the keyboard as soon as it is there. One in a dialog. Nothing on a phone, unless [onPhoneToo]: for a dialog
+ * that is there for nothing but this field, as a rename is.
+ */
 @Composable
-fun Modifier.takesKeyboard(): Modifier {
-    if (!LocalKeyboardAtHand.current) return this
+fun Modifier.takesKeyboard(onPhoneToo: Boolean = false): Modifier {
+    if (!LocalKeyboardAtHand.current) return if (onPhoneToo) takesTouchKeyboard() else this
     val here = remember { FocusRequester() }
     val ahead = LocalTypesAhead.current
     LaunchedEffect(here) {
@@ -50,6 +61,32 @@ fun Modifier.takesKeyboard(): Modifier {
         // Drawn once with the keyboard, it takes what has been typed for it since the click.
         withFrameNanos { }
         ahead?.arrives()
+    }
+    return focusRequester(here)
+}
+
+/**
+ * What a field holds that knows its words only as [text], with the cursor behind them. A field that is given the words alone begins in front
+ * of them, and one that has the keyboard at once, with something in it already, would put what is typed there.
+ */
+@Composable
+fun rememberAtEnd(text: String): MutableState<TextFieldValue> {
+    val field = remember { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
+    if (field.value.text != text) field.value = TextFieldValue(text, TextRange(text.length))
+    return field
+}
+
+/** A phone gives its keyboard to the window that has the focus only, and a dialog's has it a moment after it is drawn. */
+@Composable
+private fun Modifier.takesTouchKeyboard(): Modifier {
+    val here = remember { FocusRequester() }
+    val window = LocalWindowInfo.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(here, window) {
+        snapshotFlow { window.isWindowFocused }.first { it }
+        runCatching { here.requestFocus() }
+        withFrameNanos { }
+        keyboard?.show()
     }
     return focusRequester(here)
 }

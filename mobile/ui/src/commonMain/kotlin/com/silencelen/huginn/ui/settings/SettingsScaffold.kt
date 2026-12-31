@@ -143,7 +143,7 @@ val SETTINGS_READING_WIDTH = 840.dp
  *   the saved destination and the persisted section, none of which belong here.
  * @param summaryOf the live one-line summary under each category title, supplied
  *   by the shell because that is where the live state is: "alex@… · 2 logins",
- *   "Fable 37% · ladder set". Null draws no line rather than an empty one.
+ *   "Fable 37% · order of models set". Null draws no line rather than an empty one.
  * @param twoPane list and detail side by side. The desktop passes its own
  *   responsive answer; the phone passes false.
  * @param content the shell's page for one category, told which row to mark.

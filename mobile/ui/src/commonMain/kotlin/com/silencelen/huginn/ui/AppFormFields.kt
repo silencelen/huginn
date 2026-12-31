@@ -1,5 +1,9 @@
 package com.silencelen.huginn.ui
 
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
+import com.silencelen.huginn.ui.system.rememberAtEnd
+import com.silencelen.huginn.ui.system.takesKeyboard
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Arrangement
@@ -84,12 +88,13 @@ fun AppFormFields(
             // Room for the track on the right, so a long line never runs under it.
             .padding(end = SCROLL_GUTTER),
     ) {
+        var name by rememberAtEnd(form.name)
         OutlinedTextField(
-            value = form.name,
-            onValueChange = { edit(form.copy(name = it)) },
+            value = name,
+            onValueChange = { name = it; if (it.text != form.name) edit(form.copy(name = it.text)) },
             singleLine = true,
             label = { Text("Name") },
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().takesKeyboard(),
         )
         Spacer(Modifier.height(6.dp))
         OutlinedTextField(

@@ -196,7 +196,7 @@ class PairRedeemTest {
         c.offerText("huginn://pair?v=1&c=$code&fp=$fp&u=https://192.0.2.10:8787")
         val out = c.connect() as PairOutcome.Failed
         assertEquals(PairOutcome.Reason.EXPIRED, out.reason)
-        assertEquals("This code has expired or was already used — make a new one", out.message)
+        assertEquals("This code has expired or was used already. Make a new one.", out.message)
         assertTrue(store.writes.isEmpty())
     }
 
@@ -208,7 +208,7 @@ class PairRedeemTest {
         c.offerText("huginn://pair?v=1&c=$code&fp=$fp&u=https://192.0.2.10:8787")
         val out = c.connect() as PairOutcome.Failed
         assertEquals(PairOutcome.Reason.RATE_LIMITED, out.reason)
-        assertEquals("Too many tries — wait a minute", out.message)
+        assertEquals("Too many tries. Wait a minute.", out.message)
         assertTrue(store.writes.isEmpty())
     }
 

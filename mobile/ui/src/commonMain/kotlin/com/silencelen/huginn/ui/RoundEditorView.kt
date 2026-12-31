@@ -1,5 +1,7 @@
 package com.silencelen.huginn.ui
 
+import com.silencelen.huginn.ui.system.rememberAtEnd
+import com.silencelen.huginn.ui.system.takesKeyboard
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Column
@@ -85,13 +87,14 @@ fun RoundEditor(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        var name by rememberAtEnd(draft.title)
         OutlinedTextField(
-            value = draft.title,
-            onValueChange = { onDraft(draft.copy(title = it.take(ROUND_TITLE_MAX))) },
+            value = name,
+            onValueChange = { name = it; if (it.text != draft.title) onDraft(draft.copy(title = it.text.take(ROUND_TITLE_MAX))) },
             label = { Text("Name") },
             placeholder = { Text("Telegram health check") },
             singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().takesKeyboard(),
         )
 
         // Each field and its Polish affordance are ONE group, spaced tighter than

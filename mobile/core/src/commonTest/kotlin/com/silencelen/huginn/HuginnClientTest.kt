@@ -1056,7 +1056,7 @@ class HuginnClientTest {
     @Test
     fun `tmux not answering is a 503 with its own words`() = runTest {
         val thrown = assertFailsWith<HuginnClient.HuginnException> {
-            client { respondError(HttpStatusCode.ServiceUnavailable, """{"error":"tmux is not answering right now"}""") }
+            client { respondError(HttpStatusCode.ServiceUnavailable, """{"error":"the sessions on the server do not answer right now. Try again in a moment"}""") }
                 .adoptMember("p1", "firmware", "scratch")
         }
         assertEquals(503, thrown.code)

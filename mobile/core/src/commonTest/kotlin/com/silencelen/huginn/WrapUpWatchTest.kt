@@ -104,8 +104,8 @@ class WrapUpWatchTest {
     @Test
     fun `the notice says the session is still there, and never that it failed`() {
         val words = WrapUpWatch.NOTICE.lowercase()
-        assertTrue("still running" in words, WrapUpWatch.NOTICE)
-        assertTrue("asked a question" in words, WrapUpWatch.NOTICE)
+        assertTrue("still runs" in words, WrapUpWatch.NOTICE)
+        assertTrue("asks something" in words, WrapUpWatch.NOTICE)
         assertFalse("failed" in words, WrapUpWatch.NOTICE)
         assertFalse("try again" in words, WrapUpWatch.NOTICE)
     }

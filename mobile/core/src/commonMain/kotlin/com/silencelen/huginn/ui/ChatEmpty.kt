@@ -43,13 +43,13 @@ fun chatMessagesGone(hasRun: Boolean, transcriptRefused: Boolean): Boolean =
 /** The two lines an empty chat draws. [mode] is the daemon's, "ask" or "act". */
 fun chatEmptyCopy(messagesGone: Boolean, mode: String): ChatEmptyCopy = when {
     messagesGone -> ChatEmptyCopy(
-        "This chat's messages are no longer on the host",
+        "The messages of this chat are gone",
         // Names the cause, because it is not a fault and not a thing to retry:
         // Claude Code deletes its own transcripts on its own schedule. And it
         // says where the one surviving line is, since the reader has just come
         // from a row that showed it.
         "Claude Code deletes old conversations, and has swept this one away. Only its last line is left, in the list.",
     )
-    mode == "act" -> ChatEmptyCopy("Act mode", "Runs on the host with tools: files, commands, the web.")
+    mode == "act" -> ChatEmptyCopy("Act mode", "Works on the server: changes files, runs commands, uses the web.")
     else -> ChatEmptyCopy("Ask mode", "Reads files and the web; changes nothing.")
 }

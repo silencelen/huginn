@@ -349,10 +349,14 @@ private fun Sign(what: String, draw: DrawScope.() -> Unit) = Row(verticalAlignme
 internal fun FiguresBlock(facts: OverviewFacts, nowMs: Long) = BoxWithConstraints(INSIDE.padding(top = 14.dp, bottom = 10.dp).testTag("overview.figures").then(if (facts.awaited) Modifier.alpha(0f).clearAndSetSemantics { } else Modifier)) {
     val all = OverviewWords.figures(facts, nowMs)
     val room = maxWidth / LocalDensity.current.fontScale
+    // The picture over them is of the last day, and they are not.
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Text(OverviewWords.WHOLE, style = MaterialTheme.typography.titleMedium)
     if (room < 320.dp) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { all.forEach { InLine(it) } }
     else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         // The money needs the most room; in a wide window all have enough.
         all.zip(if (room < 560.dp) listOf(1f, 1.3f, 0.8f) else listOf(1f, 1f, 1f)).forEach { (figure, share) -> Standing(figure, if (figure === all.first()) OverviewWords.WEEK_WHY else "", Modifier.weight(share)) }
+    }
     }
 }
 

@@ -67,7 +67,7 @@ class HeadroomRulesTest {
 
     @Test
     fun `no window running says exactly that`() {
-        assertEquals("no window running", HeadroomRules.keepAwakeLine(ka(running = false), NOW_3H12M))
+        assertEquals("5-hour limit not running", HeadroomRules.keepAwakeLine(ka(running = false), NOW_3H12M))
     }
 
     /**
@@ -78,21 +78,21 @@ class HeadroomRulesTest {
     @Test
     fun `a running window counts down to its own reset`() {
         assertEquals(
-            "window running · resets in 3h 12m",
+            "5-hour limit running · resets in 3h 12m",
             HeadroomRules.keepAwakeLine(ka(running = true, resetsAt = RESET), NOW_3H12M),
         )
     }
 
     @Test
     fun `a running window with no reset on the wire still says it is running`() {
-        assertEquals("window running", HeadroomRules.keepAwakeLine(ka(running = true), NOW_3H12M))
+        assertEquals("5-hour limit running", HeadroomRules.keepAwakeLine(ka(running = true), NOW_3H12M))
     }
 
     /** The epoch guard, here as everywhere: no 1970 countdowns. */
     @Test
     fun `an unparseable reset drops the clause rather than faking one`() {
         assertEquals(
-            "window running",
+            "5-hour limit running",
             HeadroomRules.keepAwakeLine(ka(running = true, resetsAt = "soon"), NOW_3H12M),
         )
     }
@@ -105,7 +105,7 @@ class HeadroomRulesTest {
     @Test
     fun `nothing is said about keep-awake while it is switched off`() {
         assertEquals(
-            "window running · resets in 3h 12m",
+            "5-hour limit running · resets in 3h 12m",
             HeadroomRules.keepAwakeLine(ka(running = true, resetsAt = RESET, enabled = false, today = 4), NOW_3H12M),
         )
     }
@@ -114,7 +114,7 @@ class HeadroomRulesTest {
     fun `switched on and never fired today says nothing about it either`() {
         // "kept awake 0× today" is a statistic about an absence.
         assertEquals(
-            "no window running",
+            "5-hour limit not running",
             HeadroomRules.keepAwakeLine(ka(running = false, enabled = true, today = 0), NOW_3H12M),
         )
     }
@@ -127,7 +127,7 @@ class HeadroomRulesTest {
     @Test
     fun `one ping today names the time the host gave`() {
         assertEquals(
-            "window running · resets in 3h 12m · kept awake at 14:32",
+            "5-hour limit running · resets in 3h 12m · started by Huginn at 14:32",
             HeadroomRules.keepAwakeLine(
                 ka(running = true, resetsAt = RESET, enabled = true, today = 1, clock = "14:32"),
                 NOW_3H12M,
@@ -138,7 +138,7 @@ class HeadroomRulesTest {
     @Test
     fun `one ping with no clock on the wire still counts itself`() {
         assertEquals(
-            "no window running · kept awake once today",
+            "5-hour limit not running · started by Huginn once today",
             HeadroomRules.keepAwakeLine(ka(running = false, enabled = true, today = 1), NOW_3H12M),
         )
     }
@@ -147,7 +147,7 @@ class HeadroomRulesTest {
     @Test
     fun `several pings today are counted rather than listed`() {
         assertEquals(
-            "window running · resets in 3h 12m · kept awake 3× today",
+            "5-hour limit running · resets in 3h 12m · started by Huginn 3× today",
             HeadroomRules.keepAwakeLine(
                 ka(running = true, resetsAt = RESET, enabled = true, today = 3, clock = "14:32"),
                 NOW_3H12M,
@@ -319,7 +319,7 @@ class HeadroomRulesTest {
     @Test
     fun `knowing nothing about the reset still promises the resume`() {
         val h = SessionHeadroom(family = "fable", stalled = true)
-        assertEquals("resumes on reset", HeadroomRules.sessionMark(h, status(resetsAt = null), NOW_3H12M))
+        assertEquals("goes on when the limit resets", HeadroomRules.sessionMark(h, status(resetsAt = null), NOW_3H12M))
     }
 
     @Test
@@ -335,7 +335,7 @@ class HeadroomRulesTest {
     @Test
     fun `a stall outranks a ladder move`() {
         val h = SessionHeadroom(family = "fable", ladder = "opus", stalled = true)
-        assertEquals("resumes on reset", HeadroomRules.sessionMark(h, status(resetsAt = null), NOW_3H12M))
+        assertEquals("goes on when the limit resets", HeadroomRules.sessionMark(h, status(resetsAt = null), NOW_3H12M))
     }
 
     @Test
@@ -470,11 +470,11 @@ class HeadroomRulesTest {
         )
         // ⚠ THE BUG: both answers are `ok:true`, and this one was announced as done.
         assertEquals(
-            "will go back to fable at the next turn boundary",
+            "goes back to fable as soon as Claude has finished",
             HeadroomRules.undoWords(UndoResult(ok = true, applied = false, queued = true, to = "fable")),
         )
         assertEquals(
-            "will go back at the next turn boundary",
+            "goes back as soon as Claude has finished",
             HeadroomRules.undoWords(UndoResult(ok = true, queued = true)),
         )
         assertEquals(
@@ -490,7 +490,7 @@ class HeadroomRulesTest {
     @Test
     fun `the refresh word is the daemon's except for the one that misreads`() {
         assertEquals(
-            "that is the active login",
+            "This account is in use already.",
             HeadroomRules.refreshWords("active_skipped"),
             "not a failure and not a refresh — the route never refuses the active login",
         )

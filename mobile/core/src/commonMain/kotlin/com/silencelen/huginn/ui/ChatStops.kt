@@ -106,7 +106,7 @@ object ChatStops {
      * server says itself is in there, too, such as what it did not send because of a stop, with the words of it.
      */
     private fun fromRecord(record: List<Message>, sending: String?): List<TranscriptEvent> {
-        val from = if (sending != null && record.lastOrNull()?.let { it.type == "user" && it.text?.trim() == sending } == true) record.dropLast(1) else record
+        val from = if (sending != null && record.lastOrNull()?.let { it.type == "user" && ScratchpadRules.says(it.text, sending) } == true) record.dropLast(1) else record
         return from.mapIndexedNotNull { n, m ->
             val kind = when (m.type) { "user", "assistant", "tool", "system" -> m.type; "error" -> "system"; else -> null }
             kind?.let { TranscriptEvent(seq = -MADE - n, kind = it, ts = m.ts.takeIf { ts -> ts > 0 }, text = m.text.takeIf { _ -> m.type != "tool" }, name = m.name, input = m.input, ok = m.ok) }
@@ -116,7 +116,7 @@ object ChatStops {
     /** Whether something has come of [text], the last message in [record] that says that: it was stopped, or it failed. */
     fun over(record: List<Message>, text: String): Boolean {
         val at = record.indexOfLast { it.type == "user" }
-        return at >= 0 && record[at].text?.trim() == text && record.subList(at + 1, record.size).any { it.type == "error" || it.type == "result" }
+        return at >= 0 && ScratchpadRules.says(record[at].text, text) && record.subList(at + 1, record.size).any { it.type == "error" || it.type == "result" }
     }
 
     /** The same from one page to the next, and none that a page has: those count up from 1, and what an app adds has small negative ones. */

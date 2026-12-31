@@ -80,21 +80,21 @@ object ScratchpadRules {
      */
     fun nameProblem(raw: String, taken: List<String> = emptyList()): String? {
         val name = cleanName(raw)
-        if (name.isEmpty()) return "a page needs a name"
+        if (name.isEmpty()) return "Give the page a name."
         // The double quote is the frame's own delimiter — see [chatFrame]. A name
         // carrying one would end the marker early and leave its tail sitting in
         // the user's own message.
         if ('"' in name) return "a page name cannot contain a double quote"
         // Measured the way the daemon measures it — see [normalized].
-        if (normalized(raw).length > MAX_NAME) return "a page name is at most $MAX_NAME characters"
+        if (normalized(raw).length > MAX_NAME) return "A name has at most $MAX_NAME characters."
         val lower = name.lowercase()
-        if (taken.any { cleanName(it).lowercase() == lower }) return "there is already a page with that name"
+        if (taken.any { cleanName(it).lowercase() == lower }) return "There is a page with this name already."
         return null
     }
 
     /** Why this content cannot be saved, or null. */
     fun contentProblem(text: String): String? =
-        if (text.length > MAX_CONTENT) "a page holds at most $MAX_CONTENT characters" else null
+        if (text.length > MAX_CONTENT) "A page holds at most $MAX_CONTENT characters." else null
 
     // -------------------------------------------------------------- the frames
     //
@@ -165,6 +165,13 @@ object ScratchpadRules {
             .replace(CHAT_RE) { m -> "$PILL ${frameName(m)}\n" }
             .replace(SESSION_RE) { m -> "$PILL ${m.groupValues[1]}\n" }
             .trim()
+    }
+
+    /** Whether [message], as the server keeps it, is what somebody sent as [words]: a page that went with them stands before them there. */
+    fun says(message: String?, words: String): Boolean {
+        val said = message.orEmpty().trim()
+        val sent = words.trim()
+        return said == sent || CHAT_RE.matchAt(said, 0)?.let { said.substring(it.range.last + 1) == sent } == true
     }
 
     /** The name of the page this message carries, or null. */

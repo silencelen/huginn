@@ -1,5 +1,21 @@
 package com.silencelen.huginn.ui
 
+import com.silencelen.huginn.ui.system.rememberAtEnd
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import com.silencelen.huginn.ui.system.takesKeyboard
+import com.silencelen.huginn.ui.system.enterDoes
+import com.silencelen.huginn.ui.system.LocalTypesAhead
+import com.silencelen.huginn.ui.system.LocalKeyboardAtHand
 import com.silencelen.huginn.ui.system.escapeDoes
 import com.silencelen.huginn.ui.system.tabGoesOn
 import androidx.compose.foundation.BorderStroke
@@ -338,7 +354,7 @@ fun PlanApprovalCard(
 ) = Grounded(plan.plan) { ground ->
     CardShell(promptCardMetrics(compact), ground) {
         Text(
-            "Plan ready — approve to continue",
+            "The plan is ready. Approve it to go on.",
             style = MaterialTheme.typography.bodyMedium,
         )
         plan.plan?.takeIf { it.isNotBlank() }?.let { body ->
@@ -577,14 +593,20 @@ fun QuestionCard(
     val fallback = remember(question.id, question.fingerprint) { mutableStateOf(QuestionDraft.of(question)) }
     val cur = draft ?: fallback.value
     val set: (QuestionDraft) -> Unit = { d -> fallback.value = d; onDraft(d) }
-    // ⚠ AN ANSWER GOES TO THE QUESTION THE FINGER WAS COMING DOWN ON ([PressGround]). The next part of a question is another question, too.
-    Grounded(question.cardKey, if (question.isAsk) cur.stepper.index else null) { ground ->
+    // The server reads Claude Code's warning off the screen, a moment after it knows of the request. What has been said once stays: a look that
+    // finds the screen half drawn says nothing of it.
+    val said = remember(question.cardKey) { arrayOfNulls<String>(1) }
+    if (question.note != null) said[0] = question.note
+    val why = said[0]
+    // ⚠ AN ANSWER GOES TO THE QUESTION THE FINGER WAS COMING DOWN ON ([PressGround]). The next part of a question is another question, too,
+    // and so is one to which that warning has come.
+    Grounded(question.cardKey, if (question.isAsk) cur.stepper.index else why) { ground ->
         val answer = ground.answers(onAnswer)
         when {
             question.isAsk -> AskQuestionCard(question, answering, note, compact, maxHeight, cur, set, answer, ground)
             question.isPlan -> PlanQuestionCard(question, answering, note, compact, maxHeight, cur, set, answer, onOpenScreen, planOpen, wholePlan, ground)
             question.isSession -> SessionQuestionCard(question, answering, note, compact, maxHeight, cur, set, answer, nowMs, ground)
-            else -> PermissionQuestionCard(question, answering, note, compact, maxHeight, cur, set, answer, ground)
+            else -> PermissionQuestionCard(if (question.note == why) question else question.copy(note = why), answering, note, compact, maxHeight, cur, set, answer, ground)
         }
     }
 }
@@ -764,6 +786,9 @@ private fun AskQuestionCard(
     // the tree. `previewOf` is a pure view toggle and stays local.
     val stepper = draft.stepper
     var previewOf by remember(question.id, stepper.index) { mutableStateOf<Int?>(null) }
+    // Set by whoever presses "Other…". A card that comes back with that field open takes the keyboard from nobody.
+    var opened by remember(question.id, stepper.index) { mutableStateOf(false) }
+    val ahead = LocalTypesAhead.current
     val spec = stepper.current
     // Submit when the walk is complete: the hook answers the whole call once.
     // (A click by a screen reader is held against the question here, too: it is not yet an answer where more parts follow.)
@@ -771,6 +796,8 @@ private fun AskQuestionCard(
         onDraft(next)
         if (next.stepper.complete && next.stepper.isLast) next.stepper.body(question)?.let(onAnswer)
     }
+    /** What is typed is the answer to this part. */
+    val says = { advance(draft.answerCurrent(AnswerValue.Text(draft.typed.trim()))) }
     CardShell(metrics, ground, maxHeight) {
         if (spec == null) {
             Text("Claude is asking a question", style = MaterialTheme.typography.bodyMedium)
@@ -790,16 +817,11 @@ private fun AskQuestionCard(
         Spacer(Modifier.height(8.dp))
         when {
             spec.isText -> {
-                OutlinedTextField(
-                    value = draft.typed, onValueChange = { onDraft(draft.copy(typed = it)) },
-                    placeholder = { Text(spec.placeholder ?: "Type your answer") },
-                    enabled = !answering, singleLine = false, minLines = 1, maxLines = 4,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                WordsForAnswer(draft.typed, spec.placeholder ?: "Type your answer", !answering, says) { onDraft(draft.copy(typed = it)) }
                 StepButtons(stepper, answering, enabled = draft.typed.isNotBlank(),
                     label = if (stepper.isLast) "Answer" else "Next",
                     onBack = { onDraft(draft.back()) },
-                    onNext = { advance(draft.answerCurrent(AnswerValue.Text(draft.typed.trim()))) })
+                    onNext = says)
             }
             spec.isNumber -> {
                 val hint = listOfNotNull(spec.min?.let { "min ${trimNumber(it)}" }, spec.max?.let { "max ${trimNumber(it)}" }, spec.unit).joinToString(" · ")
@@ -807,7 +829,8 @@ private fun AskQuestionCard(
                 OutlinedTextField(
                     value = value, onValueChange = { onDraft(draft.copy(typed = it.filter { c -> c.isDigit() || c == '.' || c == '-' })) },
                     placeholder = { Text(hint.ifBlank { "A number" }) }, supportingText = if (hint.isBlank()) null else ({ Text(hint) }),
-                    enabled = !answering, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    enabled = !answering, singleLine = true,
+                    modifier = Modifier.fillMaxWidth().enterAnswers(!answering && value.toDoubleOrNull() != null) { advance(draft.answerCurrent(AnswerValue.Text(value))) },
                 )
                 StepButtons(stepper, answering, enabled = value.toDoubleOrNull() != null,
                     label = if (stepper.isLast) "Answer" else "Next",
@@ -848,7 +871,7 @@ private fun AskQuestionCard(
                 // daemon takes any string, so it is just another answer.
                 if (!draft.otherOpen) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = { onDraft(draft.copy(otherOpen = true)) }, enabled = !answering,
+                        TextButton(onClick = { ahead?.opens(); opened = true; onDraft(draft.copy(otherOpen = true)) }, enabled = !answering,
                             contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
                             Text("Other…", style = MaterialTheme.typography.labelMedium)
                         }
@@ -860,16 +883,15 @@ private fun AskQuestionCard(
                         }
                     }
                 } else {
-                    OutlinedTextField(
-                        value = draft.typed, onValueChange = { onDraft(draft.copy(typed = it)) }, placeholder = { Text("Something else…") },
-                        enabled = !answering, minLines = 1, maxLines = 4,
+                    WordsForAnswer(
+                        draft.typed, "Something else…", !answering, says,
                         // Escape takes this back and nothing else; what was typed is there when it is opened again.
-                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp).tabGoesOn().escapeDoes { onDraft(draft.copy(otherOpen = false)) },
-                    )
+                        Modifier.padding(top = 4.dp).then(if (opened) Modifier.takesKeyboard() else Modifier).tabGoesOn().escapeDoes { opened = false; onDraft(draft.copy(otherOpen = false)) },
+                    ) { onDraft(draft.copy(typed = it)) }
                     StepButtons(stepper, answering, enabled = draft.typed.isNotBlank(),
                         label = if (stepper.isLast) "Answer" else "Next",
                         onBack = { onDraft(draft.back()) },
-                        onNext = { advance(draft.answerCurrent(AnswerValue.Text(draft.typed.trim()))) })
+                        onNext = says)
                 }
             }
         }
@@ -898,6 +920,26 @@ private fun HeaderChip(header: String, agentType: String?) {
         }
     }
 }
+
+/** The field for an answer in words: Enter answers, and Shift+Enter is a new line, which a field does not type by itself. */
+@Composable
+private fun WordsForAnswer(typed: String, hint: String, enabled: Boolean, answers: () -> Unit, modifier: Modifier = Modifier, onTyped: (String) -> Unit) {
+    var field by rememberAtEnd(typed)
+    val says = { it: TextFieldValue -> field = it; if (it.text != typed) onTyped(it.text) }
+    OutlinedTextField(
+        value = field, onValueChange = says, placeholder = { Text(hint) }, enabled = enabled, minLines = 1, maxLines = 4,
+        modifier = modifier.fillMaxWidth().enterAnswers(enabled && typed.isNotBlank(), answers).onPreviewKeyEvent { e ->
+            val line = (e.key == Key.Enter || e.key == Key.NumPadEnter) && e.isShiftPressed && !e.isCtrlPressed && !e.isAltPressed && !e.isMetaPressed && enabled
+            if (line && e.type == KeyEventType.KeyDown) field.selection.let { says(TextFieldValue(field.text.replaceRange(it.min, it.max, "\n"), TextRange(it.min + 1))) }
+            line
+        },
+    )
+}
+
+/** Enter in a field of a question answers it, once there is an answer. On a phone Enter stays what it is there. */
+@Composable
+private fun Modifier.enterAnswers(can: Boolean, answers: () -> Unit): Modifier =
+    if (LocalKeyboardAtHand.current) enterDoes { if (can) answers() } else this
 
 /** Back (when there is an earlier question) and the one forward button. */
 @Composable
@@ -1041,6 +1083,11 @@ private fun PermissionQuestionCard(
         HeaderChip(question.toolName.let { t -> question.mcpServer?.let { "$it · ${t.removePrefix("mcp__${it}__")}" } ?: t }, question.agentType)
         // From the first frame on, though the server may say it a moment later: nothing on the card moves for it.
         WaitLine(question.waitsUntil, Modifier.padding(bottom = 4.dp))
+        // Over what it is about: a warning under a long command is read after the yes, or not at all.
+        question.note?.takeIf { it.isNotBlank() }?.let {
+            Text(PromptDisplay.marked(it), style = MaterialTheme.typography.labelMedium, color = stateColor(StateKind.NEEDS_YOU),
+                modifier = Modifier.padding(bottom = 4.dp).testTag("question.why"))
+        }
         if (detail != null) {
             LongTextBlock(detail, if (question.input?.get("command") != null) "the command" else "what it asks for", unseen, onChange, tag = "question.detail")
         } else {
@@ -1191,7 +1238,7 @@ private fun PlanQuestionCard(
     }
     FootedCard(metrics, maxHeight, ground, body = {
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("Plan ready — approve to continue", style = MaterialTheme.typography.titleSmall, modifier = Modifier.align(Alignment.CenterVertically))
+            Text("The plan is ready. Approve it to go on.", style = MaterialTheme.typography.titleSmall, modifier = Modifier.align(Alignment.CenterVertically))
             if (plan != null) {
                 TextButton(onClick = { onChange(); open = !open; end = null }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
                     modifier = Modifier.testTag("question.plan.fold")) {

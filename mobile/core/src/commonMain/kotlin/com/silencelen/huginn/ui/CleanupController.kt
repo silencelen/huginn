@@ -99,11 +99,11 @@ class CleanupController(
                 if (e.code == 409) {
                     busyAnswer(e)
                 } else {
-                    _state.update { it.copy(scanning = false, message = "huginn refused: ${e.message}") }
+                    _state.update { it.copy(scanning = false, message = "Not done: ${e.message}") }
                 }
                 return@launch
             } catch (e: Throwable) {
-                _state.update { it.copy(scanning = false, message = "huginn did not answer: ${e.message ?: "no reason given"}") }
+                _state.update { it.copy(scanning = false, message = "The server did not answer: ${e.message ?: "no reason given"}") }
                 return@launch
             }
             if (started == null) {
@@ -275,7 +275,7 @@ class CleanupController(
             throw e
         } catch (e: HuginnClient.HuginnException) {
             if (e.code != 409) {
-                _state.update { s -> failed(s, "huginn refused: ${e.message}") }
+                _state.update { s -> failed(s, "Not done: ${e.message}") }
                 return null
             }
             if (!busyOn409) throw e
@@ -283,7 +283,7 @@ class CleanupController(
             return null
         } catch (e: Throwable) {
             val words = when {
-                else -> "huginn did not answer: ${e.message ?: "no reason given"}"
+                else -> "The server did not answer: ${e.message ?: "no reason given"}"
             }
             _state.update { s ->
                 if (s.phase == CleanupPhase.LOADING) s.copy(phase = CleanupPhase.FAILED, message = words) else s.copy(message = words)

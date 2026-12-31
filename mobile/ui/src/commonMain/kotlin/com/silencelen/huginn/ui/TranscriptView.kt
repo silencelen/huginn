@@ -501,7 +501,7 @@ private fun SubagentsCard(group: TranscriptGroups.Row.Subagents, onCopy: (String
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    "Subagent",
+                    "Helper",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -884,7 +884,7 @@ private fun ToolCard(ev: TranscriptEvent) {
                     else if (ev.name == "Workflow" || ev.name == "Agent" || ev.name == "Task") Icons.Filled.AccountTree
                     else Icons.Filled.Build,
                     // The colour and the picture say it to whoever sees them.
-                    contentDescription = if (failed) "Failed" else null,
+                    contentDescription = if (!failed) null else if (AskAnswers.refused(ev.result)) "Refused" else "Failed",
                     modifier = Modifier.size(13.dp),
                     tint = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                 )

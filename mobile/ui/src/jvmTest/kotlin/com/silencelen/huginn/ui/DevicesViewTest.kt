@@ -82,7 +82,7 @@ class DevicesViewTest {
 
     @Test
     fun stateIsWhatItIsDoing() {
-        assertTrue(describeDevice(device(running = true)).contains("running something"))
+        assertTrue(describeDevice(device(running = true)).contains("working"))
         assertTrue(describeDevice(device(online = false)).contains("not reachable"))
         assertTrue(describeDevice(device(queued = 3)).contains("3 queued"))
         assertTrue(describeDevice(device()).contains("idle"))
@@ -129,7 +129,7 @@ class DevicesViewTest {
     @Test
     fun aServingRowSaysWhatItIsAndNeverMentionsTheLock() {
         assertEquals(
-            "windows · serves local models · Qwen3 8B · serving · v0.12.1",
+            "windows · local AI · Qwen3 8B · serving · v0.12.1",
             describeDevice(servingDevice()),
         )
         // Exclusive scopes ignore the lock drop, so a locked clause would be a
@@ -152,7 +152,7 @@ class DevicesViewTest {
         assertTrue(describeDevice(servingDevice(persistent = true)).contains("always on"))
         assertTrue(
             describeDevice(servingDevice(persistent = false))
-                .contains("only while someone is logged in"),
+                .contains("only while somebody is logged in"),
         )
     }
 
@@ -166,13 +166,13 @@ class DevicesViewTest {
         val line = describeDevice(servingDevice(persistent = null))
         assertFalse(line.contains("always on"), line)
         assertFalse(line.contains("logged in"), line)
-        assertEquals("windows · serves local models · Qwen3 8B · serving · v0.12.1", line)
+        assertEquals("windows · local AI · Qwen3 8B · serving · v0.12.1", line)
     }
 
     @Test
     fun aServingRowWithNoCatalogStillReads() {
         val line = describeDevice(servingDevice(models = emptyList()))
-        assertTrue(line.contains("serves local models"), line)
+        assertTrue(line.contains("local AI"), line)
     }
 
     // ------------------------------------------------------ how long it has been
@@ -312,7 +312,7 @@ class DevicesViewTest {
     @Test
     fun theMergedServingLineDropsThePlatformTheClaudeFacetAlreadySaid() {
         val line = describeDevice(servingDevice(), includePlatform = false)
-        assertEquals("serves local models · Qwen3 8B · serving · v0.12.1", line)
+        assertEquals("local AI · Qwen3 8B · serving · v0.12.1", line)
     }
 
     @Test

@@ -43,10 +43,10 @@ class CleanupRulesTest {
     @Test
     fun `the notice words`() {
         assertEquals(
-            "Disk 92% full. 38 GB can be freed — open Server storage to choose.",
+            "Disk 92% full. 38 GB can be freed: open Server storage to choose.",
             CleanupWords.notice(92.0, 38 * gb),
         )
-        assertEquals("Disk 41% full — open Server storage to see what uses it.", CleanupWords.notice(41.0, 0))
+        assertEquals("Disk 41% full. Open Server storage to see what fills it.", CleanupWords.notice(41.0, 0))
     }
 
     @Test
@@ -71,7 +71,7 @@ class CleanupRulesTest {
             CleanupDeleteResult(id = "c", ok = true, freedBytes = gb),
         )
         assertEquals(5 * gb, CleanupRules.freedBytes(results))
-        assertEquals("Freed 5 GB. 1 refused.", CleanupWords.deleteSummary(results))
+        assertEquals("Freed 5 GB. 1 not deleted.", CleanupWords.deleteSummary(results))
         assertEquals("Refused: it is protected", CleanupWords.resultLine(results[1]))
         assertEquals("Freed 4 GB", CleanupWords.resultLine(results[0]))
         assertEquals("Refused: no reason given", CleanupWords.resultLine(CleanupDeleteResult(id = "x", ok = false)))
@@ -100,11 +100,11 @@ class CleanupRulesTest {
     @Test
     fun `live transcripts are counted and said, never offered`() {
         val t = CleanupTranscripts(totalBytes = 14 * gb, count = 52, live = 3)
-        assertEquals("Transcripts of ended sessions: 14 GB", CleanupWords.transcriptsHeading(t))
-        assertEquals("3 live sessions are kept and never offered.", CleanupWords.liveLine(3))
-        assertEquals("1 live session is kept and never offered.", CleanupWords.liveLine(1))
+        assertEquals("Conversations of ended sessions: 14 GB", CleanupWords.transcriptsHeading(t))
+        assertEquals("3 sessions still run and are not offered here.", CleanupWords.liveLine(3))
+        assertEquals("1 session still runs and is not offered here.", CleanupWords.liveLine(1))
         assertEquals(null, CleanupWords.liveLine(0))
-        assertEquals("Claude Code itself removes transcripts after 21 days.", CleanupWords.claudePeriod(21))
+        assertEquals("Claude Code itself deletes conversations after 21 days.", CleanupWords.claudePeriod(21))
         assertEquals(null, CleanupWords.claudePeriod(null))
     }
 

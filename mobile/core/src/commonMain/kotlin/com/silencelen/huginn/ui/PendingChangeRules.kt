@@ -42,15 +42,15 @@ object PendingChangeRules {
 
     /** The headline when the lead wrote no summary. */
     fun headline(change: ProjectPendingChange): String =
-        change.summary?.trim()?.takeIf { it.isNotEmpty() } ?: "The lead proposes a change to the roster."
+        change.summary?.trim()?.takeIf { it.isNotEmpty() } ?: "The lead proposes to change who works on this."
 
-    /** "2 added · 1 removed · 1 re-roled · 1 not spawned", the parts that are non-zero. */
+    /** "2 added · 1 removed · 1 with a new role · 1 not started", the parts that are non-zero. */
     fun countWords(change: ProjectPendingChange): String {
         val bits = mutableListOf<String>()
         change.added.size.takeIf { it > 0 }?.let { bits += "$it added" }
         change.removed.size.takeIf { it > 0 }?.let { bits += "$it removed" }
-        change.changed.size.takeIf { it > 0 }?.let { bits += "$it re-roled" }
-        change.duplicates.size.takeIf { it > 0 }?.let { bits += "$it not spawned" }
+        change.changed.size.takeIf { it > 0 }?.let { bits += "$it with a new role" }
+        change.duplicates.size.takeIf { it > 0 }?.let { bits += "$it not started" }
         return if (bits.isEmpty()) "nothing changes" else bits.joinToString(" · ")
     }
 

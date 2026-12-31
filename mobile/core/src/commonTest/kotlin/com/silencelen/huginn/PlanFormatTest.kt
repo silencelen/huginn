@@ -364,9 +364,9 @@ class PlanFormatTest {
     fun `an older daemon sends no identity and the caption says so`() {
         // 2.85.0 has no `account` block at all. A BLANK caption would leave the
         // bars looking like they belong to whoever the reader last had in mind.
-        assertEquals("signed-in account", PlanFormat.accountCaption(Plan()))
-        assertEquals("signed-in account", PlanFormat.accountCaption(null))
-        assertEquals("signed-in account", PlanFormat.accountCaption(Plan(account = PlanAccount())))
+        assertEquals("account in use", PlanFormat.accountCaption(Plan()))
+        assertEquals("account in use", PlanFormat.accountCaption(null))
+        assertEquals("account in use", PlanFormat.accountCaption(Plan(account = PlanAccount())))
     }
 
     @Test

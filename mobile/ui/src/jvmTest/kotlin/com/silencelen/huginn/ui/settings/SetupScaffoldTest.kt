@@ -194,7 +194,7 @@ class SetupFinishTest {
     @Test
     fun `the tally that gets shown counts the last answer too`() {
         val summary = SetupFlow.summary(everythingAnswered())
-        assertEquals("6 of 7 set up · 1 could not be proven", summary)
+        assertEquals("6 of 7 set up · 1 did not work", summary)
     }
 
     @Test
@@ -293,7 +293,7 @@ class SetupRoundThreeTest {
         )
         assertTrue(words.contains("2548 MB"), "the answer itself is kept: $words")
         assertTrue(
-            words.contains("waiting on you", ignoreCase = true),
+            words.contains("waiting for you", ignoreCase = true),
             "…and it says whose move it is: $words",
         )
         // A check with nothing to show still says which state it is in.

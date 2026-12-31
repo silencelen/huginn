@@ -106,8 +106,8 @@ object HeadroomRules {
     }
 
     /**
-     * The keep-awake line on the Status page: `window running · resets in 3h 12m
-     * · kept awake 3× today`.
+     * The keep-awake line on the Status page: `5-hour limit running · resets in
+     * 3h 12m · started by Huginn 3× today`.
      *
      * Two facts in one sentence, and they are separable on purpose. The WINDOW
      * half is worth showing whether or not keep-awake is switched on — until now
@@ -117,38 +117,38 @@ object HeadroomRules {
      * spending on a host that spends nothing is noise.
      *
      * Null on a daemon that does not report [StatusHeadroom.windowRunning] at
-     * all. Absent is not "no window running": a line stating that with total
+     * all. Absent is not "5-hour limit not running": a line stating that with total
      * confidence, from a host that was never asked, is worse than no line.
      *
      * The tail is three-valued rather than two:
      *
-     * - nothing today → no clause, because "kept awake 0× today" is a statistic
+     * - nothing today → no clause, because "started by Huginn 0× today" is a statistic
      *   about an absence.
-     * - exactly one → `kept awake at 14:32`, the more useful fact when there is
+     * - exactly one → `started by Huginn at 14:32`, the more useful fact when there is
      *   only one of it. ⚠ THE CLOCK IS THE DAEMON'S, passed through verbatim —
      *   `:core` has no timezone database (header rule 2).
-     * - more than one → `kept awake 3× today`, because by then the count is the
+     * - more than one → `started by Huginn 3× today`, because by then the count is the
      *   point and the times are not.
      */
     fun keepAwakeLine(status: StatusHeadroom?, nowMs: Long): String? {
         val running = status?.windowRunning ?: return null
         val parts = ArrayList<String>(3)
         if (running) {
-            parts += "window running"
+            parts += "5-hour limit running"
             // The window's OWN reset, never the worst window's: they are
             // different instants, and `nextResetAt` is usually the week.
             shortUntil(status.windowResetsAt, nowMs)?.let { parts += "resets in $it" }
         } else {
-            parts += "no window running"
+            parts += "5-hour limit not running"
         }
         val ka = status.keepAwake
         if (ka != null && ka.enabled) {
             val today = ka.keptAwakeToday
             val clock = ka.lastAtClock?.trim()?.takeIf { it.isNotEmpty() }
             when {
-                today > 1 -> parts += "kept awake ${today}× today"
-                today == 1 && clock != null -> parts += "kept awake at $clock"
-                today == 1 -> parts += "kept awake once today"
+                today > 1 -> parts += "started by Huginn ${today}× today"
+                today == 1 && clock != null -> parts += "started by Huginn at $clock"
+                today == 1 -> parts += "started by Huginn once today"
             }
         }
         return parts.joinToString(" · ")
@@ -216,7 +216,7 @@ object HeadroomRules {
         if (clock != null) return "waiting for the limit to reset ($clock)"
         val until = shortUntil(resetsAt, nowMs)
         if (until != null) return "waiting for the limit to reset (in $until)"
-        return "resumes on reset"
+        return "goes on when the limit resets"
     }
 
     /**
@@ -254,7 +254,7 @@ object HeadroomRules {
         // The stall's OWN reset, in milliseconds, before the worst window's ISO.
         shortUntilMs(st.resetsAt, nowMs)?.let { return "waiting for the limit to reset (in $it)" }
         shortUntil(resetsAt, nowMs)?.let { return "waiting for the limit to reset (in $it)" }
-        return "resumes on reset"
+        return "goes on when the limit resets"
     }
 
     /**
@@ -296,8 +296,8 @@ object HeadroomRules {
         val to = result.to?.trim()?.takeIf { it.isNotEmpty() }
         if (result.applied) return if (to == null) "put back on its own model" else "put back on $to"
         if (result.queued) {
-            return if (to == null) "will go back at the next turn boundary"
-            else "will go back to $to at the next turn boundary"
+            return if (to == null) "goes back as soon as Claude has finished"
+            else "goes back to $to as soon as Claude has finished"
         }
         // Neither applied nor queued and not an exception: the send was dropped.
         // The daemon says why in `delivery` ("dropped: <reason>"), verbatim.
@@ -320,7 +320,7 @@ object HeadroomRules {
      */
     fun refreshWords(status: String?): String {
         val word = status?.trim()?.takeIf { it.isNotEmpty() } ?: return "no answer"
-        return if (word == "active_skipped") "that is the active login" else word
+        return if (word == "active_skipped") "This account is in use already." else word
     }
 
     // ------------------------------------------------------------- pieces

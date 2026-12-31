@@ -89,7 +89,7 @@ object PlanFormat {
      * The line above the usage bars: WHOSE usage this is.
      *
      * `alex@example.com · max_20x`, or the bare email when the plan word is
-     * missing, or "signed-in account" when the daemon sent no identity at all —
+     * missing, or "account in use" when the daemon sent no identity at all —
      * which is what a daemon older than 3.0.0 always does. The fallback is
      * deliberately not blank: a caption that disappears makes the bars look like
      * they belong to whoever the reader last had in mind, and the account most
@@ -107,7 +107,7 @@ object PlanFormat {
             email.isNotEmpty() && sub.isNotEmpty() -> "$email · $sub"
             email.isNotEmpty() -> email
             sub.isNotEmpty() -> sub
-            else -> "signed-in account"
+            else -> "account in use"
         }
     }
 

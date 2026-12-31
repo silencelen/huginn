@@ -14,6 +14,8 @@ import kotlin.math.roundToInt
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import org.jetbrains.skia.FontMgr
+import org.jetbrains.skia.FontStyle
 
 /**
  * The Screen tab drew empty boxes for Claude Code's own signs. The list is not written down here: it is every sign that huginn's server
@@ -57,6 +59,8 @@ class CellSignsTest {
             for (sign in seen) {
                 val name = "U+%04X %s at %s".format(sign, String(Character.toChars(sign)), size)
                 val i = ink(sign, size)
+                // A letter in the words of somebody who has a face for it, on a computer that has none: no sign of Claude Code's.
+                if (Character.isLetter(sign) && i.pixels == box.pixels && !hasFace(sign)) continue
                 assertTrue(i.lit > 0, "$name: nothing is drawn")
                 assertTrue(i.pixels != box.pixels, "$name: an empty box")
                 // A line that joins the next cell's may touch the edge; one pixel is what a soft edge takes.
@@ -64,6 +68,8 @@ class CellSignsTest {
             }
         }
     }
+
+    private fun hasFace(sign: Int) = FontMgr.default.matchFamilyStyleCharacter(null, FontStyle.NORMAL, null, sign)?.getUTF32Glyph(sign)?.let { it != 0.toShort() } ?: false
 
     @Test
     fun `no two of them look the same, and bold is heavier`() {
