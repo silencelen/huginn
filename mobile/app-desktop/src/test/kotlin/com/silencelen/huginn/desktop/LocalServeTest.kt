@@ -122,11 +122,11 @@ class LocalServeTest {
     @Test
     fun `the copy rule says the true thing about logging out on each OS`() {
         assertEquals(
-            "Serves while you are logged out — Windows services (LocalSystem).",
+            "Goes on while you are logged out.",
             LocalServe.persistenceCopy(status(true, systemUnits = true), windows = true).line,
         )
         assertEquals(
-            "Serves while you are logged out — system services.",
+            "Goes on while you are logged out.",
             LocalServe.persistenceCopy(status(true, systemUnits = true), windows = false).line,
         )
         // Persistent WITHOUT system units is the linger fallback, and it is a
@@ -141,7 +141,7 @@ class LocalServeTest {
     @Test
     fun `only the broken state offers an action, and unknown never borrows the reassuring line`() {
         val stops = LocalServe.persistenceCopy(status(false, systemUnits = false), windows = false)
-        assertEquals("Make it permanent", stops.action)
+        assertEquals("Let it go on when I log out", stops.action)
         assertTrue(stops.line.contains("Stops when you log out"), stops.line)
 
         // ⚠ null is "could not tell", not "yes". A machine with no logind to
@@ -150,7 +150,7 @@ class LocalServeTest {
         // fix it either.
         val unknown = LocalServe.persistenceCopy(status(null), windows = false)
         assertNull(unknown.action)
-        assertFalse(unknown.line.contains("Serves while you are logged out"), unknown.line)
+        assertFalse(unknown.line.contains("Goes on while you are logged out"), unknown.line)
         assertFalse(unknown.line.contains("Stops when you log out"), unknown.line)
 
         // Nothing at all to say about a machine that is not set up.

@@ -117,7 +117,7 @@ class ContextCardTest {
             }
         }
         waitForIdle()
-        onNodeWithTag("context.total", useUnmergedTree = true).assertTextEquals("47% of the window")
+        onNodeWithTag("context.total", useUnmergedTree = true).assertTextEquals("47% used")
         onNodeWithTag("context.none", useUnmergedTree = true).assertIsDisplayed()
         onNodeWithTag("context.refresh", useUnmergedTree = true).assertIsDisplayed()
     }
@@ -149,7 +149,7 @@ class ContextCardTest {
         answer = Queued(queued = false, reason = "dialog")
         onNodeWithTag("context.refresh", useUnmergedTree = true).performClick()
         waitForIdle()
-        onNodeWithTag("context.note", useUnmergedTree = true).assertTextEquals("not now · a question is waiting in the pane")
+        onNodeWithTag("context.note", useUnmergedTree = true).assertTextEquals("not now · answer the waiting question first")
 
         // A 409 with the daemon's own sentence shows that sentence (an observed appd 3.14.0 body).
         answer = Queued(queued = false, reason = "busy", error = "/context is already waiting for this session's next turn boundary")
@@ -162,7 +162,7 @@ class ContextCardTest {
         answer = Queued(queued = true, delivered = false, blockedBy = "draft")
         onNodeWithTag("context.refresh", useUnmergedTree = true).performClick()
         waitForIdle()
-        onNodeWithTag("context.note", useUnmergedTree = true).assertTextEquals("held · the composer has unsent text")
+        onNodeWithTag("context.note", useUnmergedTree = true).assertTextEquals("waiting · there is unsent text on the Screen tab")
     }
 
     /**
@@ -194,7 +194,7 @@ class ContextCardTest {
         onNodeWithTag("context.note", useUnmergedTree = true).assertDoesNotExist()
         gate.complete(Queued(queued = true, delivered = true))
         waitForIdle()
-        onNodeWithTag("context.note", useUnmergedTree = true).assertTextEquals("queued · appears when the session is idle")
+        onNodeWithTag("context.note", useUnmergedTree = true).assertTextEquals("asked for · comes when Claude has finished")
 
         fail = true
         onNodeWithTag("context.refresh", useUnmergedTree = true).performClick()
@@ -227,7 +227,7 @@ class ContextCardTest {
         // Pressed again on that newer table, which the next load repeats: the note shows until something newer again.
         onNodeWithTag("context.refresh", useUnmergedTree = true).performClick()
         waitForIdle()
-        onNodeWithTag("context.note", useUnmergedTree = true).assertTextEquals("queued · appears when the session is idle")
+        onNodeWithTag("context.note", useUnmergedTree = true).assertTextEquals("asked for · comes when Claude has finished")
     }
 
     /** A table without a stamp (asOf 0, as a daemon null decodes) prints no age — never "as of 56 years ago". */

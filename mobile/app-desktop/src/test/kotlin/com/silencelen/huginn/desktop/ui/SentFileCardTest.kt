@@ -76,7 +76,7 @@ class SentFileCardTest {
         val f = SentFile("out-1-abcdef.pdf", "r.pdf")
         assertEquals("Saved to ${dir.path}/r.pdf", host.download(f, byteArrayOf(1)))
         assertEquals("Saved to ${dir.path}/r (2).pdf", host.download(f, byteArrayOf(2)))
-        assertEquals("This type is download-only", host.open(SentFile("out-1-abcdef.sh", "run.sh"), byteArrayOf(1)))
+        assertEquals("It can only be downloaded.", host.open(SentFile("out-1-abcdef.sh", "run.sh"), byteArrayOf(1)))
         assertEquals(0, opened)
         assertEquals(null, host.open(f, byteArrayOf(1)))
         assertEquals(1, opened)

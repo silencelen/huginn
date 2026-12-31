@@ -91,9 +91,9 @@ class SettingsDesktopTest {
         // The wireframe's own line. The email is shortened rather than ellipsised
         // by the Text: a 280dp row would otherwise cut the DOMAIN, which is the
         // half that says which household this is.
-        assertEquals("alex@… · 2 saved logins", SettingsSummaries.of("host", live()))
+        assertEquals("alex@… · 2 saved accounts", SettingsSummaries.of("host", live()))
         assertEquals(
-            "1 saved login",
+            "1 saved account",
             SettingsSummaries.of("host", live().copy(account = null, savedAccounts = live().savedAccounts.take(1))),
             "no account yet is not a reason to invent one",
         )
@@ -103,13 +103,13 @@ class SettingsDesktopTest {
 
     @Test
     fun `the usage line reports the worst window and whether there is a ladder`() {
-        assertEquals("Fable 37% · ladder set", SettingsSummaries.of("usage", live()))
+        assertEquals("Fable 37% · order of models set", SettingsSummaries.of("usage", live()))
         assertNull(
             SettingsSummaries.of("usage", live().copy(headroom = null)),
             "a daemon with no headroom has nothing to say, and 0% would be a lie",
         )
         assertEquals(
-            "Fable 37% · no ladder",
+            "Fable 37% · no order of models",
             SettingsSummaries.of(
                 "usage",
                 live().copy(headroom = live().headroom!!.copy(settings = HeadroomSettings(ladder = listOf("fable")))),
@@ -128,21 +128,21 @@ class SettingsDesktopTest {
 
     @Test
     fun `the notifications line says whether this window is claiming`() {
-        assertEquals("claiming · this window", SettingsSummaries.of("notify", live()))
+        assertEquals("on · you are notified here", SettingsSummaries.of("notify", live()))
         assertEquals(
-            "not claiming · other devices are alerted",
+            "on · your other devices are notified now",
             SettingsSummaries.of("notify", live().copy(present = false)),
             "a hidden window is not claiming, and that is not an error",
         )
-        assertEquals("off · other devices", SettingsSummaries.of("notify", live().copy(notifyEnabled = false)))
+        assertEquals("off · your other devices are notified", SettingsSummaries.of("notify", live().copy(notifyEnabled = false)))
     }
 
     @Test
     fun `the devices line counts machines, not credential rows`() {
         // Three machines: m1 wears two enrolments (work + serving) and is ONE box.
-        assertEquals("3 machines · 1 serving", SettingsSummaries.of("devices", live()))
+        assertEquals("3 computers · 1 with local AI", SettingsSummaries.of("devices", live()))
         assertEquals(
-            "no machines yet",
+            "no computers yet",
             SettingsSummaries.of("devices", live().copy(devices = emptyList())),
         )
     }
@@ -161,12 +161,12 @@ class SettingsDesktopTest {
         // the tray" on a box where closing the window quits. Verified: the
         // process was gone.
         assertEquals(
-            "closing quits (no system tray here)",
+            "closing quits, no tray here",
             SettingsSummaries.of("appearance", live().copy(traySupported = false)),
             "a toggle that is on but cannot take effect must say so",
         )
         assertEquals(
-            "closing quits (no system tray here)",
+            "closing quits, no tray here",
             SettingsSummaries.of("appearance", live().copy(closeToTray = false, traySupported = false)),
         )
         assertEquals("1.1.0 · up to date", SettingsSummaries.of("updates", live()))

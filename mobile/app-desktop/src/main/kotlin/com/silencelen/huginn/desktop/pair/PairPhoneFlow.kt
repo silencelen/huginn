@@ -103,7 +103,7 @@ class PairPhoneFlow(
             e is CoreClient.CoreError && e.status == 409 -> NOT_PAIRED
             e is CoreClient.CoreError -> LinkWords.of(e, MALFORMED)
             e is SerializationException || e is IllegalArgumentException -> MALFORMED
-            else -> "huginn core did not answer. In a terminal, huginn core status says why."
+            else -> "huginn core, the background service on this computer, did not answer. Try again. In a terminal, huginn core status says why."
         }
 
         /**

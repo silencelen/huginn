@@ -145,7 +145,7 @@ object Notifiers {
      * What the CLAIM row says, told the same fact the PATH row below it is told.
      *
      * ⚠ D-31. TWO ADJACENT SENTENCES THAT CONTRADICTED EACH OTHER. The claim read
-     * "claiming: this window has been attended recently" directly above "How
+     * "On: you are at this window, so what needs you is shown here." directly above "How
      * notifications reach this computer — **none** — nothing on this computer can
      * show a notification". Both were true of their own state and neither was true
      * of the machine: the toggle described PRESENCE, the row described the
@@ -161,15 +161,15 @@ object Notifiers {
      *   chosen backend, null exactly when it is [NoNotifier].
      */
     fun claimWords(enabled: Boolean, present: Boolean, name: String?): String = when {
-        !enabled -> "off — huginn alerts your other devices instead"
+        !enabled -> "Off: what needs you goes to your other devices."
         // NOT `NOWHERE_TO_POST` verbatim: the row directly below this one already
         // carries the reason in full, and two identical sentences stacked is the
         // other way to make a page unreadable. This says the CONSEQUENCE for the
         // control it is attached to; that row says why.
         pathWords(name) == "none" ->
             "There is no way to show a notification on this computer, so what needs you goes to your other devices either way."
-        present -> "claiming: this window has been attended recently"
-        else -> "not claiming: window hidden or unattended, so your other devices are alerted"
+        present -> "On: you are at this window, so what needs you is shown here."
+        else -> "On, but you are not at this window now, so what needs you goes to your other devices."
     }
 
     /**

@@ -33,10 +33,10 @@ object TrayModel {
     /** How many "needs you" rows the menu will carry before it stops being a menu. */
     const val MENU_ATTENTION_CAP: Int = 6
 
-    val EMPTY: TraySummary = TraySummary(TrayState.IDLE, "Huginn — idle", emptyList(), 0, 0)
+    val EMPTY: TraySummary = TraySummary(TrayState.IDLE, "Huginn: idle", emptyList(), 0, 0)
 
     fun summarize(watch: Watch?): TraySummary {
-        if (watch == null) return TraySummary(TrayState.IDLE, "Huginn — not connected", emptyList(), 0, 0)
+        if (watch == null) return TraySummary(TrayState.IDLE, "Huginn: not connected", emptyList(), 0, 0)
 
         val sessions = Fleet.states(watch)
         val stopped = watch.needs.filterValues { it == SessionNeeds.ACCOUNT }.keys
@@ -61,7 +61,7 @@ object TrayModel {
             }
             if (working > 0) add("$working working")
         }
-        val tooltip = if (parts.isEmpty()) "Huginn — idle" else "Huginn — " + parts.joinToString(" · ")
+        val tooltip = if (parts.isEmpty()) "Huginn: idle" else "Huginn: " + parts.joinToString(" · ")
 
         return TraySummary(state, tooltip, attention.take(MENU_ATTENTION_CAP), workingSessions, workingChats, stopped)
     }

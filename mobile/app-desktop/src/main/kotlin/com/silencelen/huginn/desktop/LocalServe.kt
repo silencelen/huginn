@@ -445,14 +445,14 @@ object LocalServe {
     fun persistenceCopy(status: Status, windows: Boolean): PersistenceCopy = when {
         !status.setup -> PersistenceCopy("", null)
         status.persistent == true && windows ->
-            PersistenceCopy("Serves while you are logged out — Windows services (LocalSystem).", null)
+            PersistenceCopy("Goes on while you are logged out.", null)
         status.persistent == true && status.systemUnits == true ->
-            PersistenceCopy("Serves while you are logged out — system services.", null)
+            PersistenceCopy("Goes on while you are logged out.", null)
         status.persistent == true ->
-            PersistenceCopy("Serves while you are logged out — your services are kept alive by linger.", null)
+            PersistenceCopy("Goes on while you are logged out, as long as linger is on.", null)
         status.persistent == false -> PersistenceCopy(
-            "Stops when you log out — this machine only serves while you are logged in.",
-            "Make it permanent",
+            "Stops when you log out.",
+            "Let it go on when I log out",
         )
         else -> PersistenceCopy("It is not known whether local AI goes on when you log out.", null)
     }

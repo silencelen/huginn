@@ -771,7 +771,7 @@ fun SessionView(
             scope = viewScope,
             pads = if (padsAvailable == true) pads else emptyList(),
             padRefId = padRefs[padRefKey],
-            onPadRef = { store.setPadRef(padRefKey, it) },
+            onPadRef = { store.setPadRef(padRefKey, it); store.keyboard.asks(draftKey) },
             onSent2 = { store.setPadRef(padRefKey, null) },
             onPadRefRestore = { id ->
                 if (store.padRefs.value[padRefKey] == null) store.setPadRef(padRefKey, id)

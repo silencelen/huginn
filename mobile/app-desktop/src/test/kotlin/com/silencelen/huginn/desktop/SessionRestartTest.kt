@@ -119,14 +119,14 @@ class SessionRestartTest {
 
     @Test
     fun `the hold tip speaks the queued-send words for each reason the route has`() {
-        assertEquals("Restart queued · due now", RestartWords.holdTip(null, alreadyQueued = false))
-        assertEquals("Restart queued · will run when Claude finishes its turn", RestartWords.holdTip("running", false))
-        assertEquals("Restart queued · a dialog is open on the screen", RestartWords.holdTip("dialog", false))
-        assertEquals("Restart queued · unsent text in the live view", RestartWords.holdTip("draft", false))
-        assertEquals("Restart queued · background work is still running", RestartWords.holdTip("background", false))
-        assertTrue(RestartWords.holdTip("attached", false).contains("attached") && RestartWords.holdTip("attached", false).contains(RestartWords.MENU))
-        assertEquals("Restart queued · waiting for the host to quieten", RestartWords.holdTip("load", false))
-        assertEquals("Restart queued · waiting on something-new", RestartWords.holdTip("something-new", false), "a reason this client does not know is still said")
+        assertEquals("Restart waiting · it is next", RestartWords.holdTip(null, alreadyQueued = false))
+        assertEquals("Restart waiting · until Claude has finished", RestartWords.holdTip("running", false))
+        assertEquals("Restart waiting · a question is open on the Screen tab", RestartWords.holdTip("dialog", false))
+        assertEquals("Restart waiting · there is unsent text on the Screen tab", RestartWords.holdTip("draft", false))
+        assertEquals("Restart waiting · work in the background is still running", RestartWords.holdTip("background", false))
+        assertTrue(RestartWords.holdTip("attached", false).contains("somebody has the session open in a terminal") && RestartWords.holdTip("attached", false).contains(RestartWords.MENU))
+        assertEquals("Restart waiting · the server is busy", RestartWords.holdTip("load", false))
+        assertEquals("Restart waiting · something-new", RestartWords.holdTip("something-new", false), "a reason this client does not know is still said")
         assertEquals("Restart already under way", RestartWords.holdTip("running", alreadyQueued = true))
     }
 
@@ -135,10 +135,10 @@ class SessionRestartTest {
         // appd 3.30.4 holds as `background-unread` when the session's background work could not be
         // counted (the scan did not come back in time, or failed): not the same as `background`.
         val tip = RestartWords.holdTip("background-unread", false)
-        assertEquals("Restart queued · the daemon can't tell yet whether background work is running", tip)
+        assertEquals("Restart waiting · not known yet whether work runs in the background", tip)
         assertTrue(tip != RestartWords.holdTip("background", false), "an unread count is not running work")
         assertFalse(tip.contains("background-unread"), "the wire word reached the reader: $tip")
-        assertEquals("Restart queued · waiting on background-later", RestartWords.holdTip("background-later", false), "a word that only starts like a known one is still said raw")
+        assertEquals("Restart waiting · background-later", RestartWords.holdTip("background-later", false), "a word that only starts like a known one is still said raw")
         assertEquals("Restart already under way", RestartWords.holdTip("background-unread", alreadyQueued = true))
     }
 

@@ -164,7 +164,7 @@ object TerminalLaunch {
         "headroom", "devices", "projects", "project", "llm", "device", "core", "local",
         "uninstall", "desktop", "usage", "cost", "ccusage", "solo", "rename", "mv",
         "kill", "end", "archive", "revive", "unarchive", "attach", "console", "setup",
-        "doctor", "skills", "pair-phone", "show", "send", "answer", "wait",
+        "doctor", "skills", "pair-phone", "show", "send", "answer", "wait", "enrol", "enroll",
     )
 
     /**
@@ -173,7 +173,7 @@ object TerminalLaunch {
      * the one `huginn <name>` itself would print.
      */
     fun problem(name: String): String? = when {
-        name.isEmpty() -> "a session needs a name"
+        name.isEmpty() -> "Give the session a name."
         '.' in name -> "a \".\" is rewritten to \"_\" by tmux, so it is not a name the CLI can open"
         !name[0].let { it.isLetterOrDigit() && it.code < 128 || it == '_' } ->
             "it starts with ${name[0]}, and a name starts with a letter, a digit or _"

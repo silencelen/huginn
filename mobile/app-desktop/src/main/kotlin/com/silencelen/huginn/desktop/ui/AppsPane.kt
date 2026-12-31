@@ -1,5 +1,6 @@
 package com.silencelen.huginn.desktop.ui
 
+import com.silencelen.huginn.ui.system.LocalTypesAhead
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -72,6 +73,7 @@ fun AppsPane(store: AppStore) {
     val scope = rememberCoroutineScope()
     var editing by remember { mutableStateOf<App?>(null) }
     var adding by remember { mutableStateOf(false) }
+    val ahead = LocalTypesAhead.current
     var form by remember { mutableStateOf(AppForm()) }
 
     fun copy(text: String) {
@@ -108,7 +110,7 @@ fun AppsPane(store: AppStore) {
                 modifier = Modifier.widthIn(max = Frame.prose).padding(top = 8.dp),
             )
             Spacer(Modifier.height(10.dp))
-            TextButton(onClick = { form = AppForm(); adding = true }) { Text("Add an app") }
+            TextButton(onClick = { ahead?.opens(); form = AppForm(); adding = true }) { Text("Add an app") }
         }
     } else {
         // ⚠ THE HEADER SPANS THE PANE; THE ROWS KEEP THE READING CAP. The pane
@@ -118,7 +120,7 @@ fun AppsPane(store: AppStore) {
         // than an 800px one.
         Column(Modifier.fillMaxSize()) {
             ListHeader("Apps", list.apps.size, selected = 0, titleYields = true) {
-                TextButton(onClick = { form = AppForm(); adding = true }) { Text("+ New", style = DeskType.rail, maxLines = 1, softWrap = false) }
+                TextButton(onClick = { ahead?.opens(); form = AppForm(); adding = true }) { Text("+ New", style = DeskType.rail, maxLines = 1, softWrap = false) }
             }
             ReadingPane(padding = PaddingValues(horizontal = 12.dp, vertical = 12.dp)) {
                 AppsView(
@@ -136,7 +138,7 @@ fun AppsPane(store: AppStore) {
                     retrofitApplied = list.retrofitApplied,
                     note = AppRules.pageNote(list, routeNotice),
                     onProbe = { a -> scope.launch { store.probeApp(a.id) } },
-                    onEdit = { editing = it },
+                    onEdit = { ahead?.opens(); editing = it },
                     onCopyFix = { copy(it) },
                     onForgetRoute = { addr -> scope.launch { store.forgetRoute(addr) } },
                     header = null,

@@ -203,7 +203,7 @@ class SetupControllerTest {
         // …and the answer it already has is kept behind it, un-rewritten.
         assertEquals(StepStatus.Checked("can serve, 4200 MB"), c.state.value.statusOf(SetupStep.LOCAL_AI))
         assertTrue(
-            SetupFlow.summary(c.state.value).contains("1 waiting on you"),
+            SetupFlow.summary(c.state.value).contains("1 waiting for you"),
             SetupFlow.summary(c.state.value),
         )
     }
@@ -367,7 +367,7 @@ class SetupControllerTest {
             c.state.value.statusOf(SetupStep.ROUTE),
             "the failure must survive being walked past",
         )
-        assertTrue(SetupFlow.summary(c.state.value).contains("could not be proven"))
+        assertTrue(SetupFlow.summary(c.state.value).contains("did not work"))
     }
 
     @Test
@@ -423,7 +423,7 @@ class SetupControllerTest {
         assertEquals(StepStatus.Working("Qwen3-4B-Q4_K_M.gguf: 31%  740 of 2382 MB, 2.3 MB/s"), st)
         assertEquals(null, c.note.value, "the offer to download is gone once it downloads")
         val words = SetupFlow.summary(c.state.value)
-        assertTrue("still setting up" in words && "waiting on you" !in words, words)
+        assertTrue("still being set up" in words && "waiting for you" !in words, words)
         assertTrue(st.resolved, "the reader has answered; the flow may finish while it runs")
         assertEquals(null, SetupFlow.decode(SetupFlow.encode(c.state.value))?.results?.get(SetupStep.LOCAL_AI), "never stored")
 

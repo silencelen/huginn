@@ -59,6 +59,8 @@ internal class ServedWindow {
     @Volatile var no: String? = null
     /** How long it takes for the answer to a message, in ms. It has the message by then. */
     @Volatile var late = 0L
+    /** What else it answers, by the method and the path. What it changes under a test it changes from another thread. */
+    val more: MutableMap<String, String> = java.util.concurrent.ConcurrentHashMap()
     /** What every session's pane shows, where a test needs one. */
     @Volatile var pane: String? = null
     lateinit var keys: WindowKeys
@@ -76,6 +78,7 @@ internal class ServedWindow {
             val now = sessions
             val refused = no?.takeIf { x.requestMethod != "GET" && "/v1/sessions/" in what }
             val held = when {
+                what in more -> more[what]
                 what == "GET /v1/chats" -> chats
                 what == "GET /v1/archive" -> archives
                 what == "GET /v1/projects" -> projects

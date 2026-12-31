@@ -381,7 +381,7 @@ fun main(args: Array<String>) {
             var went = false
             val outcome = runCatching { store.client.answerPrompt(a.session, a.option, a.fingerprint) }
                 .fold(
-                    onSuccess = { r -> went = r.ok; if (r.ok) "option ${a.option}" else (r.error ?: "the question moved on") },
+                    onSuccess = { r -> went = r.ok; if (r.ok) "option ${a.option}" else (r.error ?: "the question is over") },
                     // A 409 lands here carrying the daemon's own sentence. ORDINARY:
                     // the click was right when it was offered, so it is reported and
                     // never retried.
@@ -792,7 +792,7 @@ fun main(args: Array<String>) {
                 if (tick > 0L) {
                     windowState.isMinimized = false
                     window.toFront()
-                    window.requestFocus()
+                    window.keyboardBack()
                 }
             }
 
@@ -824,6 +824,17 @@ fun main(args: Array<String>) {
             AppWindow(store, keys)
         }
     }
+}
+
+/**
+ * ⚠ NOT TO THE WINDOW ITSELF. Compose hears keys on a component inside it, and a window that is asked for the keyboard has it itself from
+ * then on, also each time it comes back: no key did anything until a click. The component that had it last is where it belongs.
+ */
+internal fun java.awt.Window.keyboardBack() { (mostRecentFocusOwner?.takeIf { it !== this } ?: hearsKeys(this) ?: this).requestFocus() }
+
+/** What in [of] hears keys: the innermost of those that can have the keyboard. */
+internal fun hearsKeys(of: java.awt.Container): java.awt.Component? = of.components.firstNotNullOfOrNull { c ->
+    if (!c.isVisible) null else (c as? java.awt.Container)?.let(::hearsKeys) ?: c.takeIf { it.isFocusable && it.isEnabled && it.keyListeners.isNotEmpty() }
 }
 
 /**

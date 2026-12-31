@@ -120,7 +120,7 @@ class PairPhoneFlowTest {
         val f = flow { throw java.io.IOException("connect failed") }
         f.newCode()
         val s = assertIs<PairPhoneFlow.State.Failed>(f.state.value)
-        assertTrue(s.message.startsWith("huginn core did not answer"), s.message)
+        assertTrue(s.message.startsWith("huginn core, the background service on this computer, did not answer. Try again."), s.message)
     }
 
     @Test

@@ -116,6 +116,7 @@ import com.silencelen.huginn.desktop.ui.common.DeskType
 import com.silencelen.huginn.desktop.ui.common.Frame
 import com.silencelen.huginn.desktop.ui.common.NothingOpen
 import com.silencelen.huginn.desktop.ui.common.Selection
+import com.silencelen.huginn.desktop.ui.common.besides
 import com.silencelen.huginn.desktop.ui.common.noChatOpenCopy
 import com.silencelen.huginn.desktop.ui.common.SessionEndedCard
 import com.silencelen.huginn.desktop.ui.common.archiveFor
@@ -303,8 +304,10 @@ fun Shell(store: AppStore) {
     // Multi-select, one per list. Held HERE rather than inside the list so it
     // survives switching to Status and back — a selection that evaporates because
     // you glanced at the host's disk usage is a selection nobody trusts.
-    var chatSel by remember { mutableStateOf(Selection()) }
-    var sessionSel by remember { mutableStateOf(Selection()) }
+    var chatSel by store.selections::chats
+    var sessionSel by store.selections::sessions
+    LaunchedEffect(chatId) { chatSel = chatSel.besides(chatId) }
+    LaunchedEffect(sessionName) { sessionSel = sessionSel.besides(sessionName) }
     // The lists re-poll every 5s. A selected chat that has since been deleted must
     // not stay in a set that a later "Delete 3 chats" would send to the daemon.
     LaunchedEffect(chats) { chatSel = chatSel.retaining(chats.map { it.id }) }
@@ -872,6 +875,11 @@ fun Shell(store: AppStore) {
                 if (asked is ConfirmTarget.OfSessions) WhileThere(store, asked.since) { there -> confirming = asked.of(there) }
                 ConfirmDialog(
                     target = asked,
+                    names = when (asked) {
+                        is ConfirmTarget.DeleteChats -> asked.ids.map { id -> chats.firstOrNull { it.id == id }?.title?.ifBlank { null } ?: "Chat ${id.take(8)}" }
+                        is ConfirmTarget.OfSessions -> asked.names
+                        else -> emptyList()
+                    },
                     onDismiss = { confirming = null },
                     instead = (asked as? ConfirmTarget.InterruptAsking)?.let { Instead(InterruptWords.SHOW) { store.showsQuestion(it.name) } },
                     onConfirm = {
@@ -1963,7 +1971,7 @@ internal fun DialogField(
 private data class ConfirmWords(val lead: String, val target: String?, val body: String, val verb: String)
 
 @Composable
-private fun ConfirmDialog(target: ConfirmTarget, onDismiss: () -> Unit, instead: Instead? = null, onConfirm: () -> Unit) {
+private fun ConfirmDialog(target: ConfirmTarget, onDismiss: () -> Unit, instead: Instead? = null, names: List<String> = emptyList(), onConfirm: () -> Unit) {
     val words = when (target) {
         is ConfirmTarget.DeleteChats ->
             // The same sentence as ChatTopBar's dialog, deliberately: the audit
@@ -2063,11 +2071,17 @@ private fun ConfirmDialog(target: ConfirmTarget, onDismiss: () -> Unit, instead:
                 else Text(words.lead, style = MaterialTheme.typography.titleSmall)
             },
             text = {
-                Text(
-                    words.body,
-                    style = DeskType.rowMeta,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Column {
+                    // Of one the name is the headline.
+                    if (names.size > 1) Column(Modifier.padding(bottom = 10.dp)) {
+                        for (name in namesAsked(names)) Text(name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Text(
+                        words.body,
+                        style = DeskType.rowMeta,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             },
             confirmButton = {
                 TextButton(onClick = onConfirm) {
@@ -2082,6 +2096,13 @@ private fun ConfirmDialog(target: ConfirmTarget, onDismiss: () -> Unit, instead:
         )
     }
 }
+
+/** So many names a question about several has room for, in the smallest window too. */
+private const val NAMES_ASKED = 7
+
+/** Who is meant, one under the other, and how many more there are. For one more than fit that line would be as long as the name. */
+internal fun namesAsked(names: List<String>): List<String> =
+    if (names.size <= NAMES_ASKED) names else names.take(NAMES_ASKED - 1) + "and ${names.size - NAMES_ASKED + 1} more"
 
 /** What somebody can do in place of what they are asked about, where that is more than leaving it. */
 internal class Instead(val words: String, val does: () -> Unit)

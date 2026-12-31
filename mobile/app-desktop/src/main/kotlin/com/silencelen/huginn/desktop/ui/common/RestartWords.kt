@@ -54,15 +54,15 @@ object RestartWords {
     fun holdTip(blockedBy: String?, alreadyQueued: Boolean): String {
         if (alreadyQueued) return "Restart already under way"
         return when (blockedBy) {
-            null, "" -> "Restart queued · due now"
-            "running" -> "Restart queued · will run when Claude finishes its turn"
-            "dialog" -> "Restart queued · a dialog is open on the screen"
-            "draft" -> "Restart queued · unsent text in the live view"
-            "background" -> "Restart queued · background work is still running"
-            "background-unread" -> "Restart queued · the daemon can't tell yet whether background work is running"
-            "attached" -> "Restart queued · somebody is attached to the session — \"$MENU\" again goes ahead anyway"
-            "load" -> "Restart queued · waiting for the host to quieten"
-            else -> "Restart queued · waiting on $blockedBy"
+            null, "" -> "Restart waiting · it is next"
+            "running" -> "Restart waiting · until Claude has finished"
+            "dialog" -> "Restart waiting · a question is open on the Screen tab"
+            "draft" -> "Restart waiting · there is unsent text on the Screen tab"
+            "background" -> "Restart waiting · work in the background is still running"
+            "background-unread" -> "Restart waiting · not known yet whether work runs in the background"
+            "attached" -> "Restart waiting · somebody has the session open in a terminal. “$MENU” again restarts it anyway"
+            "load" -> "Restart waiting · the server is busy"
+            else -> "Restart waiting · $blockedBy"
         }
     }
 }

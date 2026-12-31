@@ -391,7 +391,7 @@ class DesktopSurfaceTest {
         // The tooltip that started this: a state entered 50 seconds ago.
         assertEquals("Working · for 1m", sessionStateTip("running", 999_950, 1_000_000))
         assertEquals(
-            "No state recorded for this session yet",
+            "Nothing known about this session yet",
             sessionStateTip(null, null, 1_000_000),
         )
     }
@@ -399,12 +399,12 @@ class DesktopSurfaceTest {
     @Test
     fun `a chat tip folds running and queued into one sentence`() {
         assertEquals(
-            "Running now · 2 messages queued behind this turn · 7 turns · last activity 1m ago",
+            "Working · 2 messages waiting until Claude has finished · 7 answers · last activity 1m ago",
             chatStateTip(running = true, pending = 2, turns = 7, updatedAt = 999_940, nowSec = 1_000_000),
         )
         assertEquals("Waiting", chatStateTip(false, 0, 0, 0, 1_000_000))
         assertEquals(
-            "1 message queued · 1 turn",
+            "1 message waiting · 1 answer",
             chatStateTip(false, 1, 1, 0, 1_000_000),
         )
     }
@@ -412,26 +412,26 @@ class DesktopSurfaceTest {
     @Test
     fun `background work is empty when there is none`() {
         assertEquals("", bgWorkTip(0, 0, null))
-        assertEquals("2 background shells still running", bgWorkTip(2, 0, null))
+        assertEquals("2 commands running in the background", bgWorkTip(2, 0, null))
         assertEquals(
-            "1 background shell still running · 3 subagents working\nLongest: pytest -q",
+            "1 command running in the background · 3 helpers working\nLongest: pytest -q",
             bgWorkTip(1, 3, "pytest -q"),
         )
-        assertEquals("2 background shells still running", bgWorkTip(2, 0, "   "))
+        assertEquals("2 commands running in the background", bgWorkTip(2, 0, "   "))
     }
 
     @Test
     fun `the connection tip says what it means for notifications`() {
         val on = connectionTip(true, "http://100.101.102.103:8787", notifyEnabled = true)
-        assertTrue(on.startsWith("Watch stream attached to 100.101.102.103:8787"), on)
-        assertTrue(on.contains("Notifications arrive here"), on)
+        assertTrue(on.startsWith("Connected to your server (100.101.102.103:8787)."), on)
+        assertTrue(on.contains("While you are at this window, what needs you is shown here"), on)
 
         val off = connectionTip(false, "http://100.101.102.103:8787", notifyEnabled = true)
-        assertTrue(off.contains("detached"), off)
+        assertTrue(off.contains("Not connected"), off)
         assertTrue(off.contains("other devices"), off)
 
         val muted = connectionTip(true, "http://localhost:8787", notifyEnabled = false)
-        assertTrue(muted.contains("switched off in Settings"), muted)
+        assertTrue(muted.contains("Notifications are off in Settings"), muted)
     }
 
     /**
@@ -444,10 +444,10 @@ class DesktopSurfaceTest {
     @Test
     fun `the connection tip leads with the route's name when it has one`() {
         val named = connectionTip(true, "http://192.168.1.20:8787", notifyEnabled = true, routeName = "the mesh")
-        assertTrue(named.startsWith("Watch stream attached to the mesh · 192.168.1.20:8787"), named)
+        assertTrue(named.startsWith("Connected to your server (the mesh · 192.168.1.20:8787)."), named)
 
         val unnamed = connectionTip(true, "http://192.168.1.20:8787", notifyEnabled = true, routeName = "")
-        assertTrue(unnamed.startsWith("Watch stream attached to 192.168.1.20:8787"), unnamed)
+        assertTrue(unnamed.startsWith("Connected to your server (192.168.1.20:8787)."), unnamed)
         assertTrue(!unnamed.contains(" · "), "no dangling separator when there is no name: $unnamed")
     }
 
@@ -482,7 +482,7 @@ class DesktopSurfaceTest {
     fun `a chat tip dates its last activity like every other row`() {
         val now = 1_000_000L
         assertEquals(
-            "Waiting · 2 turns · last activity 3 days ago",
+            "Waiting · 2 answers · last activity 3 days ago",
             chatStateTip(false, 0, 2, now - 3 * 86_400, now),
         )
     }

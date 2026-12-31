@@ -142,7 +142,7 @@ class StoppedSessionsSayWhyTest {
         for (state in listOf("idle", "running", "attention")) {
             val stopped = summary(state, "account")
             assertEquals(setOf("build $why", "docs needs you"), stopped.attention.map { TrayModel.attentionLabel(stopped, it) }.toSet(), state)
-            assertEquals("Huginn — 2 need you · 1 working", stopped.tooltip, state)
+            assertEquals("Huginn: 2 need you · 1 working", stopped.tooltip, state)
             val newer = summary(state, "a newer word")
             assertEquals(listOf("build needs you", "docs needs you"), newer.attention.map { TrayModel.attentionLabel(newer, it) }, state)
         }
@@ -158,7 +158,7 @@ class StoppedSessionsSayWhyTest {
         )
         assertEquals("docs needs you", TrayModel.attentionLabel(summary, summary.attention.first()))
         assertEquals(TrayModel.MENU_ATTENTION_CAP, summary.attention.size)
-        assertEquals("Huginn — 10 need you", summary.tooltip)
+        assertEquals("Huginn: 10 need you", summary.tooltip)
     }
 
     // ------------------------------------------------------------- the foot of the window

@@ -38,7 +38,7 @@ class DesktopSentFiles(
     }
 
     override suspend fun open(file: SentFile, bytes: ByteArray): String? = withContext(Dispatchers.IO) {
-        if (!SentFiles.openable(file)) return@withContext "This type is download-only"
+        if (!SentFiles.openable(file)) return@withContext "It can only be downloaded."
         val dir = Files.createTempDirectory("huginn-sent-").toFile().apply { deleteOnExit() }
         val copy = File(dir, SentFiles.saveName(file)).apply { writeBytes(bytes); deleteOnExit() }
         markOfTheWeb(copy)

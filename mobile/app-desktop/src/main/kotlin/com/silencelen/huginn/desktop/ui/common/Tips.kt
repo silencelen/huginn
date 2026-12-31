@@ -206,7 +206,7 @@ fun sessionStateTip(state: String?, stateSince: Long?, nowSec: Long, needs: Stri
         "running" -> "Working"
         "attention" -> listOfNotNull("Needs you", SessionNeeds.why(state, needs)).joinToString(" · ")
         "idle" -> "At rest"
-        null, "" -> return "No state recorded for this session yet"
+        null, "" -> return "Nothing known about this session yet"
         else -> state.replaceFirstChar { it.uppercase() }
     }
     val since = stateSince ?: 0
@@ -222,13 +222,13 @@ fun sessionStateTip(state: String?, stateSince: Long?, nowSec: Long, needs: Stri
 fun chatStateTip(running: Boolean, pending: Int, turns: Int, updatedAt: Long, nowSec: Long): String {
     val head = when {
         running && pending > 0 ->
-            "Running now · $pending message${plural(pending)} queued behind this turn"
+            "Working · $pending message${plural(pending)} waiting until Claude has finished"
         running -> "Working"
-        pending > 0 -> "$pending message${plural(pending)} queued"
+        pending > 0 -> "$pending message${plural(pending)} waiting"
         else -> "Waiting"
     }
     val parts = mutableListOf(head)
-    if (turns > 0) parts += "$turns turn${plural(turns)}"
+    if (turns > 0) parts += "$turns answer${plural(turns)}"
     // WHEN, not for how long — so the shared vocabulary, the same words the row
     // itself and the phone's chats list draw.
     TimeWords.ago(updatedAt, nowSec * 1000L).takeIf { it.isNotBlank() }
@@ -243,8 +243,8 @@ fun chatStateTip(running: Boolean, pending: Int, turns: Int, updatedAt: Long, no
  */
 fun bgWorkTip(bgShells: Int, bgAgents: Int, bgTask: String?): String {
     val parts = mutableListOf<String>()
-    if (bgShells > 0) parts += "$bgShells background shell${plural(bgShells)} still running"
-    if (bgAgents > 0) parts += "$bgAgents subagent${plural(bgAgents)} working"
+    if (bgShells > 0) parts += "$bgShells command${plural(bgShells)} running in the background"
+    if (bgAgents > 0) parts += "$bgAgents helper${plural(bgAgents)} working"
     if (parts.isEmpty()) return ""
     val task = bgTask?.trim()?.takeIf { it.isNotEmpty() }
     return parts.joinToString(" · ") + (task?.let { "\nLongest: $it" } ?: "")
@@ -269,14 +269,14 @@ fun connectionTip(
     val where = if (routeName.isBlank()) address else "$routeName · $address"
     return when {
         !connected ->
-            "Watch stream detached from $where.\n" +
+            "Not connected to your server ($where).\n" +
                 "Nothing new comes in here; what needs you goes to your other devices."
         !notifyEnabled ->
-            "Watch stream attached to $where.\n" +
-                "Notifications are switched off in Settings, so alerts go to your other devices instead."
+            "Connected to your server ($where).\n" +
+                "Notifications are off in Settings, so what needs you goes to your other devices."
         else ->
-            "Watch stream attached to $where.\n" +
-                "Notifications arrive here while you are at this window; your other devices cover the rest."
+            "Connected to your server ($where).\n" +
+                "While you are at this window, what needs you is shown here, otherwise on your other devices."
     }
 }
 

@@ -131,7 +131,7 @@ class AppFixCopyTest {
         // The sentence is what keeps a one-control panel from reading as an
         // unfinished one — and without it somebody would eventually finish it.
         assertTrue(
-            AppRules.FIX_NEVER_RUN.contains("huginn never runs these"),
+            AppRules.FIX_NEVER_RUN.contains("Huginn never runs these"),
             AppRules.FIX_NEVER_RUN,
         )
         assertTrue(AppRules.failing(row), "a row with lines on it is worth opening")

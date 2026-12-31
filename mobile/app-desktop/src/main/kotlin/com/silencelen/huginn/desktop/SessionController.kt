@@ -268,7 +268,7 @@ class SessionController(
     /**
      * Why the picker is disabled, or null when it is not.
      *
-     * The one expected value is "needs appd 3.0": a daemon older than 3.0.0 404s
+     * The one expected value is "This needs Huginn 3.0 or newer on the server.": a daemon older than 3.0.0 404s
      * the agent-transcript route entirely. The chips stay on screen saying so
      * rather than vanishing, because a control that is absent is indistinguishable
      * from a session that never spawned anything.
@@ -706,7 +706,7 @@ class SessionController(
      */
     fun openTab(t: SessionTab) {
         // THE NOTE BELONGS TO THE CARD, so it goes where the card goes. It is the
-        // card's own red line ("the question moved on", the daemon's refusal), and
+        // card's own red line ("the question is over", the daemon's refusal), and
         // on a face that draws no card it has no surface at all — it would simply
         // sit in the state until the reader came BACK to the conversation, where a
         // complaint about an answer attempt from before they were steered away is
@@ -1262,7 +1262,7 @@ class SessionController(
                         val late = if (r.over) _questionEnds.value.refused(q, ServerClock.app.nowMs(), r) else null
                         if (late != null) _questionEnds.value = late
                         else if (r.reason == "unbound") openTab(SessionTab.SCREEN)
-                        else _answerNote.value = r.error ?: "The question moved on."
+                        else _answerNote.value = r.error ?: "The question is over."
                     }
                 }
                 .onFailure { e -> _answerNote.value = LinkWords.of(e, "Could not answer.") }
@@ -1329,7 +1329,7 @@ class SessionController(
                         // about an attempt the reader has since answered by hand.
                         // Through openTab so both routes to the pane behave alike.
                         if (r.reason == "undetected") openTab(SessionTab.SCREEN)
-                        else _answerNote.value = r.error ?: "The question moved on."
+                        else _answerNote.value = r.error ?: "The question is over."
                     }
                 }
                 // A 409 arrives here, carrying the daemon's own sentence. It is an
@@ -1680,7 +1680,7 @@ class SessionController(
          * 3.0.0 and has no agent-transcript route. A literal, because the test
          * asserts the sentence a reader will actually see.
          */
-        const val STREAMS_UNSUPPORTED: String = "needs appd 3.0"
+        const val STREAMS_UNSUPPORTED: String = "This needs Huginn 3.0 or newer on the server."
     }
 }
 

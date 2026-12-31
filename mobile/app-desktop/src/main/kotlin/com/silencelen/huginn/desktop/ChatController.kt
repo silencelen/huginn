@@ -3,6 +3,7 @@ package com.silencelen.huginn.desktop
 import com.silencelen.huginn.ui.LinkWords
 import kotlinx.coroutines.CancellationException
 import com.silencelen.huginn.data.ChatArrival
+import com.silencelen.huginn.data.SendingMessage
 import com.silencelen.huginn.ui.ChatStops
 import com.silencelen.huginn.ui.PageNumbers
 import com.silencelen.huginn.data.TranscriptEvent
@@ -210,6 +211,9 @@ class ChatController(
      */
     private val _pendingSend = MutableStateFlow<String?>(null)
 
+    /** What [pendingSend] says, with how often those words were there before: that one is not this one. */
+    private var onItsWay: SendingMessage? = null
+
     /** How often the text of [_pendingSend] stood in this chat before it was sent ([ChatArrival]). */
     private var pendingBefore = 0
     val pendingSend: StateFlow<String?> = _pendingSend.asStateFlow()
@@ -312,7 +316,7 @@ class ChatController(
                 _page.value = it.copy(events = PageNumbers.goOn(_page.value?.events.orEmpty(), it.events))
                 afterStop(it.events)
                 val pending = _pendingSend.value
-                if (pending != null && it.events.any { e -> e.kind == "user" && e.text?.trim() == pending }) {
+                if (pending != null && onItsWay?.arrived(it) == true) {
                     _pendingSend.value = null
                 }
             }
@@ -425,6 +429,7 @@ class ChatController(
             _notice.value = null
             _pendingSend.value = body
             pendingBefore = ChatArrival.times(_page.value, body)
+            onItsWay = SendingMessage.of(chatId, body, _page.value)
             _running.value = true
             // The silence between send and first token on a LOCAL chat is the
             // model LOADING — up to ~30s cold — and a bare spinner reads as

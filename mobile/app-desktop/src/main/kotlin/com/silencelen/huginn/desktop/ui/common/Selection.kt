@@ -1,5 +1,10 @@
 package com.silencelen.huginn.desktop.ui.common
 
+import com.silencelen.huginn.desktop.View
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
+
 /**
  * Multi-select for a list pane: what a mouse and a modifier key can express and a
  * thumb cannot.
@@ -70,6 +75,25 @@ data class Selection(
         return Selection(kept, anchor?.takeIf { it in set })
     }
 }
+
+/** What is selected in each of the two lists. */
+class Selections {
+    var chats by mutableStateOf(Selection())
+    var sessions by mutableStateOf(Selection())
+
+    /**
+     * Escape: whether it let go of something the list of [view] shows as selected. One row alone is not shown as that, it is where somebody
+     * clicked last: it goes along with whatever else Escape does.
+     */
+    fun letsGo(view: View): Boolean = when (view) {
+        View.CHATS -> (chats.size > 1).also { chats = Selection() }
+        View.SESSIONS -> (sessions.size > 1).also { sessions = Selection() }
+        else -> false
+    }
+}
+
+/** A click opens a row and selects it. Once that is closed, or another one is open, nobody sees that it still is: then it is not. */
+fun Selection.besides(open: String?): Selection = if (size == 1 && open !in ids) Selection() else this
 
 /**
  * What a click means, given the modifiers. Kept here rather than in the row so the

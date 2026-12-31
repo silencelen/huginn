@@ -38,7 +38,7 @@ class ChatEmptyDesktopTest {
     fun `a chat that ran and has no transcript says its messages are gone`() {
         assertTrue(chatMessagesGone(hasRun = true, transcriptRefused = true))
         val copy = chatEmptyCopy(messagesGone = true, mode = "ask")
-        assertEquals("This chat's messages are no longer on the host", copy.title)
+        assertEquals("The messages of this chat are gone", copy.title)
         assertTrue(copy.body.contains("swept"), copy.body)
         // The mode is irrelevant once the messages are gone: what the chat COULD
         // have done is not the fact the reader needs.

@@ -180,6 +180,7 @@ class GardenOnDesktopTest {
 
     @Test
     fun `escape closes the card, or leaves the house, and then the garden`() {
+        store.openView(View.SESSIONS)
         store.openView(View.GARDEN)
         store.gardenVisit.goInto("library")
         store.back()
@@ -189,7 +190,7 @@ class GardenOnDesktopTest {
         assertNull(store.gardenVisit.card)
         assertEquals(View.GARDEN, store.view.value)
         store.back()
-        assertEquals(View.CHATS, store.view.value)
+        assertEquals(View.SESSIONS, store.view.value, "where one came from")
     }
 
     private fun ComposeUiTest.pass(ms: Long) {

@@ -238,6 +238,7 @@ class AppStore(
         _viaCore.value = CoreBoot.Outcome.ViaCore(socket, now.version, now.url, "paired in setup")
         buddy.forget()
         queuedDrafts.clear()
+        roundEdits.clear()
         "Connected to your server at ${now.url}. huginn core keeps the token."
     }
 
@@ -544,6 +545,7 @@ class AppStore(
         // list next time and read as ten drawers having gone missing.
         if (_view.value == View.SETTINGS && v != View.SETTINGS) settingsPane.query = ""
         if (_view.value != v) keyboard.asks(null)
+        if (v == View.GARDEN && _view.value != v) beforeGarden = _view.value
         _view.value = v
         // Status is the one view the 5s list poll does not already feed, so
         // arriving on it would otherwise show an empty screen for up to five
@@ -734,10 +736,20 @@ class AppStore(
     /** The reader has read it. */
     fun clearSessionEnded() { _sessionEnded.value = null }
 
-    /** Escape: close the open item, or fall back to the chats list. */
+    /** The page the garden was opened from. */
+    private var beforeGarden = View.CHATS
+    private fun isOffered(v: View) = when (v) {
+        View.PROJECTS -> projectsAvailable.value == true
+        View.APPS -> appsAvailable.value == true
+        View.SCRATCHPADS -> padsAvailable.value == true
+        else -> true
+    }
+
+    /** Escape: let go of what is selected, then close the open item, or fall back to the chats list. */
     fun back() {
         if (buddyRound.back() || buddyRise.back()) return
         keyboard.ahead.leaves()
+        if (selections.letsGo(_view.value)) return
         when (_view.value) {
             View.CHATS -> if (_chatId.value != null) showChat(null)
             View.SESSIONS -> if (_sessionName.value != null) { keyboard.asks(null); _sessionName.value = null }
@@ -749,8 +761,9 @@ class AppStore(
                 _projectId.value != null -> openProject(null)
                 else -> _view.value = View.CHATS
             }
-            // The card at its foot, then the room, then the garden.
-            View.GARDEN -> if (!gardenVisit.back()) _view.value = View.CHATS
+            // The card at its foot, then the room, then the garden, and then back to where they came from.
+            View.GARDEN -> if (!gardenVisit.back()) openView(beforeGarden.takeIf(::isOffered) ?: View.CHATS)
+            View.ROUNDS -> if (!roundEdits.leaves()) _view.value = View.CHATS
             else -> _view.value = View.CHATS
         }
     }
@@ -946,6 +959,12 @@ class AppStore(
 
     /** What somebody is writing in messages that wait their turn: at app level for the same reason. */
     val queuedDrafts = com.silencelen.huginn.ui.QueuedDraftBook()
+
+    /** The rounds somebody is writing, for the same reason. */
+    val roundEdits = RoundEdits()
+
+    /** What is selected in the lists. It outlives a look at another page, and Escape lets go of it. */
+    val selections = com.silencelen.huginn.desktop.ui.common.Selections()
 
     /**
      * The fast state each session's queued toggle asked for, by session name, until

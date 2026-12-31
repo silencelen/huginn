@@ -30,7 +30,7 @@ import com.silencelen.huginn.ui.groupByMachine
  * [SettingsSummaries] decides what each drawer SAYS. Both are pure and both are
  * asserted, which is the only way a summary line that quietly reads the wrong
  * number gets caught — it is drawn at 11sp under a title, where nobody proofreads
- * it, and "2 saved logins" over one login never throws.
+ * it, and "2 saved accounts" over one account never throws.
  */
 data class SettingsFacts(
     val account: Account? = null,
@@ -172,7 +172,7 @@ object SettingsSummaries {
     fun of(categoryId: String, f: SettingsFacts): String? = when (categoryId) {
         "host" -> join(
             shortEmail(f.account?.email?.takeIf { f.account.loggedIn }),
-            countWords(f.savedAccounts.size, "saved login"),
+            countWords(f.savedAccounts.size, "saved account"),
         )
 
         "usage" -> {
@@ -182,7 +182,7 @@ object SettingsSummaries {
             }
             // A ladder of one family has nothing to step DOWN to, which is the
             // whole point of the row — so it reads as absent rather than as set.
-            val ladder = h.settings?.let { if (it.ladder.size >= 2) "ladder set" else "no ladder" }
+            val ladder = h.settings?.let { if (it.ladder.size >= 2) "order of models set" else "no order of models" }
             join(worst, ladder)
         }
 
@@ -195,9 +195,9 @@ object SettingsSummaries {
         // Why the claim is off is the half a reader needs: "off" is also what a
         // bug looks like, and the two reasons it can be off are different facts.
         "notify" -> when {
-            !f.notifyEnabled -> "off · other devices"
-            f.present -> "claiming · this window"
-            else -> "not claiming · other devices are alerted"
+            !f.notifyEnabled -> "off · your other devices are notified"
+            f.present -> "on · you are notified here"
+            else -> "on · your other devices are notified now"
         }
 
         "buddy" -> BuddyRuleWords.inShort(f.buddyShown, BuddyRuleWords.goes(f.buddyWalks, f.buddyDesk), f.buddySounds)
@@ -207,10 +207,10 @@ object SettingsSummaries {
             // local models holds two enrolments and is one device to the person
             // reading this line. Same count as the rail badge.
             val groups = groupByMachine(f.devices)
-            if (groups.isEmpty()) "no machines yet"
+            if (groups.isEmpty()) "no computers yet"
             else join(
-                countWords(groups.size, "machine"),
-                groups.count { it.serving.isNotEmpty() }.takeIf { it > 0 }?.let { "$it serving" },
+                countWords(groups.size, "computer"),
+                groups.count { it.serving.isNotEmpty() }.takeIf { it > 0 }?.let { "$it with local AI" },
             )
         }
 
@@ -229,7 +229,7 @@ object SettingsSummaries {
             when (f.theme) { ThemeChoice.SYSTEM -> null; ThemeChoice.LIGHT -> "light"; ThemeChoice.DARK -> "dark" },
             f.textSize.takeIf { it != TextSize.USUAL }?.let { "text $it %" },
             when {
-                !f.traySupported -> "closing quits (no system tray here)"
+                !f.traySupported -> "closing quits, no tray here"
                 f.closeToTray -> "close to tray on"
                 else -> "closing quits"
             },
@@ -255,7 +255,7 @@ object SettingsSummaries {
         is UpdateState.Error -> "check failed"
     }
 
-    /** `2 saved logins`, `1 saved login`, and nothing at all for none. */
+    /** `2 saved accounts`, `1 saved account`, and nothing at all for none. */
     private fun countWords(n: Int, noun: String): String? =
         if (n <= 0) null else "$n $noun${if (n == 1) "" else "s"}"
 

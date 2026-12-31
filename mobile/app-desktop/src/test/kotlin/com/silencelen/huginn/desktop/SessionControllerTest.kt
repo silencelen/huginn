@@ -189,7 +189,7 @@ class SessionControllerTest {
         c.selectStream("agent-aaa")
         assertFalse(c.pollAgentOnce("agent-aaa"))
         assertFalse(c.streamsSupported.value)
-        assertEquals("needs appd 3.0", c.streamNote.value)
+        assertEquals("This needs Huginn 3.0 or newer on the server.", c.streamNote.value)
         assertEquals(SessionController.STREAMS_UNSUPPORTED, c.streamNote.value)
 
         // The session's own transcript is untouched by it: the chips go quiet, the

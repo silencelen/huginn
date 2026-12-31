@@ -69,10 +69,10 @@ class ShareBarTest {
 
     @Test
     fun `the app's own tray says sharing is on and carries a Stop per captured share, first`() {
-        assertEquals("Huginn — idle", ShareBarModel.trayTooltip(emptyList(), "Huginn — idle"))
-        val tip = ShareBarModel.trayTooltip(listOf(main, build), "Huginn — idle")
+        assertEquals("Huginn: idle", ShareBarModel.trayTooltip(emptyList(), "Huginn: idle"))
+        val tip = ShareBarModel.trayTooltip(listOf(main, build), "Huginn: idle")
         assertTrue(tip.startsWith("Sharing your screen with main"), tip)
-        assertTrue("build" in tip && tip.endsWith("Huginn — idle"), tip)
+        assertTrue("build" in tip && tip.endsWith("Huginn: idle"), tip)
         assertEquals(listOf("Stop sharing with main", "Stop sharing with build"), ShareBarModel.trayStops(listOf(main, build)).map { it.label })
         assertEquals(listOf("1", "2"), ShareBarModel.trayStops(listOf(main, build)).map { it.id })
         assertEquals(emptyList(), ShareBarModel.trayStops(emptyList()))

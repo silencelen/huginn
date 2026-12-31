@@ -22,14 +22,14 @@ class TrayModelTest {
     fun `nothing happening reads as idle`() {
         val s = TrayModel.summarize(watch(sessions = mapOf("a" to "idle")))
         assertEquals(TrayState.IDLE, s.state)
-        assertEquals("Huginn — idle", s.tooltip)
+        assertEquals("Huginn: idle", s.tooltip)
     }
 
     @Test
     fun `no digest at all is distinguishable from a quiet one`() {
         // "Not connected" and "nothing is happening" look identical on a 16px dot,
         // so the tooltip is where they are told apart.
-        assertEquals("Huginn — not connected", TrayModel.summarize(null).tooltip)
+        assertEquals("Huginn: not connected", TrayModel.summarize(null).tooltip)
     }
 
     @Test
@@ -39,7 +39,7 @@ class TrayModelTest {
         )
         assertEquals(TrayState.WORKING, s.state)
         assertEquals(2, s.working)
-        assertEquals("Huginn — 2 working", s.tooltip)
+        assertEquals("Huginn: 2 working", s.tooltip)
     }
 
     @Test
@@ -55,13 +55,13 @@ class TrayModelTest {
         )
         assertEquals(TrayState.ATTENTION, s.state)
         assertEquals(listOf("a"), s.attention)
-        assertEquals("Huginn — 1 needs you · 2 working", s.tooltip)
+        assertEquals("Huginn: 1 needs you · 2 working", s.tooltip)
     }
 
     @Test
     fun `the plural is right, because a tooltip that reads wrong reads as broken`() {
         val s = TrayModel.summarize(watch(sessions = mapOf("a" to "attention", "b" to "attention")))
-        assertEquals("Huginn — 2 need you", s.tooltip)
+        assertEquals("Huginn: 2 need you", s.tooltip)
     }
 
     @Test
@@ -70,6 +70,6 @@ class TrayModelTest {
         val s = TrayModel.summarize(watch(sessions = many))
         assertEquals(TrayModel.MENU_ATTENTION_CAP, s.attention.size)
         // The COUNT still tells the truth even though the list is trimmed.
-        assertEquals("Huginn — 12 need you", s.tooltip)
+        assertEquals("Huginn: 12 need you", s.tooltip)
     }
 }

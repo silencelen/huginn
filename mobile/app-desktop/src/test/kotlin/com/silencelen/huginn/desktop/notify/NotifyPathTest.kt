@@ -124,7 +124,7 @@ class NotifyClaimWordsTest {
     @Test
     fun `an attended window with nowhere to post does not claim to be claiming`() {
         val said = Notifiers.claimWords(enabled = true, present = true, name = null)
-        assertFalse(said.startsWith("claiming:"), "this is the sentence that contradicted the row below: $said")
+        assertFalse(said.startsWith("On:"), "this is the sentence that contradicted the row below: $said")
         assertTrue(
             said.contains("no way to show a notification"),
             "it has to agree with the path row under it: $said",
@@ -142,7 +142,7 @@ class NotifyClaimWordsTest {
     @Test
     fun `an attended window with a real backend still says it is claiming`() {
         assertEquals(
-            "claiming: this window has been attended recently",
+            "On: you are at this window, so what needs you is shown here.",
             Notifiers.claimWords(enabled = true, present = true, name = "libnotify"),
         )
     }
@@ -150,7 +150,7 @@ class NotifyClaimWordsTest {
     @Test
     fun `unattended is unattended, and says which way attention goes`() {
         val said = Notifiers.claimWords(enabled = true, present = false, name = "libnotify")
-        assertTrue(said.startsWith("not claiming"), said)
+        assertTrue(said.startsWith("On, but you are not at this window now"), said)
         assertTrue(said.contains("other devices"), said)
     }
 
@@ -160,7 +160,7 @@ class NotifyClaimWordsTest {
      */
     @Test
     fun `turned off reads as turned off whatever the machine can do`() {
-        val off = "off — huginn alerts your other devices instead"
+        val off = "Off: what needs you goes to your other devices."
         assertEquals(off, Notifiers.claimWords(enabled = false, present = true, name = "libnotify"))
         assertEquals(off, Notifiers.claimWords(enabled = false, present = false, name = null))
     }

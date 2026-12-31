@@ -1,5 +1,8 @@
 package com.silencelen.huginn.desktop.ui
 
+import kotlinx.coroutines.flow.first
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.draw.clip
 import com.silencelen.huginn.desktop.ui.common.LocalConversation
 import com.silencelen.huginn.desktop.ui.common.conversationColumn
@@ -325,6 +328,15 @@ fun ChatView(
         scrollbar = thumb,
         writing = pendingEdits.writing(rows, rowKeys, lead = atWork),
     )
+    // What was not sent is given back by a row at the very end, and whoever has pressed Stop is told where they look, also a little further up.
+    // Not once they have scrolled since: they are reading.
+    LaunchedEffect(chatId, unsent) {
+        if (unsent.isEmpty()) return@LaunchedEffect
+        val then = scrolls.value
+        withFrameNanos { }
+        snapshotFlow { listState.isScrollInProgress }.first { !it }
+        if (listState.canScrollForward && scrolls.value == then) listState.scrollToNewest(listState.layoutInfo.totalItemsCount, animate = false)
+    }
 
     // Suggestions are asked for by the CONTROLLER, at the turn boundary it can
     // see (the transcript settled, nothing in flight) rather than from an effect
@@ -570,7 +582,7 @@ fun ChatView(
             onStop = { controller.cancel() },
             pads = if (padsAvailable == true) pads else emptyList(),
             padRefId = padRefs[padRefKey],
-            onPadRef = { store?.setPadRef(padRefKey, it) },
+            onPadRef = { store?.setPadRef(padRefKey, it); store?.keyboard?.asks(draftKey) },
             onSend = { text, padId ->
                 controller.send(text, scratchpadId = padId)
                 // The reference rides ONE message, like a staged photo.

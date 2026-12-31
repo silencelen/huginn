@@ -1,5 +1,8 @@
 package com.silencelen.huginn.desktop.ui
 
+import com.silencelen.huginn.ui.system.LocalTypesAhead
+import com.silencelen.huginn.desktop.RoundEdits
+import androidx.compose.runtime.key
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -24,16 +27,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.silencelen.huginn.data.PolishResult
 import com.silencelen.huginn.data.Round
 import com.silencelen.huginn.desktop.AppStore
 import com.silencelen.huginn.desktop.ui.common.DeskType
 import com.silencelen.huginn.desktop.ui.common.Frame
 import com.silencelen.huginn.desktop.ui.common.ReadingPane
-import com.silencelen.huginn.ui.RoundDraft
 import com.silencelen.huginn.ui.RoundEditor
 import com.silencelen.huginn.ui.RoundsSection
-import com.silencelen.huginn.ui.toDraft
 import kotlinx.coroutines.launch
 import com.silencelen.huginn.ui.system.OutlinedButton
 import com.silencelen.huginn.ui.system.HouseDialog
@@ -55,23 +55,13 @@ fun RoundsPane(store: AppStore) {
     val devices by store.devices.collectAsState()
     val scope = rememberCoroutineScope()
 
-    // null = the list. Present = the editor, with the Round it is editing, or a
-    // fresh draft for a new one.
-    var editing by remember { mutableStateOf<Round?>(null) }
-    var writingNew by remember { mutableStateOf(false) }
+    // Null is the list. The app keeps what is being written: Escape and another page lose nothing of it.
+    val edits = store.roundEdits
+    val ahead = LocalTypesAhead.current
+    val writes = { round: Round? -> ahead?.opens(); edits.opens(round, store.deviceZone()) }
 
-    if (editing != null || writingNew) {
-        val target = editing
-        RoundEditorPane(
-            existing = target,
-            devices = devices,
-            deviceTz = store.deviceZone(),
-            onCreate = { d -> store.createRound(d) },
-            onSave = { id, d -> store.saveRound(id, d) },
-            onDelete = { id -> store.deleteRound(id) },
-            onPolish = { d, f -> store.polishRound(d, f) },
-            onDone = { editing = null; writingNew = false },
-        )
+    edits.open?.let { edit ->
+        key(edit) { RoundEditorPane(store, edit, devices) }
         return
     }
 
@@ -96,7 +86,7 @@ fun RoundsPane(store: AppStore) {
                 // what makes it read as a paragraph.
                 modifier = Modifier.widthIn(max = Frame.prose).padding(top = 8.dp, bottom = 12.dp),
             )
-            OutlinedButton(onClick = { writingNew = true }) { Text("New round") }
+            OutlinedButton(onClick = { writes(null) }) { Text("New round") }
         }
         return
     }
@@ -106,7 +96,7 @@ fun RoundsPane(store: AppStore) {
         // as a lone right-aligned button floating in black — no title, no count,
         // nothing saying which destination you had arrived at.
         ListHeader("Rounds", rounds.size, selected = 0) {
-            TextButton(onClick = { writingNew = true }) { Text("+ New round", style = DeskType.rail) }
+            TextButton(onClick = { writes(null) }) { Text("+ New round", style = DeskType.rail) }
         }
         // Weight rather than fillMaxSize: inside a Column a child that fills the
         // height takes the WHOLE column's, band included, and lays its last row
@@ -128,60 +118,54 @@ fun RoundsPane(store: AppStore) {
                     // The report if there is one; otherwise the Round itself, so a
                     // schedule that has not fired yet does not swallow the click.
                     val chat = r.lastRun?.chatId
-                    if (chat != null) store.openChat(chat) else editing = r
+                    if (chat != null) store.openChat(chat) else writes(r)
                 },
                 onRunNow = { r -> scope.launch { store.runRound(r.id) } },
                 onSetEnabled = { r, on -> scope.launch { store.setRoundEnabled(r.id, on) } },
                 onAcknowledge = { r, ack -> scope.launch { store.acknowledgeRound(r.id, ack) } },
                 // Same reason as the phone: the editor needs a device list to draw
                 // where-it-runs, and a stale empty one hides it for every Round.
-                onEdit = { r -> scope.launch { store.refreshDevices() }; editing = r },
+                onEdit = { r -> scope.launch { store.refreshDevices() }; writes(r) },
             )
         }
     }
 }
 
 @Composable
-private fun RoundEditorPane(
-    existing: Round?,
-    devices: List<com.silencelen.huginn.data.Device>,
-    deviceTz: String?,
-    onCreate: suspend (RoundDraft) -> String?,
-    onSave: suspend (String, RoundDraft) -> String?,
-    onDelete: suspend (String) -> String?,
-    onPolish: suspend (RoundDraft, String) -> PolishResult,
-    onDone: () -> Unit,
-) {
+private fun RoundEditorPane(store: AppStore, edit: RoundEdits.Edit, devices: List<com.silencelen.huginn.data.Device>) {
     val scope = rememberCoroutineScope()
-    var draft by remember(existing?.id) { mutableStateOf(existing?.toDraft() ?: RoundDraft(tz = deviceTz)) }
-    var saving by remember(existing?.id) { mutableStateOf(false) }
-    var error by remember(existing?.id) { mutableStateOf<String?>(null) }
+    val edits = store.roundEdits
+    val existing = edit.round
     var confirmDelete by remember { mutableStateOf(false) }
 
+    /** ⚠ It is seen through by the app and not by this page: left meanwhile, nobody would hear whether there is such a round now. */
+    fun asks(what: suspend () -> String?) {
+        if (edit.saving) return
+        edit.saving = true
+        store.scope.launch {
+            val err = what()
+            edit.saving = false
+            edit.error = err
+            if (err == null) edits.ends(edit) else if (edits.open !== edit) store.noteError(IllegalStateException(err))
+        }
+    }
+
     RoundEditor(
-        draft = draft,
+        draft = edit.draft,
         // Cleared on the next keystroke: a server error about the value you have
         // just changed is stale, and leaving it makes a fixed form look broken.
-        onDraft = { draft = it; error = null },
+        onDraft = { edit.draft = it; edit.error = null },
         devices = devices,
-        saving = saving,
-        error = error,
+        saving = edit.saving,
+        error = edit.error,
         editing = existing != null,
-        onSave = {
-            saving = true
-            scope.launch {
-                val err = if (existing == null) onCreate(draft) else onSave(existing.id, draft)
-                saving = false
-                error = err
-                if (err == null) onDone()
-            }
-        },
-        onCancel = onDone,
+        onSave = { asks { if (existing == null) store.createRound(edit.draft) else store.saveRound(existing.id, edit.draft) } },
+        onCancel = { edits.ends(edit) },
         onDelete = existing?.let { { confirmDelete = true } },
         // The shared editor is callback-shaped so it can be used from a plain
         // composable; the store's side is suspend. The launch is the whole
         // adaptation, exactly as onSave does it above.
-        onPolish = { d, f, done -> scope.launch { done(onPolish(d, f)) } },
+        onPolish = { d, f, done -> scope.launch { done(store.polishRound(d, f)) } },
     )
 
     if (confirmDelete && existing != null) {
@@ -190,16 +174,7 @@ private fun RoundEditorPane(
             onDismiss = { confirmDelete = false },
             confirmLabel = "Delete",
             destructive = true,
-            onConfirm = {
-                confirmDelete = false
-                saving = true
-                scope.launch {
-                    val err = onDelete(existing.id)
-                    saving = false
-                    error = err
-                    if (err == null) onDone()
-                }
-            },
+            onConfirm = { confirmDelete = false; asks { store.deleteRound(existing.id) } },
             text = { Text("It does not run again. The reports it has written stay, as chats.") },
         )
     }

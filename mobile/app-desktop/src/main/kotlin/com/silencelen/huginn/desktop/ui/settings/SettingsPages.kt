@@ -295,7 +295,7 @@ private class DesktopAccountsIo(private val store: AppStore) : AccountsIo {
 
     // plan=1: the weekly headroom per saved login is the only number that makes
     // the list worth reading — it is what says which one to switch to.
-    override suspend fun savedAccounts(): List<SavedAccount> = store.client.savedAccounts(withPlan = true)
+    override suspend fun savedAccounts(): List<SavedAccount> = store.client.savedAccountsNow(System.currentTimeMillis())
     override suspend fun autoswitch(): Autoswitch = store.client.autoswitch()
     override suspend fun refreshAccount(slug: String): String = store.client.refreshAccount(slug)
     override suspend fun activateAccount(slug: String) { store.client.activateAccount(slug) }

@@ -1,5 +1,7 @@
 package com.silencelen.huginn.desktop.ui.setup
 
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -58,7 +60,9 @@ import com.silencelen.huginn.ui.settings.SettingsRouteListRow
 import com.silencelen.huginn.ui.settings.SettingsToggleRow
 import com.silencelen.huginn.ui.settings.SetupScaffold
 import com.silencelen.huginn.ui.settings.SetupScaffoldRules
+import com.silencelen.huginn.ui.PressGuard
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -93,15 +97,32 @@ fun SetupOverlay(store: AppStore) {
     // install, and a flow floating over an empty Sessions list would invite
     // somebody to dismiss the only thing that can make that list non-empty.
     // Escape leaves it, as "Close setup" does; a key reaches this only while something in here has the focus.
+    // So does Enter: with the keyboard on none of the step's own fields and buttons it presses the main one, as it comes up again, so that
+    // holding it down is one press. Where the step asks whether something was seen there is no main one. A step takes it only once it has
+    // been there for a moment, and so does its main button: a quick second Enter was still for the one before, and agreed to what nobody
+    // had read. What is said after the last step is one of them.
     val keys = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { keys.requestFocus() } }
-    val leaves = Modifier.onKeyEvent { e ->
-        (e.type == KeyEventType.KeyDown && e.key == Key.Escape && !busy).also { if (it) controller.close() }
+    var within by remember { mutableStateOf(false) }
+    val itself = remember { booleanArrayOf(false, false) }
+    val shown = state.current to state.finished
+    val read = remember(shown) { booleanArrayOf(false) }
+    LaunchedEffect(shown) { itself[1] = false; delay(PressGuard.SETTLE_MS); read[0] = true }
+    fun goesOn() { if (read[0] && controller.state.value.let { it.current to it.finished } == shown) controller.primary() }
+    // What had the keyboard goes with its step.
+    LaunchedEffect(within) { if (!within) { withFrameNanos { }; if (!store.open.inFront) runCatching { keys.requestFocus() } } }
+    val leaves = Modifier.onFocusChanged { within = it.hasFocus; itself[0] = it.isFocused; if (!it.isFocused) itself[1] = false }.onKeyEvent { e ->
+        val enter = (e.key == Key.Enter || e.key == Key.NumPadEnter) && itself[0]
+        when {
+            e.type == KeyEventType.KeyDown && e.key == Key.Escape && !busy -> { controller.close(); true }
+            enter && e.type == KeyEventType.KeyDown -> { itself[1] = read[0]; true }
+            enter && e.type == KeyEventType.KeyUp && itself[1] -> { itself[1] = false; if (!busy && !awaiting) goesOn(); true }
+            else -> false
+        }
     }.focusRequester(keys).focusable()
     Surface(Modifier.fillMaxSize().then(leaves), color = MaterialTheme.colorScheme.background) {
         SetupScaffold(
             state = state,
-            onPrimary = { controller.primary() },
+            onPrimary = { goesOn() },
             onSkip = { controller.skip() },
             onMoveOn = { controller.moveOn() },
             onBack = { controller.back() },
