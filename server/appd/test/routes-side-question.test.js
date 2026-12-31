@@ -54,7 +54,7 @@ async function api(pathname, init = {}) {
   try { body = await res.json(); } catch { /* no body */ }
   return { status: res.status, body };
 }
-async function until(what, fn, ms = 15_000) {
+async function until(what, fn, ms = 60_000) {
   const deadline = Date.now() + ms;
   for (;;) {
     const got = await fn();

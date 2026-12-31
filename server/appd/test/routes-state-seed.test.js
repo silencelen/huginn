@@ -246,7 +246,7 @@ after(async () => {
 test('no state file, `--resume <id>` in the argv: the row has the id, the transcript flag and a state; the file is seeded once, with the cwd, and then wins', async () => {
   const t0 = Date.now();
   await launch('argv', `--resume ${ids.argv} --name seed/argv`);
-  const row = await until(async () => { const r = await rowOf(names.argv); return r && r.claudeSessionId ? r : null; }, 8_000, 100);
+  const row = await until(async () => { const r = await rowOf(names.argv); return r && r.claudeSessionId ? r : null; }, 30_000, 100);
   // The registry row is written by the daemon's reconcile pass (every HUGINN_APPD_RECONCILE_MS), and a pass is
   // several tmux calls, each allowed up to tmux's own 10 s timeout on a starved host. `slow` (launch + first row)
   // does not include the pass, so it cannot size this wait alone (forced: a 9 s `list-sessions` made the old
@@ -298,7 +298,7 @@ test('an argv id with no transcript falls through to the registry row; a project
   // Claude Code starts a fresh conversation, the hook records it, the registry
   // keeps it — and the argv keeps pointing at nothing.
   await launch('registry', `--resume ${ids.dead} --name seed/registry`);
-  const r1 = await until(async () => { const r = await rowOf(names.registry); return r && r.claudeSessionId ? r : null; }, 8_000, 100);
+  const r1 = await until(async () => { const r = await rowOf(names.registry); return r && r.claudeSessionId ? r : null; }, 30_000, 100);
   assert.ok(r1, `the row learned its id from the registry: ${JSON.stringify(await rowOf(names.registry))}`);
   assert.equal(r1.claudeSessionId, ids.registry, 'the registry\'s id, not the dead one in the argv');
   assert.equal(r1.hasTranscript, true);
@@ -308,7 +308,7 @@ test('an argv id with no transcript falls through to the registry row; a project
   assert.equal(s1.sessionId, ids.registry);
 
   await launch('project', '--name seed/lead');
-  const r2 = await until(async () => { const r = await rowOf(names.project); return r && r.claudeSessionId ? r : null; }, 8_000, 100);
+  const r2 = await until(async () => { const r = await rowOf(names.project); return r && r.claudeSessionId ? r : null; }, 30_000, 100);
   assert.ok(r2, `the row learned its id from the project record: ${JSON.stringify(await rowOf(names.project))}`);
   assert.equal(r2.claudeSessionId, ids.project);
   assert.equal(r2.hasTranscript, true);
@@ -332,7 +332,7 @@ test('no argv id and no record: the one transcript in the cwd\'s directory newer
   assert.equal((await rowOf(names.newest)).claudeSessionId, null, 'two unclaimed transcripts: not ours to choose');
   assert.equal(stateFile(names.newest), null, 'nothing seeded on a guess');
   fs.unlinkSync(path.join(home, '.claude', 'projects', slug, `${n2}.jsonl`));
-  const row = await until(async () => { const r = await rowOf(names.newest); return r && r.claudeSessionId ? r : null; }, 8_000, 100);
+  const row = await until(async () => { const r = await rowOf(names.newest); return r && r.claudeSessionId ? r : null; }, 30_000, 100);
   assert.ok(row, `the row learned its id from the transcript: ${JSON.stringify(await rowOf(names.newest))}`);
   assert.equal(row.claudeSessionId, n1);
   assert.equal(row.hasTranscript, true);

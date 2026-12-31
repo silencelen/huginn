@@ -220,8 +220,14 @@ test('ATTACK 8: a listing that fails or hangs changes NOTHING — not even with 
   // taken after the lie is on and a pass that listed before it has written.
   shim.set('list-noserver');
   try {
-    await wait(3 * RECONCILE_MS);
-    const reg0 = registryBytes();
+    // On a busy machine such a pass writes seconds later: the snapshot is one that stood for four looks in a row.
+    let reg0 = registryBytes();
+    for (let same = 0, by = Date.now() + ACT_MS; same < 4 && Date.now() < by;) {
+      await wait(3 * RECONCILE_MS);
+      const now = registryBytes();
+      same = now === reg0 ? same + 1 : 0;
+      reg0 = now;
+    }
     killSession(C);
     await wait(WINDOW_MS + 8 * RECONCILE_MS);
     assert.equal(registryBytes(), reg0, 'the registry was rewritten on listings that failed');
