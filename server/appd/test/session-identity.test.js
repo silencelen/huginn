@@ -139,12 +139,16 @@ before(async () => {
   token = crypto.randomBytes(32).toString('hex');
   fs.writeFileSync(path.join(tmp, 'token'), token, { mode: 0o600 });
   fs.mkdirSync(path.join(tmp, 'data'));
+  // What a new session opens is this one, which stays until it is ended.
+  fs.mkdirSync(path.join(tmp, 'bin'));
+  fs.writeFileSync(path.join(tmp, 'bin', 'claude'), '#!/bin/sh\n[ "$1" != --version ] || { echo "2.1.360 (Claude Code)"; exit 0; }\nexec sleep 600\n', { mode: 0o755 });
 
   PORT = await freePortInBlock(9930, PORT, 40);   // another run of this file may hold the block's pick
   BASE = `http://127.0.0.1:${PORT}`;
   daemon = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], {
     env: {
       ...process.env,
+      PATH: `${path.join(tmp, 'bin')}:${process.env.PATH}`,
       HUGINN_APPD_PORT: String(PORT),
       HUGINN_APPD_BIND: '127.0.0.1',
       HUGINN_APPD_CLAUDE_DIR: path.join(tmp, 'claude'),

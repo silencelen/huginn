@@ -30,6 +30,8 @@ fs.writeFileSync = function (f, ...a) { let code = null; try { code = /record\\.
   if (code) throw Object.assign(new Error(code + ': no card today'), { code }); return write.call(this, f, ...a); };`);
   fs.writeFileSync(at('relay.sh'), `printf '%s\\n' "$2" >> '${at('notices')}'\n`);
   fs.mkdirSync(at('bin'));
+  // What a start brings back is opened with this one: it says its version and ends.
+  fs.writeFileSync(at('bin/claude'), '#!/bin/sh\n[ "$1" != --version ] || echo "2.1.360 (Claude Code)"\n', { mode: 0o755 });
   fs.writeFileSync(at('bin/tmux'), `#!/bin/sh\ncase "$*" in *kill-session*) : > '${at('killing')}'; while [ -e '${at('keep')}' ]; do sleep 0.05; done; [ ! -e '${at('refuse')}' ] || exit 1;; esac\nexec ${REAL_TMUX} "$@"\n`, { mode: 0o755 });
   const w = { r, at };
   w.env = { NODE_OPTIONS: `--require ${at('gate.js')}`, HUGINN_APPD_TELEGRAM_SCRIPT: at('relay.sh'), HUGINN_APPD_RECONCILE_MS: '700', PATH: `${at('bin')}:${process.env.PATH}` };

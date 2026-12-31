@@ -62,6 +62,8 @@ grep -E '^# (pass|fail)' /tmp/appd-tests.tap; echo "floor: $APPD_MIN"
   `TMPDIR` when that is set) and removes it at the end; what a killed run left goes at the next
   start, a day later, if the script's own marker file is in it. Without it thousands of folders stay in `/tmp`, and a system that empties
   `/tmp` at boot takes many minutes over them.
+- It also puts a stand-in for `claude` first on the `PATH`. A test that starts the real one fails the run, and the end of the
+  output says where: give that test's daemon a `claude` of its own.
 - It takes a few minutes. The route tests start real daemons from the tree on loopback, each
   on its own port range and its own tmux socket; they need `tmux` and `openssl`. A few tests
   need `python3` and skip without it.

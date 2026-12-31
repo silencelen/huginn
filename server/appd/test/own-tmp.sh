@@ -11,12 +11,12 @@
 # The folder is <TMPDIR, or /var/tmp>/huginn-test.XXXXXX, with a file in it that says
 # it was made here (MARK). Folders of that name with that file in them, this account's
 # own and older than a day, are what a killed run left: they go at the next start.
-# Exits with the command's own code.
+# Exits with the command's own code, or 1 where a test asked for Claude Code (below).
 #
 # No test starts the real Claude Code: a daemon that is given none of its own would
 # find the one on this machine, and spend the plan of whoever runs the suite. So the
 # first `claude` on the PATH is one that says its version and refuses the rest. What
-# was refused is said at the end.
+# was refused is said at the end, and such a run does not pass.
 set -u
 [ "$#" -gt 0 ] || { echo "usage: $0 <command> [arguments]" >&2; exit 2; }
 PARENT="${TMPDIR:-/var/tmp}"
@@ -46,6 +46,7 @@ while :; do wait "$CHILD"; RC=$?; kill -0 "$CHILD" 2>/dev/null || break; done
 if [ -s "$ROOT/.no-claude/refused" ]; then
   echo "own-tmp.sh: $(wc -l < "$ROOT/.no-claude/refused") time(s) a test started Claude Code without one of its own; refused. Where, and with what:" >&2
   head -20 "$ROOT/.no-claude/refused" | sed 's/^/  /' >&2
+  [ "$RC" != 0 ] || RC=1
 fi
 # A process a test left behind may still be writing there.
 rm -rf --one-file-system -- "$ROOT" 2>/dev/null || { sleep 1; rm -rf --one-file-system -- "$ROOT" 2>/dev/null; }

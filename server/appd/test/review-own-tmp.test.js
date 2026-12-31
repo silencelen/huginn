@@ -60,3 +60,14 @@ test('another account gets to what a test lets it have, but does not see what el
   assert.equal(run("try { require('fs').readdirSync('TOP'); process.stdout.write('listed') } catch (e) { process.stdout.write(e.code) }"), 'EACCES');
   assert.equal(run("try { require('fs').writeFileSync('TOP/x', ''); process.stdout.write('written') } catch (e) { process.stdout.write(e.code) }"), 'EACCES');
 });
+
+/** A test whose daemon has no Claude Code of its own would find the machine's: the run says so, and does not pass. */
+test('a run in which Claude Code was asked for does not pass, and its version may be asked', (t) => {
+  const run = (code) => spawnSync('bash', [OWN, 'sh', '-c', code], { encoding: 'utf8', env: { ...process.env, TMPDIR: parent(t) } });
+  const version = run('claude --version');
+  assert.deepEqual([version.status, /Claude Code/.test(version.stdout)], [0, true]);
+  const asked = run('claude -p hello; exit 0');
+  assert.equal(asked.status, 1);
+  assert.match(asked.stderr, /1 time\(s\) a test started Claude Code[\s\S]*-p hello/);
+  assert.equal(run('claude -p hello; exit 7').status, 7, 'what the command itself says stays');
+});
