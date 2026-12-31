@@ -113,11 +113,16 @@ jobs:
       # nothing, and `database finalize` refused with "this run didn't build any of
       # it" — the same stale-cache trap the local test gates guard against.
       # Recompiling four modules costs about a minute.
+      #
+      # The extractor sits inside the Kotlin compiler and keeps what it reads there. The
+      # 1.5 GB of gradle.properties, meant for a computer at home, ran out while :ui was
+      # compiled for both targets at once; the runner has 16 GB.
       - name: Build the Kotlin sources for the extractor
         if: matrix.language == 'java-kotlin'
         working-directory: mobile
         run: |
           ./gradlew --no-daemon --rerun-tasks --no-build-cache \
+            -Pkotlin.daemon.jvmargs=-Xmx5g \
             :core:compileKotlinJvm :core:compileDebugKotlinAndroid \
             :ui:compileKotlinJvm :ui:compileDebugKotlinAndroid \
             :app:compileDebugKotlin \
