@@ -4,14 +4,9 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.graphics.Typeface
 import android.os.Bundle
 import android.os.SystemClock
 import android.service.notification.StatusBarNotification
-import android.text.Layout
-import android.text.StaticLayout
-import android.text.TextPaint
-import android.util.TypedValue
 import androidx.core.app.NotificationCompat
 import com.silencelen.huginn.MainActivity
 import com.silencelen.huginn.R
@@ -32,7 +27,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlin.math.ceil
 
 /** But for those who were answered here, though the server may say for a while that they wait. */
 internal fun Flow<Set<String>>.unanswered(settings: SettingsStore): Flow<Set<String>> = combine(settings.askTurns) { waiting, turns -> waiting - turns?.gone.orEmpty() }
@@ -219,31 +213,16 @@ internal class AskNotices(private val app: Context, private val scope: Coroutine
     )
 
     /**
-     * What goes on the buttons under [ask]. An answer is offered only where all of its question can be read beside it, and is not cut itself.
-     * How large a notice becomes no app is told: this goes by a box that is smaller than what the system gives an open one with a large text
-     * on a narrow phone, whatever the phone is like, and lays the words out in it in the size that its person has chosen. What pops up shows
-     * them in one row, beside the buttons: where that is too short for them the buttons come once it is on the shade.
+     * What goes on the buttons under [ask]. An answer is offered only where all of its question can be read beside it, and is not cut itself
+     * ([NoticeRoom]). What pops up shows the words in one row, beside the buttons: where that is too short for them the buttons come once it is
+     * on the shade.
      */
     private fun offers(ask: Ask, pops: Boolean): List<Ask.Answer> {
-        val px = app.resources.displayMetrics
-        fun dp(n: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, n.toFloat(), px)
-        val less = NARROW_DP - app.resources.configuration.screenWidthDp.coerceAtMost(NARROW_DP)
-        val pen = TextPaint(TextPaint.ANTI_ALIAS_FLAG)
-        fun rows(words: String, sp: Float, wide: Int): StaticLayout {
-            pen.textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sp, px)
-            return StaticLayout.Builder.obtain(words, 0, words.length, pen, dp(wide - less).toInt().coerceAtLeast(1)).setBreakStrategy(Layout.BREAK_STRATEGY_HIGH_QUALITY).build()
-        }
-        // A long title takes its rows from the text.
-        val title = rows(ask.title, TITLE_SP, TITLE_WIDE_DP)
-        if (title.height + rows(ask.text, TEXT_SP, TEXT_WIDE_DP).height > dp(WORDS_HIGH_DP)) return listOf(AskTurns.LATER)
-        if (pops && popsUp() && rows(ask.row, TEXT_SP, TEXT_WIDE_DP).lineCount > 1) return emptyList()
-        pen.typeface = Typeface.DEFAULT_BOLD
-        // Some phones have them in capitals.
-        return AskTurns.buttons(ask.answers, dp(BUTTONS_WIDE_DP - less).toInt()) { ceil(maxOf(pen.measureText(it), pen.measureText(it.uppercase())) + dp(BUTTON_DP)).toInt() }
+        val room = NoticeRoom(app, face = true)
+        if (!room.holds(ask.title, ask.text)) return listOf(AskTurns.LATER)
+        if (pops && SessionWatchWorker.popsUp(app) && !room.isOneRow(ask.row)) return emptyList()
+        return AskTurns.buttons(ask.answers, room.row, room::wide)
     }
-
-    /** Only where its person has told the phone so. */
-    private fun popsUp(): Boolean = (shade.getNotificationChannel(SessionWatchWorker.CHANNEL)?.importance ?: 0) >= NotificationManager.IMPORTANCE_HIGH
 
     private fun reads(ask: Ask?) {
         val last = reading
@@ -299,7 +278,7 @@ internal class AskNotices(private val app: Context, private val scope: Coroutine
      */
     private fun looksAgain(state: AskTurns.State, put: Boolean, now: Long, at: Long) {
         again?.cancel()
-        val left = listOfNotNull(BuddySigns.UP_MS.takeIf { put }, AskTurns.waitLeft(state, now), AskTurns.popsLeft(state, at)?.takeIf { popsUp() }).minOrNull() ?: return
+        val left = listOfNotNull(BuddySigns.UP_MS.takeIf { put }, AskTurns.waitLeft(state, now), AskTurns.popsLeft(state, at)?.takeIf { SessionWatchWorker.popsUp(app) }).minOrNull() ?: return
         again = scope.launch { delay(left); change(heals = true) { AskTurns.Change(if (it.up == null || it.up?.stamp == stamp()) it else AskTurns.lost(it)) } }
     }
 
@@ -350,16 +329,6 @@ internal class AskNotices(private val app: Context, private val scope: Coroutine
 
         /** What could not be read is read again after this at the soonest, as something is heard of the sessions. */
         private const val AGAIN_MS = 30_000L
-
-        /** The box of [offers], on a phone as wide as this or wider. */
-        private const val NARROW_DP = 360
-        private const val WORDS_HIGH_DP = 162
-        private const val TITLE_WIDE_DP = 160
-        private const val TITLE_SP = 16f
-        private const val TEXT_WIDE_DP = 220
-        private const val TEXT_SP = 14f
-        private const val BUTTONS_WIDE_DP = 260
-        private const val BUTTON_DP = 32
 
         @Volatile private var one: AskNotices? = null
 

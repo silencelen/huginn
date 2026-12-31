@@ -2,6 +2,7 @@ package com.silencelen.huginn.notify
 
 import android.app.Notification
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.graphics.Bitmap
 import android.os.Build
@@ -12,7 +13,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import kotlin.random.Random
 
-/** On a notice that a session waits, and on no other: what [WaitingNotice] says of it. Nobody sees these. */
+/** What tells a notice from every other one at its place. Nobody sees it, nor what [WaitingNotice] says of a notice that a session waits, and of no other. */
 private const val MADE = "com.silencelen.huginn.made"
 private const val WEARS = "com.silencelen.huginn.wears"
 private const val NUMBER = "com.silencelen.huginn.number"
@@ -27,6 +28,13 @@ internal fun NotificationCompat.Builder.wear(sign: BuddySign) {
     // Whatever is wrong with a picture, the notice goes out.
     runCatching { sign.bitmap() }.getOrNull()?.let(::setLargeIcon)
 }
+
+/** What tells it from every other one at its place, from now on. */
+internal fun NotificationCompat.Builder.made(): Long = extras.getLong(MADE).takeIf { it != 0L } ?: Random.nextLong().also { made -> addExtras(Bundle().apply { putLong(MADE, made) }) }
+private fun Notification.made(): Long? = extras?.getLong(MADE)?.takeIf { it != 0L }
+
+/** Whether it has that, or will have it a moment later. */
+internal fun NotificationCompat.Builder.wears(): Boolean = extras.containsKey(WEARS)
 
 /** Whether a locked screen has the notices of a channel of this [importance] and [visibility] on it. @param silent it has silent ones as well */
 internal fun seenLocked(importance: Int, visibility: Int, silent: Boolean): Boolean =
@@ -71,8 +79,17 @@ internal class PhoneNotices(private val context: Context) : WaitingNotices {
         private val turns = NoticeTurns()
 
         /** ⚠ WHAT MAY STAND AT A SESSION'S PLACE GOES UP BY [put] AND COMES DOWN BY [takeDown]. The buddy goes into nothing else, and into none that is gone. */
-        fun put(context: Context, id: Int, notice: Notification) = turns.gives(id, notice.waiting(id)?.made) { NotificationManagerCompat.from(context).notify(id, notice) }
+        fun put(context: Context, id: Int, notice: Notification) = turns.gives(id, notice.made()) { NotificationManagerCompat.from(context).notify(id, notice) }
         fun takeDown(context: Context, id: Int) = turns.gives(id, null) { NotificationManagerCompat.from(context).cancel(id) }
+
+        /** The answers go [under] the notice [made] at [id], once that no longer pops up: if it is still there, and without a sound. */
+        fun answers(context: Context, id: Int, made: Long, under: List<Pair<String, PendingIntent>>) {
+            val all = context.getSystemService(NotificationManager::class.java)
+            fun still() = runCatching { all.activeNotifications.toList() }.getOrDefault(emptyList()).firstOrNull { it.id == id && it.notification.made() == made }?.notification
+            val now = Notification.Builder.recoverBuilder(context, still() ?: return).setOnlyAlertOnce(true)
+            for ((says, goes) in under) now.addAction(Notification.Action.Builder(null, says, goes).build())
+            turns.changes(id, made, isUp = { still() != null }) { all.notify(id, now.build()) }
+        }
 
         /**
          * [notice] takes the place of another one at [id]. Is the buddy's picture for it not here, it keeps that one's if this has the number of

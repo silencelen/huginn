@@ -150,7 +150,6 @@ fun SessionsScreen(
     // would push the live sessions off a phone screen every time.
     var archivesOpen by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<String?>(null) }
-    var renameTo by remember { mutableStateOf("") }
     val nowMs = remember(archives) { System.currentTimeMillis() }
 
     // ⚠⚠ P-02. WHICH ROW'S ⋮ IS OPEN, HOISTED. It used to be `var menu by
@@ -222,7 +221,7 @@ fun SessionsScreen(
                         onKill = { confirmKill = s.name },
                         onSoftEnd = { confirmSoftEnd = s.name },
                         onArchive = if (archiveAvailable == true) ({ confirmArchive = s.name }) else null,
-                        onRename = { renaming = s.name; renameTo = s.name },
+                        onRename = { renaming = s.name },
                         // The 292dp column has no room for a sentence on the meta line.
                         compact = twoPane,
                         modifier = mod,
@@ -382,23 +381,7 @@ fun SessionsScreen(
         )
     }
 
-    renaming?.let { from ->
-        HouseDialog(
-            title = "Rename $from",
-            onDismiss = { renaming = null },
-            confirmLabel = "Rename",
-            onConfirm = { renaming = null; onRename(from, renameTo) },
-            confirmEnabled = renameTo.isNotBlank() && renameTo != from,
-            text = {
-                OutlinedTextField(
-                    value = renameTo,
-                    onValueChange = { renameTo = it },
-                    singleLine = true,
-                    label = { Text("New name") },
-                )
-            },
-        )
-    }
+    renaming?.let { from -> RenameSessionDialog(from, onDismiss = { renaming = null }) { to -> renaming = null; onRename(from, to) } }
 
     confirmKill?.let { name ->
         HouseDialog(

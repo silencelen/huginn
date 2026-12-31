@@ -9,6 +9,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.silencelen.huginn.appVersion
+import com.silencelen.huginn.data.SendingMessage
 import com.silencelen.huginn.data.ChatArrival
 import com.silencelen.huginn.data.ServerClock
 import com.silencelen.huginn.data.Account
@@ -153,7 +154,7 @@ internal const val SESSION_NAME_HELP: String =
  * half of the desktop's #85.)
  */
 internal fun sessionGoneWords(name: String, known: List<String>): String =
-    if (known.contains(name)) "huginn cannot address a session named \"$name\" — rename it in tmux"
+    if (known.contains(name)) "Huginn cannot open a session called “$name”. Rename it in its terminal."
     else "Session $name ended"
 
 /**
@@ -250,15 +251,15 @@ internal suspend fun applyAutoSwitch(
  */
 internal fun errorTextFor(e: Throwable): String = when (e) {
     is HuginnClient.HuginnException -> when {
-        e.code == 401 && e.message == HuginnClient.NO_TOKEN -> "No token set — add it in Settings"
-        e.code == 401 -> "Rejected by huginn: check the token in Settings"
+        e.code == 401 && e.message == HuginnClient.NO_TOKEN -> "No token yet. Add it in Settings."
+        e.code == 401 -> "Your server does not accept the token. Check it in Settings."
         else -> e.message
     }
     else -> {
         val raw = e.message ?: e::class.java.simpleName
         DeliveryCopy.trouble(raw)
             .replaceFirstChar { it.uppercaseChar() }
-            .ifBlank { "This phone could not reach huginn." }
+            .ifBlank { "Your server cannot be reached." }
     }
 }
 
@@ -2275,7 +2276,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
 
     /** withPlan: the weekly figure is what says which login to switch TO. */
     suspend fun fetchSavedAccounts(): List<SavedAccount> =
-        client.savedAccounts(withPlan = true).also { _savedAccounts.value = it }
+        client.savedAccountsNow(System.currentTimeMillis()).also { _savedAccounts.value = it }
 
     suspend fun fetchAutoswitch(): Autoswitch =
         client.autoswitch().also { _autoswitch.value = it }
@@ -3955,7 +3956,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                     _toast.value = when {
                         r.archived -> "Archived $name"
                         r.queued -> "$name is archived when Claude has finished"
-                        else -> "$name is winding down — it will be archived when it settles"
+                        else -> "$name is asked to wrap up, then it is archived"
                     }
                     refreshSessions()
                     landArchives()
@@ -4224,7 +4225,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             runCatching { client.compactSession(name) }
                 .onSuccess { r ->
-                    _toast.value = if (r.queued) "Compacting $name after this turn" else "Compacting $name…"
+                    _toast.value = if (r.queued) "Compacting $name when Claude has finished" else "Compacting $name…"
                     refreshSessions()
                 }
                 .onFailure { _toast.value = errText(it) }
@@ -4255,7 +4256,8 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun renameSession(from: String, to: String) {
+    /** @param onRenamed with the name it has now, once it has it and its half-written message has gone along */
+    fun renameSession(from: String, to: String, onRenamed: (String) -> Unit = {}) {
         val canon = to.trim().lowercase()
         if (!canon.matches(SESSION_NAME)) {
             _toast.value = SESSION_NAME_HELP
@@ -4270,6 +4272,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                     clearDraft(sessionDraftKey(from))
                     if (carried.isNotBlank()) setDraft(sessionDraftKey(canon), carried)
                     queuedDrafts.move(from, canon)
+                    onRenamed(canon)
                     _toast.value = "Renamed to $canon"; refreshSessions()
                 }
                 .onFailure { _toast.value = errText(it) }
@@ -5214,7 +5217,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                         val late = if (r.over) (_questionEnds.value[name] ?: QuestionEnds()).refused(q, ServerClock.app.nowMs(), r) else null
                         if (late != null) questionEnds(name) { late }
                         else _toast.value = if (r.reason == "unbound") "Answer it on the Screen tab — ${r.error ?: "the hook did not take it"}"
-                        else r.error ?: "The question moved on — check the session"
+                        else r.error ?: "The question is over. Look at the session."
                     }
                 }
                 .onFailure { _toast.value = errText(it) }
@@ -5259,7 +5262,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                     // 409 arrives as a failure; a false `ok` is the host declining
                     // for its own reason. Either way the reader is told, rather
                     // than left believing a tap landed.
-                    if (!r.ok) _toast.value = r.error ?: "The question moved on — check the session"
+                    if (!r.ok) _toast.value = r.error ?: "The question is over. Look at the session."
                 }
                 .onFailure { _toast.value = errText(it) }
         }
@@ -5428,6 +5431,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
             id = id,
             applyMeta = { meta ->
                 if (openChatId == id) _chatRecord.value = meta
+                cameOf(id, meta)
                 _chatMode.value = meta?.mode ?: "ask"
                 _chatModel.value = meta?.model
                 _chatStarted.value = (meta?.turns ?: 0) > 0 || meta?.claudeSessionId != null
@@ -5464,9 +5468,24 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         chatPollJob = viewModelScope.launch { landChatPage(runCatching { client.chatTranscript(id) }) }
     }
 
+    /** What was sent last, until the chat's page has it. */
+    private val _chatSending = MutableStateFlow<SendingMessage?>(null)
+    val chatSending: StateFlow<SendingMessage?> = _chatSending.asStateFlow()
+
+    /** The open chat's page has been read. */
+    private fun sentIs(page: TranscriptPage) { _chatSending.value?.let { if (it.chatId == openChatId) _chatSending.value = it.after(page, running = _sending.value) } }
+
+    /** The record of the chat [id] was read. Where it says what came of the message on its way, that one is not on its way any more. */
+    private fun cameOf(id: String, meta: ChatDetail?) {
+        _chatSending.value?.let { if (it.chatId == id && ChatStops.over(meta?.messages.orEmpty(), it.text)) _chatSending.value = null }
+    }
+
     /** A history read's outcome, onto the open chat: the page, or what its absence means. */
     private fun landChatPage(read: Result<TranscriptPage>) {
-        read.onSuccess { _chatGone.value = false; _chatPage.value = it; _chatError.value = null }
+        read.onSuccess { page ->
+            _chatGone.value = false; _chatPage.value = page; _chatError.value = null
+            sentIs(page)
+        }
             .onFailure { e ->
                 // A cancellation is this job being replaced or the screen
                 // going away, not a chat that would not load. Drawn as one,
@@ -5678,6 +5697,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         }
         // The box was emptied at the press; see [send].
         setPadRef(padKey, null)
+        _chatSending.value = SendingMessage.of(id, text, _chatPage.value)
         _sending.value = true
         _chatStarted.value = true
         _chatWaking.value = ModelLabels.isLocal(_chatModel.value, _models.value)
@@ -5831,6 +5851,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                             // concerned. Folded in, not assigned: the box was
                             // emptied at the press and may hold newer typing.
                             _sending.value = false
+                            _chatSending.value = null
                             sentText?.let { restoreDraft(chatDraftKey(id), it) }
                             keeping?.let { settleSend(it); keeping = null }
                             sentPadId?.let { setPadRef(ScratchpadRules.chatRefKey(id), it) }
@@ -5876,6 +5897,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                 return@repeat
             }
             if (openChatId == id) _chatRecord.value = meta
+            cameOf(id, meta)
             if (meta.running != true) {
                 _sending.value = false
                 loadChatTranscript(id)
@@ -5918,7 +5940,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
          * older than 3.0.0 and has no agent-transcript route at all. A literal,
          * because the test asserts the sentence a reader will actually see.
          */
-        const val STREAMS_UNSUPPORTED: String = "needs appd 3.0"
+        const val STREAMS_UNSUPPORTED: String = "This needs Huginn 3.0 or newer on the server."
 
         fun sessionDraftKey(name: String) = "sess:$name"
         fun chatDraftKey(id: String) = "chat:$id"

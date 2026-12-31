@@ -1,6 +1,8 @@
 package com.silencelen.huginn.notify
 
 import android.content.Context
+import com.silencelen.huginn.ui.PromptWords
+import com.silencelen.huginn.ui.PromptGate
 import com.silencelen.huginn.data.HuginnClient
 import com.silencelen.huginn.data.PanePrompt
 import com.silencelen.huginn.data.SessionProject
@@ -114,7 +116,7 @@ object WatchNotifier {
             val asks = AskNotices.of(context)
             val needing = settings.notifiedSessions.first()
             if (!on) for ((name, ask) in asks.apart(needing)) SessionWatchWorker.post(
-                context, ask.title, ask.text, name, ask.answers.map { SessionWatchWorker.Companion.AnswerOption(it.number, it.label) }, ask.read?.print, dress = { it.setSilent(true) }, until = ask.waitsUntil,
+                context, ask.title, ask.text, name, ask.answers.map { SessionWatchWorker.Companion.AnswerOption(it.number, it.label, it.goesOn) }, ask.read?.print, dress = { it.setSilent(true) }, until = ask.waitsUntil,
             )
             else if (settings.buddyMet.first()) asks.look(needing, emptyMap(), System.currentTimeMillis(), waiting(settings).first())
         }
@@ -304,18 +306,19 @@ object WatchNotifier {
             // Bounded: a burst of waiting sessions should not become a burst of
             // pane captures. Past the cap the notification still arrives, just
             // without its buttons.
-            val prompt = if (client != null && fresh.size <= PROMPT_FETCH_CAP) {
-                runCatching { client.screen(name).prompt }.getOrNull()
-            } else null
+            val screen = if (client != null && fresh.size <= PROMPT_FETCH_CAP) runCatching { client.screen(name, body = true) }.getOrNull() else null
+            val prompt = screen?.prompt
+            // ⚠ WHAT IT IS ABOUT AND THE ANSWERS TOGETHER: a Yes stood under a bare "Do you want to proceed?".
+            val ask = AskTurns.alone(name, screen, apart[name]?.says)
 
             SessionWatchWorker.post(
                 context,
                 // A project member is named by its project and role, the way the
                 // daemon's own push names it; the tap still opens the member.
                 WatchCycle.needsYouTitle(name, projects[name]),
-                prompt?.question?.takeIf { it.isNotBlank() } ?: apart[name]?.says?.takeIf { it.isNotBlank() } ?: "Waiting for your answer",
+                ask.text,
                 name,
-                answerButtonsFor(prompt),
+                answerButtonsFor(prompt).takeIf { ask.answers.isNotEmpty() }.orEmpty(),
                 prompt?.fingerprint,
                 dress = { dress?.invoke(it); if (name in apart) it.setSilent(true) },
                 until = prompt?.waitsUntil ?: apart[name]?.waitsUntil,
@@ -413,7 +416,10 @@ internal suspend fun projectsOf(client: HuginnClient?): Map<String, SessionProje
  * tap opens the session, where the dialog is answered whole. The desktop's toasts
  * and the host's own push have always left them off; this was the one path that
  * read the prompt for itself and did not.
+ *
+ * Nor for several questions in one, read off the pane: a tap would answer the next one as well. And none is a row of
+ * Claude Code's own ("Type something."). What of the others is on a button, [AnswerButtons] says.
  */
 internal fun answerButtonsFor(prompt: PanePrompt?): List<SessionWatchWorker.Companion.AnswerOption> =
-    if (prompt == null || prompt.multiSelect) emptyList()
-    else prompt.options.map { SessionWatchWorker.Companion.AnswerOption(it.number, it.label) }
+    if (prompt == null || prompt.multiSelect || PromptGate.paneOnlyMultiQuestion(prompt)) emptyList()
+    else PromptWords.goingOn(prompt).let { on -> prompt.options.filter { !it.extra }.map { SessionWatchWorker.Companion.AnswerOption(it.number, it.label, it.number in on) } }

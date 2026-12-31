@@ -22,7 +22,7 @@ import kotlin.math.roundToInt
  * ([phoneSummary]), and the text Copy diagnostics puts on the clipboard
  * ([diagnosticsBundle]). All three are the parts that can be WRONG rather than
  * merely ugly — a probe that shows a row the daemon cannot serve, a summary that
- * claims two saved logins against a host with one, a diagnostics bundle carrying
+ * claims two saved accounts against a host with one, a diagnostics bundle carrying
  * the bearer token into somebody's chat window — so all three are pure functions
  * a test can hold to account.
  *
@@ -207,7 +207,7 @@ fun phoneSummary(category: SettingsCategory, f: PhoneSettingsFacts): String? = w
 }
 
 /**
- * "alex@… · 2 saved logins".
+ * "alex@… · 2 saved accounts".
  *
  * NOT CONNECTED WINS. When the host is unreachable the account line is a memory
  * of the last time it answered, and leading with a stale identity is how a
@@ -223,14 +223,14 @@ private fun hostSummary(f: PhoneSettingsFacts): String? {
     val who = f.accountEmail?.takeIf { it.isNotBlank() } ?: return where
     val logins = when (f.savedAccounts) {
         0 -> null
-        1 -> "1 saved login"
-        else -> "${f.savedAccounts} saved logins"
+        1 -> "1 saved account"
+        else -> "${f.savedAccounts} saved accounts"
     }
     return listOfNotNull(who, logins).joinToString(" · ")
 }
 
 /**
- * "Fable 37% · ladder set".
+ * "Fable 37% · order of models set".
  *
  * The percentage is the WORST window anywhere rather than the live account's,
  * because that is the number that decides when huginn acts — and it is already
@@ -242,7 +242,7 @@ private fun usageSummary(f: PhoneSettingsFacts): String? {
         val label = f.worst.worstLabel?.takeIf { it.isNotBlank() }
         listOfNotNull(label, "${p.roundToInt()}%").joinToString(" ")
     }
-    val ladder = s.ladder.takeIf { it.size > 1 }?.let { "ladder set" }
+    val ladder = s.ladder.takeIf { it.size > 1 }?.let { "order of models set" }
     return listOfNotNull(pct, ladder).joinToString(" · ").takeIf { it.isNotBlank() }
 }
 
@@ -271,11 +271,11 @@ private fun notifySummary(f: PhoneSettingsFacts): String {
     return bits.joinToString(" · ")
 }
 
-/** "3 machines · 1 serving". */
+/** "3 computers · 1 with local AI". */
 private fun devicesSummary(f: PhoneSettingsFacts): String {
     if (f.deviceCount == 0 && f.servingCount == 0) return "no computers yet"
-    val machines = if (f.deviceCount == 1) "1 machine" else "${f.deviceCount} machines"
-    return listOfNotNull(machines, f.servingCount.takeIf { it > 0 }?.let { "$it serving" })
+    val computers = if (f.deviceCount == 1) "1 computer" else "${f.deviceCount} computers"
+    return listOfNotNull(computers, f.servingCount.takeIf { it > 0 }?.let { "$it with local AI" })
         .joinToString(" · ")
 }
 

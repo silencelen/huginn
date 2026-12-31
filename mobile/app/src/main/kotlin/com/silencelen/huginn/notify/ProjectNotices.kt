@@ -14,8 +14,8 @@ import kotlinx.serialization.json.jsonObject
  *
  * ## The bound, and why it is absolute
  *
- * A proposal has THREE verbs on the card — Spawn · Edit · Discard — and only two
- * of them may ever be a notification button. Spawn and Discard are bounded
+ * A proposal has THREE verbs on the card — Start them · Edit · Discard — and only two
+ * of them may ever be a notification button. Start them and Discard are bounded
  * choices: each is one request about a plan the daemon has already written down,
  * and neither carries a keystroke, a digit or a word of free text, so neither
  * needs the phone unlocked. **Edit is not a choice, it is an editor** — roles,
@@ -61,7 +61,7 @@ object ProjectNotices {
     val VERBS: Set<String> get() = setOf(VERB_SPAWN, VERB_DISCARD)
 
     /** The fixed labels. Not overridable from the wire — see the header. */
-    const val LABEL_SPAWN: String = "Spawn"
+    const val LABEL_SPAWN: String = "Start them"
     const val LABEL_DISCARD: String = "Discard"
 
     /**
@@ -175,7 +175,7 @@ object ProjectNotices {
             // in the payload are for that page, not for a button here.
             return Notice(
                 key = keyFor(id),
-                title = title.ifBlank { if (name != null) "$name proposes a roster change" else "A project wants to change who works on it" },
+                title = title.ifBlank { if (name != null) "$name wants to change who works on it" else "A project wants to change who works on it" },
                 text = text.ifBlank {
                     (summary?.let { "$it " } ?: "The lead wants to add or remove members, or change what they do. ") +
                         "Open the project to read the full change and approve it."

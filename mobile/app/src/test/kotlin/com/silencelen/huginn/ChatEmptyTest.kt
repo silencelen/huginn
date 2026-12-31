@@ -41,7 +41,7 @@ class ChatEmptyTest {
     fun `the lost-messages screen says so, and says where the last line is`() {
         val copy = chatEmptyCopy(messagesGone = true, mode = "ask")
         assertEquals(
-            "This chat's messages are no longer on the host",
+            "The messages of this chat are gone",
             copy.title,
         )
         assertTrue(
@@ -55,7 +55,7 @@ class ChatEmptyTest {
         assertEquals("Ask mode", chatEmptyCopy(messagesGone = false, mode = "ask").title)
         assertEquals("Act mode", chatEmptyCopy(messagesGone = false, mode = "act").title)
         assertEquals(
-            "Runs on the host with tools: files, commands, the web.",
+            "Works on the server: changes files, runs commands, uses the web.",
             chatEmptyCopy(messagesGone = false, mode = "act").body,
         )
         assertEquals(

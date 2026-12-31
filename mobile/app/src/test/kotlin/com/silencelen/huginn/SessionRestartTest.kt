@@ -84,7 +84,7 @@ class SessionRestartTest {
         val held = SessionRestart.words("alex-1", RestartResult(queued = true, blockedBy = "running"))
         val again = SessionRestart.words("alex-1", RestartResult(queued = true, reason = "restarting"))
         assertEquals("Restarting alex-1…", now)
-        assertTrue("the hold must be named: $held", held.contains("waiting: its turn to end"))
+        assertTrue("the hold must be named: $held", held.contains("waiting: until Claude has finished"))
         assertTrue("already under way is not an error: $again", again.contains("already restarting"))
         assertEquals(3, setOf(now, held, again).size)
     }

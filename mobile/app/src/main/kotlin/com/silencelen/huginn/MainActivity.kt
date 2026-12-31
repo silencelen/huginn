@@ -1314,6 +1314,7 @@ internal fun HuginnApp(
     val chatGone by vm.chatGone.collectAsState()
     val chatRecord by vm.chatRecord.collectAsState()
     val chatWaking by vm.chatWaking.collectAsState()
+    val chatSending by vm.chatSending.collectAsState()
     val models by vm.models.collectAsState()
     val transcript by vm.transcript.collectAsState()
     val hasEarlier by vm.hasEarlier.collectAsState()
@@ -1439,7 +1440,7 @@ internal fun HuginnApp(
     var softEndTarget by remember { mutableStateOf<String?>(null) }
     // The session whose restart is waiting on the one attached-terminal question.
     var restartTarget by remember { mutableStateOf<String?>(null) }
-    var deleteChatTarget by remember { mutableStateOf<String?>(null) }
+    var deleteChatTarget by remember { mutableStateOf<ChatToDelete?>(null) }
     // The project to wind down, by id. See the End project dialog below.
     var endProjectTarget by remember { mutableStateOf<String?>(null) }
 
@@ -1636,41 +1637,15 @@ internal fun HuginnApp(
         )
     }
 
+    // The page goes along once the server has renamed it: with a name that is taken, it would be that of no session.
+    val renameSession: (String, String) -> Unit = { from, to ->
+        vm.renameSession(from, to) { now -> places.renamed(Dest.SessionView(from), Dest.SessionView(now)) }
+    }
     renameTarget?.let { from ->
-        AlertDialog(
-            onDismissRequest = { renameTarget = null },
-            title = { Text("Rename session") },
-            text = {
-                OutlinedTextField(value = renameText, onValueChange = { renameText = it }, singleLine = true)
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val to = renameText.trim().lowercase().replace(Regex("[^a-z0-9_]"), "_")
-                    if (to.isNotEmpty() && to != from) {
-                        vm.renameSession(from, to)
-                        places.renamed(Dest.SessionView(from), Dest.SessionView(to))
-                    }
-                    renameTarget = null
-                }) { Text("Rename") }
-            },
-            dismissButton = { TextButton(onClick = { renameTarget = null }) { Text("Cancel") } },
-        )
+        com.silencelen.huginn.ui.RenameSessionDialog(from, onDismiss = { renameTarget = null }) { to -> renameTarget = null; renameSession(from, to) }
     }
     renameChatTarget?.let { id ->
-        AlertDialog(
-            onDismissRequest = { renameChatTarget = null },
-            title = { Text("Rename chat") },
-            text = {
-                OutlinedTextField(value = renameText, onValueChange = { renameText = it }, singleLine = true)
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    if (renameText.isNotBlank()) vm.renameChat(id, renameText)
-                    renameChatTarget = null
-                }) { Text("Rename") }
-            },
-            dismissButton = { TextButton(onClick = { renameChatTarget = null }) { Text("Cancel") } },
-        )
+        com.silencelen.huginn.ui.RenameChatDialog(renameText, onDismiss = { renameChatTarget = null }) { to -> renameChatTarget = null; vm.renameChat(id, to) }
     }
     killTarget?.let { name ->
         AlertDialog(
@@ -1745,15 +1720,16 @@ internal fun HuginnApp(
             dismissButton = { TextButton(onClick = { restartTarget = null }) { Text("Cancel") } },
         )
     }
-    deleteChatTarget?.let { id ->
+    // From the chat's own menu and from its row in the list.
+    deleteChatTarget?.let { chat ->
         AlertDialog(
             onDismissRequest = { deleteChatTarget = null },
-            title = { Text("Delete this chat?") },
+            title = { com.silencelen.huginn.ui.ConfirmTitle("Delete chat", chat.name) },
             text = { Text("It is gone from Huginn then. The file with the conversation stays on the server.") },
             confirmButton = {
                 TextButton(onClick = {
-                    vm.deleteChat(id)
-                    places.gone(Dest.Chat(id))
+                    vm.deleteChat(chat.id)
+                    places.gone(Dest.Chat(chat.id))
                     deleteChatTarget = null
                 }) { Text("Delete") }
             },
@@ -1876,7 +1852,7 @@ internal fun HuginnApp(
                 onNewLocal = { modelId ->
                     vm.newLocalChat(modelId) { id -> vm.openChat(id); dest = Dest.Chat(id) }
                 },
-                onDelete = { vm.deleteChat(it) },
+                onDelete = { chat -> deleteChatTarget = ChatToDelete(chat.id, chat.title) },
                 onOpenSettings = { dest = Dest.Settings },
                 newChatRequest = newChatAsk,
                 listState = chatsListState,
@@ -1977,6 +1953,7 @@ internal fun HuginnApp(
                 effort = chatEffort,
                 models = models,
                 started = chatStarted || sending,
+                justSent = chatSending,
                 waking = chatWaking,
                 onSetOptions = { m, e -> vm.setChatOptions(id, model = m, effort = e) },
                 onMode = { vm.setChatOptions(id, mode = it) },
@@ -2090,7 +2067,7 @@ internal fun HuginnApp(
                 },
                 onKill = { vm.killSession(it) },
                 onSoftEnd = { vm.softEndSession(it) },
-                onRename = { from, to -> vm.renameSession(from, to) },
+                onRename = renameSession,
                 archives = archives,
                 archiveAvailable = archiveAvailable,
                 onArchive = { vm.archiveSession(it) },
@@ -2594,6 +2571,7 @@ internal fun HuginnApp(
                 onStopOrDispose { vm.stopScratchpadsPolling(PAD_WATCH_LIST) }
             }
             ScratchpadListView(
+                modifier = Modifier.systemNavPadding(),
                 pads = pads,
                 selectedId = null,
                 nowMs = nowMs,
@@ -2652,7 +2630,7 @@ internal fun HuginnApp(
             )
         }
         val storagePane: @Composable () -> Unit = {
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
+            Column(Modifier.fillMaxSize().systemNavPadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
                 com.silencelen.huginn.ui.ServerStoragePage(
                     controller = vm.cleanup,
                     nowMs = nowMs,
@@ -2858,7 +2836,7 @@ internal fun HuginnApp(
                                                 add(HouseMenuItem("Copy ${links.size} links") { vm.copy(links.joinToString("\n"), "links") })
                                             }
                                             add(HouseMenuItem("Copy screen") { vm.copy(screenText(vm.screen.value), "screen") })
-                                            add(HouseMenuItem("Rename session") { renameTarget = d.name; renameText = d.name })
+                                            add(HouseMenuItem("Rename session") { renameTarget = d.name })
                                             add(HouseMenuItem("Fit the screen to this phone") { vm.forceFit() })
                                             add(HouseMenuItem("Interrupt (Esc)") { vm.interruptSession(d.name) })
                                             add(HouseMenuItem("Compact context") { vm.compactSession(d.name) })
@@ -2898,7 +2876,7 @@ internal fun HuginnApp(
                                                 renameChatTarget = d.id
                                                 renameText = chatTitle ?: ""
                                             },
-                                            HouseMenuItem("Delete chat…", tone = VerbTone.DESTRUCTIVE) { deleteChatTarget = d.id },
+                                            HouseMenuItem("Delete chat…", tone = VerbTone.DESTRUCTIVE) { deleteChatTarget = ChatToDelete(d.id, chatTitle) },
                                         )
                                         else -> emptyList()
                                     },

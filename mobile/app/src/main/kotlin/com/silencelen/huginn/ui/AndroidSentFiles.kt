@@ -80,7 +80,7 @@ class AndroidSentFiles(private val context: Context, private val client: () -> H
     }
 
     override suspend fun open(file: SentFile, bytes: ByteArray): String? {
-        if (!SentFiles.openable(file)) return "This type is download-only"
+        if (!SentFiles.openable(file)) return "It can only be downloaded."
         val name = SentFiles.saveName(file)
         val uri = handed(name, bytes)
         val view = Intent(Intent.ACTION_VIEW).apply {

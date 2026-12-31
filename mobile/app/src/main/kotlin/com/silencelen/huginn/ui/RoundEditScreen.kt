@@ -63,7 +63,8 @@ fun RoundEditScreen(
     var error by remember(id) { mutableStateOf<String?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
 
-    Box(Modifier.fillMaxSize()) {
+    // Its last row is its buttons, and over them are fields to write in.
+    Box(Modifier.fillMaxSize().imeAndSystemNavPadding()) {
         RoundEditor(
             draft = draft,
             onDraft = {

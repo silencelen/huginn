@@ -30,7 +30,7 @@ class ChatRecordWiringTest {
 
     @Test
     fun `the phone draws the record with the page`() {
-        assertTrue("the chat screen draws the page alone", "ChatStops.conversation(page, record, messagesGone)" in read("app/src/main/kotlin/com/silencelen/huginn/ui/ChatScreen.kt"))
+        assertTrue("the chat screen draws the page alone", "ChatStops.conversation(page, record, messagesGone, onItsWay)" in read("app/src/main/kotlin/com/silencelen/huginn/ui/ChatScreen.kt"))
         assertTrue("the screen has no record", "record = chatRecord," in read("app/src/main/kotlin/com/silencelen/huginn/MainActivity.kt").part("val chatDetail: @Composable (String) -> Unit", "suggestions = suggestions"))
     }
 

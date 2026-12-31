@@ -66,7 +66,7 @@ class ProjectNoticesTest {
         )
         assertNotNull(hostile)
         val labels = hostile!!.actions.map { it.label }
-        assertEquals(listOf("Spawn", "Discard"), labels)
+        assertEquals(listOf("Start them", "Discard"), labels)
         assertFalse("Edit must never be a button", labels.any { it.equals("Edit", ignoreCase = true) })
         assertFalse("and never a verb", hostile.actions.any { it.verb.contains("edit", ignoreCase = true) })
         // The bounded set itself, so a third verb cannot be added without this
@@ -143,7 +143,7 @@ class ProjectNoticesTest {
         )
         assertNotNull(n)
         assertEquals("project:p1", n!!.key)
-        assertEquals("LoRa proposes a roster change", n.title)
+        assertEquals("LoRa wants to change who works on it", n.title)
         assertEquals("Add a tester Open the project to read the full change and approve it.", n.text)
         assertEquals(3, n.manifestRev)
         assertEquals("no Approve, no Decline, nothing", emptyList<ProjectNotices.Action>(), n.actions)

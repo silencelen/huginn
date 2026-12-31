@@ -133,7 +133,7 @@ class WatchService : Service() {
                 val token = read.token
                 val base = read.base
                 if (token.isBlank()) {
-                    update(ongoing("Watching huginn", "No token set"))
+                    update(ongoing("Watching huginn", "No token yet"))
                     delay(30_000)
                     continue
                 }

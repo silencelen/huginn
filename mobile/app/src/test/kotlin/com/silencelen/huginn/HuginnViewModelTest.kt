@@ -286,7 +286,7 @@ class HuginnViewModelTest {
 
         // The one substitution, and it is a real improvement on the wire text.
         assertEquals(
-            "Rejected by huginn: check the token in Settings",
+            "Your server does not accept the token. Check it in Settings.",
             errorTextFor(HuginnClient.HuginnException(401, "Unauthorized")),
         )
     }
@@ -356,7 +356,7 @@ class HuginnViewModelTest {
         assertEquals("Session gone-one ended", sessionGoneWords("gone-one", listed))
         // Listed, and unreachable: saying it "ended" about a row the reader can
         // still see sends them looking for the wrong problem.
-        assertTrue(sessionGoneWords("web.api", listed).contains("cannot address"))
+        assertTrue(sessionGoneWords("web.api", listed).contains("cannot open"))
         assertFalse(sessionGoneWords("web.api", listed).contains("ended"))
     }
 
@@ -391,7 +391,7 @@ class HuginnViewModelTest {
         assertFalse("the daemon's host must not reach the screen", timeout.contains("192.168.1.20"))
         assertFalse(timeout.contains("8787"))
         assertTrue("sentence case for a banner", timeout.first().isUpperCase())
-        assertTrue(timeout.startsWith("Huginn did not answer in time"))
+        assertTrue(timeout.startsWith("Your server did not answer in time"))
 
         // OkHttp does not word a refusal as "connection refused"; whatever
         // DeliveryCopy makes of it, the address must be gone.

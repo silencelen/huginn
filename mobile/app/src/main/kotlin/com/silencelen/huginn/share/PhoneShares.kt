@@ -799,7 +799,7 @@ class PhoneShares(
          * show (no permission, notifications off for the app, the share channel
          * blocked): nothing started. The strip puts "Open settings" beside it.
          */
-        const val NOTIFICATIONS: String = "Allow notifications to share: the Stop lives there while you share"
+        const val NOTIFICATIONS: String = "Allow notifications first: you stop the sharing there."
         private const val KIND = "android"
     }
 }

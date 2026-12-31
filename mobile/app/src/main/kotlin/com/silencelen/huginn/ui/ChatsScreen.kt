@@ -89,7 +89,8 @@ fun ChatsScreen(
     onNewLocal: (String) -> Unit = {},
     /** The dialog is opening: a good moment to find out what machines exist. */
     onOpenNewChat: () -> Unit = {},
-    onDelete: (String) -> Unit,
+    /** Somebody wants it deleted. Whoever has this asks first. */
+    onDelete: (Chat) -> Unit,
     onOpenSettings: () -> Unit,
     /**
      * The home-screen widget's quick chat: a value that CHANGED asks this screen
@@ -141,7 +142,7 @@ fun ChatsScreen(
                             chat,
                             selected = chat.id == selectedId,
                             onOpen = { onOpen(chat.id) },
-                            onDelete = { onDelete(chat.id) },
+                            onDelete = { onDelete(chat) },
                         )
                         HorizontalDivider(color = LocalHuginnColors.current.outlineHairline)
                     }
@@ -416,7 +417,7 @@ private fun ChatRow(chat: Chat, selected: Boolean, onOpen: () -> Unit, onDelete:
             HouseMenuButton(
                 contentDescription = "Chat actions",
                 items = listOf(
-                    HouseMenuItem("Delete", icon = Icons.Filled.Delete, tone = VerbTone.DESTRUCTIVE, onClick = onDelete),
+                    HouseMenuItem("Delete…", icon = Icons.Filled.Delete, tone = VerbTone.DESTRUCTIVE, onClick = onDelete),
                 ),
             )
         },

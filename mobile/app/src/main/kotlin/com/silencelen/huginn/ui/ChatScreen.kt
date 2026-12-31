@@ -77,6 +77,8 @@ fun ChatScreen(
      * drawn as the empty state of a chat that never ran. See [chatEmptyCopy].
      */
     messagesGone: Boolean = false,
+    /** What was sent last, until [page] has it. */
+    justSent: com.silencelen.huginn.data.SendingMessage? = null,
     /** What the server has written down of the chat itself: where somebody stopped it, and what became of a first message. See [ChatStops]. */
     record: com.silencelen.huginn.data.ChatDetail? = null,
     onRetry: () -> Unit,
@@ -163,11 +165,12 @@ fun ChatScreen(
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     val clipRead: () -> String? = { clipboard.getText()?.text }
     val clipWrite: (String) -> Unit = { clipboard.setText(androidx.compose.ui.text.AnnotatedString(it)) }
-    val events = remember(page, record, messagesGone) { ChatStops.conversation(page, record, messagesGone) }
+    val onItsWay = justSent?.takeIf { it.chatId == chatId && !it.arrived(page) }?.text
+    val events = remember(page, record, messagesGone, onItsWay) { ChatStops.conversation(page, record, messagesGone, onItsWay) }
     val rows = remember(events, page?.cut) { TranscriptGroups.group(events, page?.cut == true) }
     val rowKeys = remember(rows) { TranscriptGroups.keys(rows) }
     val streaming = streamingText != null || activeTool != null
-    val itemCount = rows.size + if (streaming) 1 else 0
+    val itemCount = rows.size + (if (onItsWay != null) 1 else 0) + if (streaming) 1 else 0
 
     // streamingText.length is what makes a live answer follow: the item count does
     // not change while tokens arrive into the same block.
@@ -191,7 +194,7 @@ fun ChatScreen(
         listState = listState,
         reading = reading,
         itemCount = itemCount,
-        revision = tailRevision(page?.nextOffset, events.size, streamingText?.length, activeTool, pendingEdits.says),
+        revision = tailRevision(page?.nextOffset, events.size, streamingText?.length, onItsWay, activeTool, pendingEdits.says),
         key = chatId,
         scrollbar = drags,
         writing = pendingEdits.writing(rows, rowKeys),
@@ -306,6 +309,7 @@ fun ChatScreen(
                       verticalArrangement = Arrangement.spacedBy(9.dp),
                   ) {
                       items(rows.size, key = { rowKeys[it] }) { i -> TranscriptRowItem(rows[i], onCopy) }
+                      onItsWay?.let { text -> item(key = "sending") { TranscriptEventItem(TranscriptEvent(seq = -1, kind = "user", text = text), onCopy = onCopy) } }
                       item(key = "queued-notes") { QueuedEditNotes(pendingEdits, onCopy) }
                       if (streaming) {
                           item { StreamingItem(streamingText, activeTool, waking, onCopy) }

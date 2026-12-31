@@ -38,7 +38,7 @@ class PhoneSharesNotifyGateTest {
         r.shares.accept("s1")
         r.shares.notificationsAnswered("s1", granted = false)
         assertEquals(PhoneShares.NOTIFICATIONS, r.shares.notes.value["s1"])
-        assertEquals("Allow notifications to share: the Stop lives there while you share", PhoneShares.NOTIFICATIONS)
+        assertEquals("Allow notifications first: you stop the sharing there.", PhoneShares.NOTIFICATIONS)
         assertEquals("the card stays", listOf("s1"), r.shares.offers.value.map { it.id })
         nothingStarted()
     }

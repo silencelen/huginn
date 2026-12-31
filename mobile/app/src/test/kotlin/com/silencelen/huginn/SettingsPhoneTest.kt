@@ -67,11 +67,11 @@ class SettingsPhoneTest {
             appdVersion = "3.0.5",
             updateWord = "up to date",
         )
-        assertEquals("alex@example-household.org · 2 saved logins", phoneSummary(category("host"), f))
-        assertEquals("Fable 37% · ladder set", phoneSummary(category("usage"), f))
+        assertEquals("alex@example-household.org · 2 saved accounts", phoneSummary(category("host"), f))
+        assertEquals("Fable 37% · order of models set", phoneSummary(category("usage"), f))
         assertEquals("4 quick actions", phoneSummary(category("chats"), f))
         assertEquals("On · push · relay fallback", phoneSummary(category("notify"), f))
-        assertEquals("3 machines · 1 serving", phoneSummary(category("devices"), f))
+        assertEquals("3 computers · 1 with local AI", phoneSummary(category("devices"), f))
         assertEquals("lock on", phoneSummary(category("privacy"), f))
         assertEquals("3.1.0 · up to date", phoneSummary(category("updates"), f))
         assertEquals("3.1.0 · Huginn server 3.0.5", phoneSummary(category("about"), f))
@@ -132,7 +132,7 @@ class SettingsPhoneTest {
         assertNull(phoneSummary(category("appearance"), empty))
         // One saved login is not "1 saved logins", and no lock is not "lock off".
         assertEquals(
-            "alex@x · 1 saved login",
+            "alex@x · 1 saved account",
             phoneSummary(category("host"), PhoneSettingsFacts(accountEmail = "alex@x", savedAccounts = 1)),
         )
         assertEquals(

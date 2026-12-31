@@ -159,7 +159,7 @@ class AnswerReceiver : BroadcastReceiver() {
                 SessionWatchWorker.post(
                     app,
                     "Not answered: $session",
-                    WaitWords.late(until, ServerClock.app.nowMs(), localTimeFormat(until ?: 0), r) ?: r.error ?: "The question moved on",
+                    WaitWords.late(until, ServerClock.app.nowMs(), localTimeFormat(until ?: 0), r) ?: r.error ?: "The question is over",
                     session,
                 )
             }

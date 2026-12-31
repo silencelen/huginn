@@ -43,7 +43,7 @@ class NoTokenWordsTest {
     fun `no token set says so, and nothing was sent`() = runTest {
         val wire = transport(HttpStatusCode.OK, """{"events":[]}""")
         val failure = runCatching { client(token = "", wire).sessionTranscript("s1") }.exceptionOrNull()
-        assertEquals("No token set — add it in Settings", failure?.let(::errorTextFor))
+        assertEquals("No token yet. Add it in Settings.", failure?.let(::errorTextFor))
         assertEquals("nothing left the device", emptyList<String>(), wire.wire)
     }
 
@@ -52,7 +52,7 @@ class NoTokenWordsTest {
         // What the daemon answers a bearer it does not accept.
         val wire = transport(HttpStatusCode.Unauthorized, """{"error":"unauthorized"}""")
         val failure = runCatching { client(token = TOKEN, wire).sessionTranscript("s1") }.exceptionOrNull()
-        assertEquals("Rejected by huginn: check the token in Settings", failure?.let(::errorTextFor))
+        assertEquals("Your server does not accept the token. Check it in Settings.", failure?.let(::errorTextFor))
         assertEquals("the request did reach huginn", 1, wire.wire.size)
     }
 

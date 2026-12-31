@@ -75,7 +75,7 @@ object SessionRestart {
 
     /**
      * What the toast says about the daemon's answer, in the shape the app uses
-     * for every other queued verb ("Compacting x after this turn"): due now, held
+     * for every other queued verb ("Compacting x when Claude has finished"): due now, held
      * and why, or already under way.
      *
      * The hold is NAMED. `blockedBy` is a wire word; the reader gets what it
@@ -90,13 +90,13 @@ object SessionRestart {
 
     /** The daemon's hold word, in the reader's words; an unknown word is passed through. */
     fun holdWords(blockedBy: String?): String = when (blockedBy) {
-        "running" -> "its turn to end"
-        "dialog" -> "a dialog on the screen"
-        "draft" -> "unsent text in the live view"
+        "running" -> "until Claude has finished"
+        "dialog" -> "a question on the Screen tab"
+        "draft" -> "unsent text on the Screen tab"
         "background" -> "background work to finish"
-        "background-unread" -> "can't check background work"
-        "attached" -> "a terminal is attached"
-        "load" -> "the host to be less busy"
+        "background-unread" -> "not known whether work runs in the background"
+        "attached" -> "it is open in a terminal"
+        "load" -> "the server is busy"
         else -> blockedBy.orEmpty()
     }
 }

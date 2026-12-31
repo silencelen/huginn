@@ -10,6 +10,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.RemoteInput
@@ -193,8 +195,8 @@ class SessionWatchWorker(
             return granted && NotificationManagerCompat.from(context).areNotificationsEnabled()
         }
 
-        /** One tappable answer to a session's question. */
-        data class AnswerOption(val number: Int, val label: String)
+        /** One answer to a session's question. [goesOn]: its label is only the beginning of it ([Ask.Answer]). */
+        data class AnswerOption(val number: Int, val label: String, val goesOn: Boolean = false)
 
         /**
          * The two participants in a chat thread.
@@ -248,16 +250,7 @@ class SessionWatchWorker(
             nm.activeNotifications.firstOrNull { it.id == id }?.postTime
         }.getOrNull()
 
-        /**
-         * Android renders at most three action buttons, so a question with more
-         * options than this keeps its first three and is finished in the app.
-         *
-         * All three may be answers: the way out of a truncated prompt is tapping the
-         * notification BODY, which opens the session and shows the rest — an action
-         * slot does not have to be reserved for it. (An earlier comment here claimed
-         * two were offered for exactly that reason, while the code offered three;
-         * the code was right and the reservation was never needed.)
-         */
+        /** Android shows at most three buttons. What of a question's answers is on them, [AnswerButtons] says. */
         private const val MAX_ACTIONS = 3
 
         /**
@@ -299,8 +292,8 @@ class SessionWatchWorker(
          * @param openChat a chat the tap opens WITHOUT a reply box — a chat
          *        waiting on you ([ChatAttention]). [replyChat] opens one too,
          *        but brings the box and the "Finished" channel with it.
-         * @param dress what goes in last of all: into a notice that a session
-         *        waits, the buddy with its sign ([BuddySigns.dressing]).
+         * @param dress what goes in before its buttons: into a notice that a
+         *        session waits, the buddy with its sign ([BuddySigns.dressing]).
          */
         fun post(
             context: Context,
@@ -409,35 +402,43 @@ class SessionWatchWorker(
             // session on tap. WindowsToastNotifier has said the same since it was
             // written: "with none, there are no buttons at all rather than buttons
             // that answer whatever is on the pane."
-            if (session != null && !fingerprint.isNullOrEmpty()) {
-                for (a in answers.take(MAX_ACTIONS)) {
+            dress?.invoke(builder)
+            // Nor is there one where not all of the question can be read over it, or where the words do not say what it is about, as those of an
+            // older server. The buddy's face takes its part of that room.
+            val room = if (session == null || fingerprint.isNullOrEmpty() || answers.isEmpty() || PromptWords.isBare(text)) null
+                else NoticeRoom(context, face = builder.wears()).takeIf { it.holds(title, text) }
+            val under = mutableListOf<Pair<String, PendingIntent>>()
+            if (session != null && room != null) {
+                for (a in AnswerButtons.of(answers.map { Ask.Answer(it.number, it.label, it.goesOn) }, room.row, room::wide)) {
+                    // The way there, as the tap on the notice is: it goes once the session is open.
+                    if (a == AskTurns.MORE) { under += a.label to pending; continue }
                     val answerIntent = Intent(context, AnswerReceiver::class.java).apply {
                         action = AnswerReceiver.ACTION
                         putExtra(AnswerReceiver.EXTRA_SESSION, session)
                         putExtra(AnswerReceiver.EXTRA_OPTION, a.number)
-                        putExtra(AnswerReceiver.EXTRA_LABEL, a.label)
+                        putExtra(AnswerReceiver.EXTRA_LABEL, answers.first { it.number == a.number }.label)
                         putExtra(AnswerReceiver.EXTRA_FINGERPRINT, fingerprint.orEmpty())
                         until?.let { putExtra(AnswerReceiver.EXTRA_UNTIL, it) }
                         putExtra(AnswerReceiver.EXTRA_NOTIFICATION_ID, notificationId)
                     }
-                    builder.addAction(
-                        0,
-                        // Numbered as the pane numbers them, so what you tap on the lock
-                        // screen matches what you would have picked looking at the session.
-                        "${a.number}. ${a.label.take(28)}",
-                        PendingIntent.getBroadcast(
-                            context,
-                            // A DISTINCT request code per option. Sharing one would make
-                            // FLAG_UPDATE_CURRENT hand every button the same intent, so
-                            // all three would answer whichever was built last — a bug
-                            // that looks like the wrong option being chosen at random.
-                            requestCodeFor(session, a.number),
-                            answerIntent,
-                            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                        ),
+                    // Numbered as the pane numbers them, so what you tap on the lock
+                    // screen matches what you would have picked looking at the session.
+                    under += a.label to PendingIntent.getBroadcast(
+                        context,
+                        // A DISTINCT request code per option. Sharing one would make
+                        // FLAG_UPDATE_CURRENT hand every button the same intent, so
+                        // all three would answer whichever was built last — a bug
+                        // that looks like the wrong option being chosen at random.
+                        requestCodeFor(session, a.number),
+                        answerIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                     )
                 }
             }
+            // What pops up shows its words in one row, beside the buttons: where that is not all of them the answers come once it is back on the shade.
+            val later = under.isNotEmpty() && popsUp(context) && room?.isOneRow(PromptWords.oneRow(text)) != true
+            val made = if (later) builder.made() else 0L
+            if (!later) for ((says, goes) in under) builder.addAction(0, says, goes)
             // Headroom's bounded buttons. No fingerprint gate in front of them,
             // and that is not an oversight: the fingerprint identifies a pane
             // QUESTION, and these answer none — "put this session back on the
@@ -552,9 +553,13 @@ class SessionWatchWorker(
                         .build()
                 )
             }
-            dress?.invoke(builder)
             PhoneNotices.put(context, notificationId, builder.build())
+            if (later) Handler(Looper.getMainLooper()).postDelayed({ PhoneNotices.answers(context.applicationContext, notificationId, made, under) }, AskTurns.POPS_MS)
         }
+
+        /** Whether a question's notice pops up over whatever is on the screen: only where its person has told the phone so. */
+        internal fun popsUp(context: Context): Boolean =
+            (context.getSystemService(NotificationManager::class.java).getNotificationChannel(CHANNEL)?.importance ?: 0) >= NotificationManager.IMPORTANCE_HIGH
 
         private fun requestCodeFor(session: String, option: Int): Int =
             session.hashCode() * 31 + option

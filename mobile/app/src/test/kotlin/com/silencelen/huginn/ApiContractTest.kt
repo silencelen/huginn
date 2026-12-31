@@ -240,7 +240,7 @@ class ApiContractTest {
         val p = json.decodeFromString<Plan>(fixture("plan-legacy.json"))
         assertTrue("limits must still decode", p.limits.isNotEmpty())
         assertNull("no identity on the wire", p.account)
-        assertEquals("signed-in account", PlanFormat.accountCaption(p))
+        assertEquals("account in use", PlanFormat.accountCaption(p))
     }
 
     @Test
@@ -660,7 +660,7 @@ class ApiContractTest {
         assertEquals("four sessions: db, web, probe and docs", m.summary)
         assertEquals(listOf("db", "web", "probe", "docs"), m.sessions.map { it.role })
         assertEquals("opus · high effort · act mode", ProjectRules.sessionWords(m.sessions.first()))
-        assertEquals("the host's own defaults", ProjectRules.sessionWords(m.sessions[1]))
+        assertEquals("the server's defaults", ProjectRules.sessionWords(m.sessions[1]))
         assertTrue("this rev is already running", ProjectRules.alreadySpawned(m))
 
         // ⚠⚠ THE TAG IS NOT ON THE WIRE AT ALL ANY MORE. It is the lead's
@@ -997,7 +997,7 @@ class ApiContractTest {
         assertEquals(3, atlas.version)
         assertTrue("this row has a favicon, so the row will ask for it", atlas.icon)
         assertEquals(
-            "up from the host · checked 1m ago",
+            "up on the server · checked 1m ago",
             AppRules.reachabilityWords(atlas.up, atlas.lastProbeAt, nowMs),
         )
         assertEquals("12 ms · HTTP 200", AppRules.probeDetail(atlas))
@@ -1077,7 +1077,7 @@ class ApiContractTest {
 
         // The page's one transition line.
         assertEquals(
-            "Retrofit not applied · 1 of 4 needs it · your devices arrive on 192.168.10.31, 100.101.102.103",
+            "Opens on the server only: 1 of 4 · your devices reach the server at 192.168.10.31, 100.101.102.103",
             AppRules.retrofitNote(list),
         )
 
