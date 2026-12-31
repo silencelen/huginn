@@ -56,6 +56,8 @@ before(async () => {
   ].join('\n'), { mode: 0o755 });
   fs.writeFileSync(path.join(h.tmp, 'relay.sh'), `printf '%s\\0' "$2" >> ${path.join(h.tmp, 'relayed')}\n`);
   fs.writeFileSync(path.join(h.tmp, 'claude.json'), '{}');
+  // The server has looked before: what waits at its very first look is announced to nobody, and on a fast machine these ask before that.
+  fs.writeFileSync(path.join(h.dataDir, 'alerts.json'), JSON.stringify({ enabled: true, sent: {}, prev: { sessions: {}, chats: {} }, prevAt: Date.now() }));
   // A switch two hours ago, when none of these ran.
   fs.writeFileSync(path.join(h.dataDir, 'account-choice.json'), JSON.stringify({ slug: NOW, account: NOW, at: Date.now() - 2 * HOUR, open: {} }));
   for (const c of [ARCHIVED, LOST, OWN]) written(c);

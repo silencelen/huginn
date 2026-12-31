@@ -12,6 +12,11 @@
 # it was made here (MARK). Folders of that name with that file in them, this account's
 # own and older than a day, are what a killed run left: they go at the next start.
 # Exits with the command's own code.
+#
+# No test starts the real Claude Code: a daemon that is given none of its own would
+# find the one on this machine, and spend the plan of whoever runs the suite. So the
+# first `claude` on the PATH is one that says its version and refuses the rest. What
+# was refused is said at the end.
 set -u
 [ "$#" -gt 0 ] || { echo "usage: $0 <command> [arguments]" >&2; exit 2; }
 PARENT="${TMPDIR:-/var/tmp}"
@@ -25,12 +30,18 @@ ROOT="$(mktemp -d "$PARENT/huginn-test.XXXXXX")" || { echo "own-tmp.sh: no temp 
 # one lets it through to there, as /tmp does, without showing what else is in it.
 chmod 711 "$ROOT"
 : > "$ROOT/$MARK" || { echo "own-tmp.sh: $ROOT cannot be written to" >&2; rm -rf --one-file-system -- "$ROOT"; exit 1; }
+mkdir "$ROOT/.no-claude" && printf '%s\n' '#!/bin/sh' \
+  '[ "$1" = --version ] && { echo "2.1.360 (Claude Code)"; exit 0; }' \
+  "echo x >> '$ROOT/.no-claude/refused'" \
+  'echo "own-tmp.sh: a test started the real Claude Code. Give its daemon one of its own" >&2; exit 1' > "$ROOT/.no-claude/claude" \
+  && chmod 755 "$ROOT/.no-claude" "$ROOT/.no-claude/claude" || { echo "own-tmp.sh: $ROOT cannot be written to" >&2; rm -rf --one-file-system -- "$ROOT"; exit 1; }
 # In the background with its own stdin, so that a signal reaches this script while
 # the command runs: it is passed on, and the folder still goes.
-TMPDIR="$ROOT" "$@" <&0 &
+PATH="$ROOT/.no-claude:$PATH" TMPDIR="$ROOT" "$@" <&0 &
 CHILD=$!
 for s in INT TERM HUP; do trap "kill -s $s $CHILD 2>/dev/null" "$s"; done
 while :; do wait "$CHILD"; RC=$?; kill -0 "$CHILD" 2>/dev/null || break; done
+[ -s "$ROOT/.no-claude/refused" ] && echo "own-tmp.sh: $(wc -l < "$ROOT/.no-claude/refused") time(s) a test started Claude Code without one of its own; refused" >&2
 # A process a test left behind may still be writing there.
 rm -rf --one-file-system -- "$ROOT" 2>/dev/null || { sleep 1; rm -rf --one-file-system -- "$ROOT" 2>/dev/null; }
 exit "$RC"

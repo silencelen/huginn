@@ -31,7 +31,8 @@ before(async () => {
   for (const d of ['state', 'data', 'claude', 'tools', 'home', 'work']) fs.mkdirSync(path.join(tmp, d));
   token = crypto.randomBytes(32).toString('hex');
   fs.writeFileSync(path.join(tmp, 'token'), token, { mode: 0o600 });
-  fs.writeFileSync(path.join(tmp, 'claude.sh'), '#!/bin/sh\n[ "$1" = --version ] && { echo "2.1.360 (Claude Code)"; exit 0; }\ncat >/dev/null\nsleep 4\n', { mode: 0o755 });
+  fs.mkdirSync(path.join(tmp, 'bin'));
+  fs.writeFileSync(path.join(tmp, 'bin', 'claude'), '#!/bin/sh\n[ "$1" = --version ] && { echo "2.1.360 (Claude Code)"; exit 0; }\ncat >/dev/null\nsleep 4\n', { mode: 0o755 });
   PORT = await freePortInBlock(19200, PORT, 100);
   tool = path.join(tmp, 'tools', 'huginn-rounds');
   const src = fs.readFileSync(path.join(BIN, 'huginn-rounds'), 'utf8');
@@ -46,7 +47,7 @@ before(async () => {
       ...process.env, HUGINN_APPD_PORT: String(PORT), HUGINN_APPD_BIND: '127.0.0.1', HUGINN_USAGE_CCUSAGE: '0',
       HUGINN_APPD_CLAUDE_DIR: path.join(tmp, 'claude'), HUGINN_APPD_DATA: path.join(tmp, 'data'), HUGINN_APPD_WORKDIR: path.join(tmp, 'work'),
       HUGINN_APPD_TOKEN_FILE: path.join(tmp, 'token'), HUGINN_APPD_TMUX_SOCKET: `huginn-test-rc-${process.pid}`,
-      HUGINN_APPD_STATE_DIR: path.join(tmp, 'state'), HUGINN_CLAUDE_BIN: path.join(tmp, 'claude.sh'),
+      HUGINN_APPD_STATE_DIR: path.join(tmp, 'state'), PATH: `${path.join(tmp, 'bin')}:${process.env.PATH}`,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
