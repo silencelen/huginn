@@ -11,6 +11,8 @@ FAIL=0 N=0
 ok()   { N=$((N + 1)); [ -n "${QUIET:-}" ] || echo "  ok    $*"; }
 bad()  { echo "  FAIL  $*" >&2; FAIL=1; }
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+# What the client keeps for a moment goes here, so that what it leaves behind is found.
+mkdir "$T/tmp"; export TMPDIR="$T/tmp"
 mkdir -p "$T/bin" "$T/tools" "$T/home"
 SH="$PWD/client/huginn.sh" PS="$PWD/client/huginn.ps1"
 

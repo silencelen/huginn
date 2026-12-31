@@ -265,6 +265,29 @@ function _Huginn-NoMore {
   param([string]$Usage, [object[]]$Given, [int]$Takes)
   if ($Given.Count -gt $Takes) { _Huginn-Fail "huginn: '$($Given[$Takes])' is one word too many`n        usage: huginn $Usage" }
 }
+# The same for a verb that takes options: the first word that belongs to none is one
+# too many. $Bare = the options that take no value.
+function _Huginn-OnlyOptions {
+  param([string]$Usage, [string[]]$Bare, [object[]]$Given)
+  $i = 0
+  while ($i -lt $Given.Count) {
+    $w = [string]$Given[$i]
+    if ($w -eq '--') { $i++; break }
+    if ($w -notmatch '^-.') { break }
+    $i++
+    if ($w -notmatch '=' -and $Bare -cnotcontains ($w -replace '^--?', '')) { $i++ }
+  }
+  _Huginn-NoMore $Usage $Given $i
+}
+# `huginn device`: a word too many is refused before this computer is paired, offered or
+# taken away.
+function _Huginn-DeviceWords {
+  param([object[]]$Given)
+  if ($Given.Count -lt 3) { return }
+  $rest = $Given[2..($Given.Count - 1)]
+  if ($Given[1] -in 'on', 'enrol', 'enroll') { _Huginn-OnlyOptions 'device on [options]   (they are in: huginn device on --help)' @('act-while-locked', 'no-act-while-locked', 'force') $rest }
+  elseif ($Given[1] -in 'off', 'status', 'update', 'unit') { _Huginn-OnlyOptions "device $($Given[1])" @('force', 'system', 'windows') $rest }
+}
 # One line of shell for the host, over ssh -T, whatever characters it holds.
 #
 # A DOUBLE QUOTE DOES NOT SURVIVE A NATIVE ARGUMENT ON WINDOWS POWERSHELL 5.1,
@@ -477,8 +500,14 @@ function _Huginn-Fail {
   throw $Message
 }
 # The daemon's own sentence out of an error body ({"error":"..."}), or ''.
+# A refused token is said as the server's tools say it: "unauthorized" alone names
+# neither what was wrong nor what to do.
 function _Huginn-AppdError {
-  param([string]$Body)
+  param([string]$Body, [string]$Code = '')
+  if ($Code -in '401', '403') {
+    $said = if ($Code -eq '401') { ' unauthorized' } else { '' }
+    return "Huginn refused the server's own token (HTTP $Code$said)`n        (check /etc/huginn-appd/token on the server against the one Huginn started with)"
+  }
   if (-not $Body) { return '' }
   # The daemon passes tmux's own sentence on when it renames; every verb says it one way.
   try { $j = $Body | ConvertFrom-Json; if ($j.error) { return ([string]$j.error -replace "^(tmux: )?can't find session.*", 'no such session') } } catch {}
@@ -1716,8 +1745,8 @@ function _Huginn-AttachNamed {
 #
 # $true when the verb had an entry; $false when it had none, so the caller can
 # fall through to its normal dispatch.
-function _Huginn-VerbHelp {
-  param([string]$Verb)
+function _Huginn-VerbHelp {   # $Sub = a sub-verb: only its rows, or the whole entry when it has none
+  param([string]$Verb, [string]$Sub = '')
   # Aliases resolve to the spelling the help list uses, so `huginn st --help`
   # and `huginn status --help` are the same answer.
   $v = switch ($Verb) {
@@ -1733,16 +1762,19 @@ function _Huginn-VerbHelp {
     'enroll'    { 'device' }
     default     { $Verb }
   }
+  if ($Sub -in 'enrol', 'enroll') { $Sub = 'on' }
   $keep = $false
   $hit  = @()
+  $own  = @()
   foreach ($line in ((_Huginn-HelpBody) -split "`n")) {
     $l = $line.TrimEnd()
     if     ($l -match '^\s*$')        { $keep = $false }
-    elseif ($l -match '^  huginn(\s|$)') { $keep = (($l -split '\s+')[2] -ceq $v) }
+    elseif ($l -match '^  huginn(\s|$)') { $w = $l -split '\s+'; $keep = ($w[2] -ceq $v); $mine = $Sub -and ("$($w[3])" -replace '[\[\]]', '') -ceq $Sub }
     elseif ($l -match '^  \S')         { $keep = $false }
-    if ($keep) { $hit += $l }
+    if ($keep) { $hit += $l; if ($mine) { $own += $l } }
   }
   if (-not $hit.Count) { return $false }
+  if ($own.Count) { $hit = $own }
   Write-Host ($hit -join "`n")
   Write-Host ""
   Write-Host "  (huginn help for everything else)"
@@ -1771,6 +1803,14 @@ function huginn {
     if (_Huginn-VerbHelp ([string]$args[0])) { return }
     _Huginn-Fail "huginn: no help for '$($args[0])' - run 'huginn help' for the list of verbs"
   }
+  # And one level deeper, `huginn core pair --help`, for the verbs that are this
+  # computer's own (what the server's tools take, they say themselves).
+  if ($args.Count -ge 3 -and $args[0] -in 'core', 'device', 'enrol', 'enroll', 'local', 'setup', 'desktop', 'skills', 'doctor', 'console', 'pair-phone', 'uninstall') {
+    foreach ($word in $args[1..($args.Count - 1)]) {
+      if ("$word" -eq '--') { break }
+      if ("$word" -in '-h', '--help') { $null = _Huginn-VerbHelp ([string]$args[0]) ([string]$args[1]); return }
+    }
+  }
   if ($args.Count -eq 0) {
     # In a terminal a person is at, plain `huginn` is the console (the core
     # draws it). Redirected, HUGINN_CONSOLE=0, or a core too old to answer
@@ -1782,6 +1822,7 @@ function huginn {
   } elseif ($args[0] -eq 'setup') {
     # The SSH side of the install, for a machine that got huginn from the
     # desktop installer: the core does it (huginn setup ssh).
+    if ($args.Count -ge 3 -and $args[1] -eq 'ssh') { _Huginn-OnlyOptions 'setup ssh [--host HOST] [--user USER]' @() $args[2..($args.Count - 1)] }
     $core = _Huginn-CoreBin
     if ($core) { & $core setup @($args | Select-Object -Skip 1) }
     else { _Huginn-Fail "huginn setup needs huginn core: install it with huginn core install (or the one-liner in the README)" }
@@ -1790,10 +1831,12 @@ function huginn {
     # (doctor [--json]), the Claude Code skills the core carries (skills
     # install|remove|status), and a QR that pairs a phone with the server
     # this core is paired with (pair-phone [--json]).
+    if ($args[0] -eq 'skills') { _Huginn-NoMore 'skills [status|install|remove]' $args 2 }
     $core = _Huginn-CoreBin
     if ($core) { & $core @args }
     else { _Huginn-Fail "huginn $($args[0]) needs huginn core: install it with huginn core install (or the one-liner in the README)" }
   } elseif ($args[0] -eq 'console') {
+    _Huginn-NoMore 'console' $args 1
     $core = _Huginn-CoreBin
     if ($core) { & $core console --probe *> $null }
     if ($core -and $LASTEXITCODE -eq 0) { & $core console @($args | Select-Object -Skip 1) }
@@ -1930,6 +1973,9 @@ function huginn {
     $sub = if ($args.Count -ge 2) { [string]$args[1] } else { 'status' }
     $rest = if ($args.Count -ge 3) { $args[2..($args.Count-1)] } else { @() }
     $bin = _Huginn-CoreBin
+    if ($sub -in 'status', 'start', 'update', 'uninstall') { _Huginn-NoMore "core $sub" $rest 0 }
+    elseif ($sub -eq 'pair') { _Huginn-OnlyOptions 'core pair --url <https://host:8787>' @() $rest }
+    elseif ($sub -eq 'install') { _Huginn-OnlyOptions 'core install [options]   (they are in: huginn core install --help)' @('tray', 'no-tray', 'force') $rest }
     if ($sub -eq 'update') {
       _Huginn-CoreUpdate
     } elseif ($sub -eq 'install') {
@@ -2007,6 +2053,7 @@ function huginn {
       & $bin core $sub @rest
     }
   } elseif ($args[0] -eq 'device' -and (_Huginn-CoreBin)) {
+    _Huginn-DeviceWords $args
     # With huginn core installed, THIS machine's device is the core's: the Node
     # runner below is the pre-2.0 path and must not enrol a second row.
     $bin = _Huginn-CoreBin
@@ -2016,6 +2063,7 @@ function huginn {
     elseif ($sub -eq 'off' -or $sub -eq 'status') { & $bin device $sub @rest }
     else { _Huginn-Fail "huginn device ${sub}: not needed with huginn core (see: huginn core status)" }
   } elseif ($args[0] -eq 'device') {
+    _Huginn-DeviceWords $args
     # Plural is the host's list of machines; SINGULAR is the one you are typing
     # on - offering it to Huginn as a place to run work, the way the desktop
     # app's "Give Huginn access to this PC" toggle does. Different question, and
@@ -2100,6 +2148,9 @@ function huginn {
     # release you run, never by whatever an endpoint serves today.
     $sub = if ($args.Count -ge 2) { $args[1] } else { 'status' }
     $rest = if ($args.Count -ge 3) { $args[2..($args.Count-1)] } else { @() }
+    if ($sub -in 'status', 'on', 'plan', 'persist', 'off', 'unit', 'update', 'doctor') {
+      _Huginn-OnlyOptions "local $sub" @('yes', 'system', 'json', 'purge-models', 'purge', 'asked') $rest
+    }
     $mgr = Join-Path $HOME '.huginn/huginn-local'
     # On Windows the tier is LocalSystem services, so these need an
     # administrator. From a normal terminal they asked for one to be opened by
@@ -2234,6 +2285,7 @@ function huginn {
     $rest = if ($args.Count -ge 2) { $args[1..($args.Count-1)] } else { @() }
     _Huginn-Uninstall -Rest $rest
   } elseif ($args[0] -eq 'desktop') {
+    _Huginn-NoMore 'desktop [windows|linux|arch|portable|install|uninstall|update]' $args 2
     $arg = if ($args.Count -gt 1) { "$($args[1])".ToLower() } else { '' }
     # install/uninstall are the bash client's per-user Linux install (huginn.sh,
     # _huginn_desktop_install). Named here so the verb set matches, and so the
@@ -2366,7 +2418,7 @@ function huginn {
     } elseif ($rr.Code -match '^2') {
       Write-Host "renamed: $ro -> $rn"
     } else {
-      $m = _Huginn-AppdError $rr.Body
+      $m = _Huginn-AppdError $rr.Body $rr.Code
       if (-not $m) { $m = "Huginn answered HTTP $($rr.Code)" }
       _Huginn-Fail "huginn: could not rename '$ro': $m"
     }
@@ -2398,7 +2450,7 @@ function huginn {
     } elseif ($kr.Code -match '^2') {
       Write-Host "killed: $kn"
     } else {
-      $m = _Huginn-AppdError $kr.Body
+      $m = _Huginn-AppdError $kr.Body $kr.Code
       if (-not $m) { $m = "Huginn answered HTTP $($kr.Code)" }
       _Huginn-Fail "huginn: could not kill '$kn': $m"
     }
@@ -2427,7 +2479,7 @@ function huginn {
       _Huginn-AppdWhy -H $H -R $r -Tail 'only Huginn on the server can ask a session to wrap up'
     }
     if ($r.Code -notmatch '^2') {
-      $m = _Huginn-AppdError $r.Body
+      $m = _Huginn-AppdError $r.Body $r.Code
       if (-not $m) { $m = "Huginn answered HTTP $($r.Code)" }
       $msg = "huginn: could not end '$en': $m"
       if ($m -match 'force') { $msg += "`n        send it anyway with: huginn end $en --force" }

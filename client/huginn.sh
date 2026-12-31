@@ -572,6 +572,11 @@ _huginn_device() {
   local H="${HUGINN_HOST:-huginn}" runner sub dir srv core
   runner="$(_huginn_device_runner)"
   sub="${1:-status}"; [ $# -gt 0 ] && shift
+  # A word too many is refused before this computer is paired, offered or taken away.
+  case "$sub" in
+    on|enrol|enroll) _huginn_only_options 'device on [options]   (they are in: huginn device on --help)' 'act-while-locked no-act-while-locked force' "$@" || return 1 ;;
+    off|status|update|unit) _huginn_only_options "device $sub" 'force system windows' "$@" || return 1 ;;
+  esac
   # With huginn core installed, THIS machine's device is the core's: the Node
   # runner below is the pre-2.0 path and must not enrol a second row.
   if core="$(_huginn_core_bin)"; then
@@ -841,6 +846,11 @@ _huginn_core() {
   [ $# -gt 0 ] && shift
   bin="$(_huginn_core_bin)" || bin=""
   case "$sub" in
+    status|start|update|uninstall) _huginn_no_more "core $sub" "$@" || return 1 ;;
+    pair)    _huginn_only_options 'core pair --url <https://host:8787>' '' "$@" || return 1 ;;
+    install) _huginn_only_options 'core install [options]   (they are in: huginn core install --help)' 'tray no-tray force' "$@" || return 1 ;;
+  esac
+  case "$sub" in
     update)
       _huginn_core_update
       ;;
@@ -924,6 +934,10 @@ _huginn_local() {
   local H="${HUGINN_HOST:-huginn}" mgr sub dir srv
   mgr="$(_huginn_local_manager)"
   sub="${1:-status}"; [ $# -gt 0 ] && shift
+  case "$sub" in
+    status|on|plan|persist|off|unit|update|doctor)
+      _huginn_only_options "local $sub" 'yes system json purge-models purge asked' "$@" || return 1 ;;
+  esac
   command -v node >/dev/null 2>&1 || {
     echo "huginn local: needs node - install Node.js LTS: nodejs.org (Windows: winget install OpenJS.NodeJS.LTS)" >&2
     return 1; }
@@ -1370,6 +1384,21 @@ _huginn_no_more() {
   echo "        usage: huginn $usage" >&2
   return 1
 }
+# The same for a verb that takes options: the first word that belongs to none is one
+# too many. $1 = the usage  $2 = the options that take no value  then the words.
+_huginn_only_options() {
+  local usage="$1" bare=" $2 " o; shift 2
+  while [ "$#" -gt 0 ]; do
+    o="${1#-}"; o="${o#-}"
+    case "$1" in
+      --)    shift; break ;;
+      -*=*)  shift ;;
+      -?*)   shift; case "$bare" in *" $o "*) ;; *) [ "$#" -eq 0 ] || shift ;; esac ;;
+      *)     break ;;
+    esac
+  done
+  _huginn_no_more "$usage" "$@"
+}
 
 # Reach huginn-appd, which listens on the HOST's loopback. The bearer token is
 # root-only on the host, so the call runs THERE (over the ssh alias) and only the
@@ -1521,7 +1550,16 @@ _huginn_tmux_instead() {
 # Read to the CLOSING quote, past escaped ones: a rename refusal names the
 # project "in quotes", and stopping at the first one cut the sentence off before
 # it said what to do. Then \" \\ \/ are unescaped. Plain BRE, no \| alternation.
+# A refused token is said as the server's tools say it: "unauthorized" alone names
+# neither what was wrong nor what to do.
 _huginn_appd_error() {
+  local code; code="$(_huginn_appd_http "$1")"
+  case "$code" in
+    401|403)
+      printf "Huginn refused the server's own token (HTTP %s%s)\n" "$code" "$([ "$code" != 401 ] || echo ' unauthorized')"
+      printf '        (check /etc/huginn-appd/token on the server against the one Huginn started with)\n'
+      return 0 ;;
+  esac
   printf '%s' "$1" | sed -n 's/.*"error"[[:space:]]*:[[:space:]]*"\(\([^"\\]*\\.\)*[^"\\]*\)".*/\1/p' \
     | sed -e 's/\\\(["\\/]\)/\1/g' -e "s/^\(tmux: \)\{0,1\}can.\{1,6\}t find session.*/no such session/"
 }
@@ -2341,8 +2379,8 @@ EOF
 # $1 = the verb as typed. Prints its block out of _huginn_help_body and returns
 # 0; returns 1 when the verb has no entry, so the caller falls through to its
 # normal dispatch (and a bare `huginn --help` is still the whole help).
-_huginn_verb_help() {
-  local v="$1"
+_huginn_verb_help() {   # $2 = a sub-verb: only its rows, or the whole entry when it has none
+  local v="$1" sub="${2:-}"
   # Aliases resolve to the spelling the help list uses, so `huginn st --help`
   # and `huginn status --help` are the same answer.
   case "$v" in
@@ -2355,14 +2393,15 @@ _huginn_verb_help() {
     cost|ccusage)      v=usage ;;
     enrol|enroll)      v=device ;;
   esac
-  _huginn_help_body | awk -v v="$v" '
+  case "$sub" in enrol|enroll) sub=on ;; *[!a-z]*) sub= ;; esac
+  _huginn_help_body | awk -v v="$v" -v s="$sub" '
     {
       if ($0 ~ /^[[:space:]]*$/)            { keep = 0 }
-      else if ($0 ~ /^  huginn([ ]|$)/)     { keep = ($2 == v) }
+      else if ($0 ~ /^  huginn([ ]|$)/)     { keep = ($2 == v); w = $3; gsub(/[][]/, "", w); mine = (s != "" && w == s) }
       else if ($0 ~ /^  [^ ]/)              { keep = 0 }
-      if (keep) { print; n++ }
+      if (keep) { all = all $0 "\n"; n++; if (mine) own = own $0 "\n" }
     }
-    END { exit (n ? 0 : 1) }
+    END { printf "%s", (own != "" ? own : all); exit (n ? 0 : 1) }
   ' || return 1
   echo
   echo "  (huginn help for everything else)"
@@ -2385,6 +2424,15 @@ huginn() {
       # person is standing there asking to be told something.
       [ "$1" = help ] || { echo "huginn: no help for '$1' - run 'huginn help' for the list of verbs" >&2; return 1; } ;;
   esac
+  # And one level deeper, `huginn core pair --help`, for the verbs that are this
+  # computer's own (what the server's tools take, they say themselves).
+  case "$1" in
+    core|device|enrol|enroll|local|setup|desktop|skills|doctor|console|pair-phone|uninstall)
+      local word
+      for word in "${@:2}"; do
+        case "$word" in --) break ;; -h|--help) _huginn_verb_help "$1" "$2"; return ;; esac
+      done ;;
+  esac
   case "$1" in
     "")
       # In a terminal a person is at, plain `huginn` is the console (the core
@@ -2403,6 +2451,7 @@ huginn() {
       # The SSH side of the install, for a machine that got huginn from the
       # desktop installer or a package: the core does it (huginn setup ssh).
       local core
+      [ "${2:-}" != ssh ] || _huginn_only_options 'setup ssh [--host HOST] [--user USER]' '' "${@:3}" || return 1
       if core="$(_huginn_core_bin)"; then
         "$core" setup "${@:2}"
       else
@@ -2412,6 +2461,7 @@ huginn() {
       ;;
     console)
       local core
+      _huginn_no_more console "${@:2}" || return 1
       if core="$(_huginn_core_bin)" && "$core" console --probe >/dev/null 2>&1; then
         "$core" console "${@:2}"
       else
@@ -2426,6 +2476,7 @@ huginn() {
       # this core is paired with (pair-phone [--json]). Not on Termux: no core
       # runs there.
       local core
+      [ "$1" != skills ] || _huginn_no_more 'skills [status|install|remove]' "${@:3}" || return 1
       if [ "$(uname -o 2>/dev/null)" != Android ] && core="$(_huginn_core_bin)"; then
         "$core" "$@"
       else
@@ -2575,6 +2626,7 @@ EOF
     uninstall) _huginn_uninstall "${@:2}" ;;
     desktop)
       local want=''
+      _huginn_no_more 'desktop [windows|linux|arch|portable|install|uninstall|update]' "${@:3}" || return 1
       case "${2:-}" in
         ''|both|all)             want='' ;;
         install)                 _huginn_desktop_install; return $? ;;

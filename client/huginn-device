@@ -218,6 +218,36 @@ function loadConf() {
 }
 
 /**
+ * --claude as a job can use it: the whole path of a program that can be run. One
+ * that is none was taken, and then every job failed. '' takes the setting away.
+ */
+function wholeClaude(given) {
+  const c = String(given).trim();
+  if (!c) return { path: '' };
+  const program = (p) => {
+    try {
+      if (!fs.statSync(p).isFile()) return false;
+      if (process.platform !== 'win32') fs.accessSync(p, fs.constants.X_OK);
+      return true;
+    } catch { return false; }
+  };
+  if (!/[\\/]/.test(c)) {
+    // A name alone is looked up as the terminal does; else it is a file here.
+    const ends = process.platform === 'win32' ? ['', '.exe', '.cmd', '.bat'] : [''];
+    for (const dir of (process.env.PATH || '').split(path.delimiter)) {
+      const hit = dir && ends.map((e) => path.join(dir, c + e)).find(program);
+      if (hit) return { path: path.resolve(hit) };
+    }
+  }
+  const whole = path.resolve(/^~(?=$|[\\/])/.test(c) ? os.homedir() + c.slice(1) : c);
+  if (program(whole)) return { path: whole };
+  let st = null;
+  try { st = fs.statSync(whole); } catch { /* not there */ }
+  if (!st) return { error: `there is no program ${whole}` };
+  return { error: st.isDirectory() ? `${whole} is a folder, not a program` : `${whole} is not a program that can be run` };
+}
+
+/**
  * `--flag value` AND `--flag=value`, with anything unrecognised refused.
  *
  * Refusing rather than ignoring is the whole point: a typo in a flag that
@@ -1747,7 +1777,11 @@ async function main() {
         }
       }
       if (f.name !== undefined) conf.name = f.name.trim();
-      if (f.claude !== undefined) conf.claude = f.claude;
+      if (f.claude !== undefined) {
+        const c = wholeClaude(f.claude);
+        if (c.error) { console.error(termSafe(`huginn-device on: --claude: ${c.error}. Nothing was changed.`)); process.exit(2); }
+        conf.claude = c.path;
+      }
       // ⚠ SAID OUT LOUD, because the two ends disagreed silently. `root` is the
       // cwd a run STARTS in and the policy matrix only honours it for `work`; an
       // `own` device starts in $HOME. It was accepted, stored and advertised to

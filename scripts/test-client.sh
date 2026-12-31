@@ -3199,7 +3199,7 @@ echo "[shells/8] the shells, windows and servers people have (scripts/test-clien
 # zsh, bash 3.2, a person's own aliases, 40 columns, no ssh set up, a server older
 # than the client, a word too many, completion in both clients. -attack: what goes
 # wrong around the bash client. -update: what `huginn update` may put in place, in both. -links: settings files that are links.
-for SH_T in test-client-shells test-client-shells-attack test-client-verbs test-client-update test-client-links; do
+for SH_T in test-client-shells test-client-shells-attack test-client-verbs test-client-core-verbs test-client-update test-client-links; do
   SH_OUT=$(bash "scripts/$SH_T.sh" 2>&1); SH_RC=$?
   SH_N=$(grep -c '^  ok ' <<<"$SH_OUT")
   if [ "$SH_RC" -eq 0 ] && [ "$SH_N" -gt 0 ]; then

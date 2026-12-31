@@ -309,7 +309,7 @@ read. Use both with the same care as an SSH shell on the server.
 | Command | What it does |
 |---|---|
 | `huginn help` (`?`, `/help`, `-h`, `--help`) | The full command list. |
-| `huginn <verb> --help`, `huginn help <verb>` | One verb's usage, answered locally: `huginn archive --help`, `huginn device --help`. |
+| `huginn <verb> --help`, `huginn help <verb>` | One verb's usage, answered locally: `huginn archive --help`, `huginn device --help`. `huginn core pair --help` and the like print that sub-verb's rows. |
 
 ## Shells and exit codes
 
