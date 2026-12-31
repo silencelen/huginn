@@ -76,7 +76,7 @@ test('what outlives the run, and what runs as another account, finds no other Cl
   const p = parent(t); fs.chmodSync(p, 0o711);
   const env = { ...process.env, TMPDIR: p };
   const late = path.join(p, 'late'); const go = path.join(p, 'go');
-  assert.equal(spawnSync('bash', [OWN, 'sh', '-c', `(while [ ! -e '${go}' ]; do sleep 0.05; done; command -v claude > '${late}.new'; mv '${late}.new' '${late}') > /dev/null 2>&1 & exit 0`], { env }).status, 0);
+  assert.equal(spawnSync('bash', [OWN, 'sh', '-c', '(while [ ! -e "$1" ]; do sleep 0.05; done; command -v claude > "$2.new"; mv "$2.new" "$2") > /dev/null 2>&1 & exit 0', 'sh', go, late], { env }).status, 0);
   assert.deepEqual(fs.readdirSync(p).filter((f) => f.startsWith('huginn-test.')), [], 'the folder of the run is gone');
   fs.writeFileSync(go, '');
   for (let i = 0; i < 200 && !fs.existsSync(late); i++) await new Promise((ok) => setTimeout(ok, 25));
