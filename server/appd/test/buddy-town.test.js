@@ -89,7 +89,7 @@ test('however many wait for a name that nobody can say anything about, the journ
 
 test('the name of a town is one line of plain words, whoever says it', () => {
   const [{ name, area, country }] = townsFrom({ results: [{ ...PARIS, name: ' Pa\u0000ris\n\u202egnp.exe', admin1: 'Île-de\t-France\u200b', country: 'Fra\u0301nce' }] });
-  assert.deepStrictEqual([name, area, country], ['Pa ris gnp.exe', 'Île-de -France', 'Fr\u00e1nce'.replace('\u00e1', 'á')]);
+  assert.deepStrictEqual([name, area, country], ['Pa ris gnp.exe', 'Île-de -France', 'Fr\u00e1nce']);
   assert.deepStrictEqual(townsFrom({ results: [{ ...PARIS, name: '\u202e\u0000 ' }] }), []);
 });
 

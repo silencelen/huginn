@@ -235,7 +235,10 @@ function movingIn({ season = 'summer', night = false, weather = null, pools = fa
  * town, or null.
  */
 function movingSheet(id, o = {}) {
-  const { size, foot, boards, clips } = SHEETS[id](o);
+  // Only what the table has of its own: every object also answers to `constructor`.
+  const sheet = Object.hasOwn(SHEETS, id) ? SHEETS[id] : null;
+  if (typeof sheet !== 'function') throw new TypeError(`nothing that moves is called ${id}`);
+  const { size, foot, boards, clips } = sheet(o);
   return { size, foot, ...framed(boards), clips };
 }
 

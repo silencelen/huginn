@@ -2398,7 +2398,7 @@ function createHub({
         return sendJson(res, 200, { n: number, placed: true });
       }
       if (number < 1 || number > st.outings.seq) return sendErr(res, 404, 'there is no such trip');
-      ({ left: leaves, home: comesHome, heard: hears })[is](number, t);
+      if (is === 'left') leaves(number, t); else if (is === 'home') comesHome(number, t); else hears(number, t);
       const ctx = context(t);
       const sky = skyOf(get(), ctx, t);
       return sendJson(res, 200, {

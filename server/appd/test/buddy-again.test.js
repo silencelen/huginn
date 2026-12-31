@@ -122,7 +122,7 @@ test('of its answer only what it was offered is taken, and its own words are cle
   assert.deepStrictEqual(read({ do: MIND.PASTIMES.reading, where: 'on the moon', say }), { does: 'reading', spot: null, house: null, says: say });
   for (const none of ['', 'I paint.', '{}', '{"do":"flying"}', '{"do":"skating on the pond"}', '{"do":7}', '[]']) assert.strictEqual(read(none), null, none);
   // What it says is one short line of its own; whatever speaks of the other side is not said.
-  assert.strictEqual(read({ do: 'walking about in the garden', say: 'Look at https://example.net/x now!' }).says.includes('example.net'), false);
+  assert.doesNotMatch(read({ do: 'walking about in the garden', say: 'Look at https://example.net/x now!' }).says, /example|https?:|\/x/);
   assert.strictEqual(read({ do: 'walking about in the garden', say: 'The server is under load, so I walk.' }).says, null);
   assert.ok(read({ do: 'walking about in the garden', say: 'x'.repeat(30).concat(' ').repeat(9) }).says.length <= A.SAY_MAX);
   for (const say2 of [undefined, null, 7, {}, '']) assert.strictEqual(read({ do: 'walking about in the garden', say: say2 }).says, null);

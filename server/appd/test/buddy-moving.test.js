@@ -8,7 +8,8 @@ const { THINGS } = require('../lib/buddy/mind');
 const { garden, PLACES, SAILS, LAND } = require('../lib/buddy/garden');
 const { meadow } = require('../lib/buddy/meadow');
 const { Scene } = require('../lib/buddy/drawn');
-const { SEASONS } = require('../lib/buddy/land');
+const { SEASONS, DAY } = require('../lib/buddy/land');
+const { thought, found } = require('../lib/buddy/thoughts');
 const { EVERY, SOME } = require('./fixtures/buddy-skies');
 
 const FULL = { library: 2, 'art-museum': 2, 'music-hall': 2, 'travel-museum': 2 };
@@ -173,4 +174,12 @@ test('in a still picture of that the mill has its sails and the boats are on the
   assert.ok(has(p, 'sails', p.stand + SAILS[0] - 430, p.turf + SAILS[1] - 210));
   const land = garden({});
   assert.ok(!has(land, 'sails', ...SAILS), 'where it moves it is not in the picture as well');
+});
+
+test('a name every object answers to is no picture', () => {
+  for (const id of ['constructor', 'toString', '__proto__', 'hasOwnProperty', '', 'nothing']) {
+    assert.throws(() => movingSheet(id), { name: 'TypeError', message: `nothing that moves is called ${id}` });
+    assert.throws(() => thought(id), { name: 'TypeError', message: `there is no picture called ${id}` });
+    assert.throws(() => found(id, DAY, false), { name: 'TypeError', message: `there is no picture called ${id}` });
+  }
 });

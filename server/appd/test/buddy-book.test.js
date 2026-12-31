@@ -856,7 +856,7 @@ test('a diary that is damaged comes from its copy, and both are kept as they wer
       assert.deepStrictEqual([r.status, r.body.error], [503, 'the buddy is off: its files could not be read; the server log says which'], f);
       assert.ok(await w.hub.flush(SLOW_DISK_MS));
       assert.deepStrictEqual([listing(dataDir), fs.readFileSync(file(dataDir, f), 'utf8')], [before, newer]);
-      assert.match(w.logs.join('\n'), new RegExp(`${f.replace(/\./g, '\\.')} was written by a newer huginn`));
+      assert.ok(w.logs.join('\n').includes(`${f} was written by a newer huginn`), w.logs.join('\n'));
     } finally { await w.close(); }
   }
 });

@@ -77,7 +77,8 @@ test('renamed at the terminal while it is copied: it is archived under that name
 
 test('a hundred archivings and forty that were called off: no handle, no timer, no file stays', async (t) => {
   const w = world('lrh'); const { r } = w; w.put('go');
-  fs.writeFileSync(w.at('dump.js'), `process.on('SIGUSR2', () => { if (global.gc) global.gc(); const n = {}; for (const x of process.getActiveResourcesInfo()) n[x] = (n[x] || 0) + 1; require('node:fs').writeFileSync(${JSON.stringify(w.at('dump'))}, JSON.stringify({ n, fds: require('node:fs').readdirSync('/proc/self/fd').length, heap: Math.round(process.memoryUsage().heapUsed / 1e6) })); });`);
+  fs.writeFileSync(w.at('dump.js'), `process.on('SIGUSR2', () => { if (global.gc) global.gc(); const n = {}; for (const x of process.getActiveResourcesInfo()) n[x] = (n[x] || 0) + 1; require('node:fs').writeFileSync(process.env.DUMP_TO, JSON.stringify({ n, fds: require('node:fs').readdirSync('/proc/self/fd').length, heap: Math.round(process.memoryUsage().heapUsed / 1e6) })); });`);
+  w.env.DUMP_TO = w.at('dump');
   w.env.NODE_OPTIONS += ` --require ${w.at('dump.js')} --expose-gc`;
   const dump = async () => { w.take('dump'); r.daemon.kill('SIGUSR2'); return JSON.parse(await r.until('its numbers', () => w.has('dump') && fs.readFileSync(w.at('dump'), 'utf8'))); };
   try {

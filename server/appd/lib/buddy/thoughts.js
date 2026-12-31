@@ -33,6 +33,13 @@ function drawn(wide, tall, draw, line = T.line) {
   return b;
 }
 
+/** What [table] draws under the name [id], and only what it has of its own: every object also answers to `constructor`. */
+function drawerOf(table, id) {
+  const draw = Object.hasOwn(table, id) ? table[id] : null;
+  if (typeof draw !== 'function') throw new TypeError(`there is no picture called ${id}`);
+  return draw;
+}
+
 /** So wide and high is each thought at most: what a cloud has room for. */
 const SIDE = 26;
 
@@ -136,7 +143,7 @@ const THOUGHTS = Object.freeze({
   },
 });
 /** The picture of a thought, by its name: a board. */
-const thought = (id) => drawn(SIDE, SIDE, THOUGHTS[id]);
+const thought = (id) => drawn(SIDE, SIDE, drawerOf(THOUGHTS, id));
 
 /** Things that stand in the garden, in the colours [t] of its hour: on a board that is this large, with their foot here. */
 const GROUND = 38;
@@ -191,6 +198,9 @@ const FOUND = Object.freeze({
   },
 });
 /** Something it has found, in the colours [t]: a board, and the pixel of it that is on the ground. */
-const found = (id, t, night) => drawn(GROUND, GROUND, (b) => FOUND[id](b, { ...t, night }, ...FOOT, night), t.line);
+function found(id, t, night) {
+  const draw = drawerOf(FOUND, id);
+  return drawn(GROUND, GROUND, (b) => draw(b, { ...t, night }, ...FOOT, night), t.line);
+}
 
 module.exports = { THOUGHTS, FOUND, FOUND_FOOT: FOOT, thought, found };
