@@ -1,0 +1,5 @@
+#!/bin/sh
+# The Claude Code of a test run that has ended (own-tmp.sh): what outlives it finds this one, and never the one of this machine.
+[ "$1" = --version ] && { echo "2.1.360 (Claude Code)"; exit 0; }
+echo "a test that has outlived its run started Claude Code; refused" >&2
+exit 1
