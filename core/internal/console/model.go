@@ -177,6 +177,7 @@ type model struct {
 	asksBusy, asksOwed bool          // as liveBusy and liveOwed (loadAsks)
 	beating            bool          // a beat is on its way (seen.go)
 	turn               time.Duration // writeFor; nothing where a test has no renderer
+	frames             *tea.Frames   // which of them the terminal has; nil where a test has no program
 
 	filter    map[screen]string // kept `/` filters, per screen
 	filtering *textinput.Model  // the `/` field while it has focus
@@ -389,7 +390,7 @@ func (m *model) back() bool {
 }
 
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	m.q.passes(m.turn)
+	m.q.passes(m.turn, m.frames)
 	if _, ok := msg.(tea.KeyMsg); ok {
 		m.keyAt = time.Now()
 	}

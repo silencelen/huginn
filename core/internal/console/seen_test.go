@@ -113,6 +113,37 @@ func TestReadIsWhatWasWritten(t *testing.T) {
 	nothing(t, "nobody pressed a number", s)
 }
 
+// A machine with no time to spare: the renderer comes to a frame long after it
+// was made. What it has not come to has not been read, however many keys came.
+func TestALateRendererMakesNothingRead(t *testing.T) {
+	const n = 60
+	s := newStandIn(t)
+	s.set(notesAsk, asks(bash("q1", manyLines(n), "")))
+	m := s.open(80, 24)
+	m.turn = writeFor
+	g := newGlass(t, 80, 24)
+	early := make(chan string, 1)
+	p := runs(t, g, watched{m, func(m *model, _ tea.Msg) {
+		for i := range min(m.q.seenTo-1, n) { // the first row is a heading
+			if line := fmt.Sprintf("step-%03d", i); !g.hasWritten(line) && len(early) == 0 {
+				early <- line
+			}
+		}
+	}}, tea.WithFPS(2))
+	p.Send(key("w"))
+	awaits(t, "the question", func() bool { return g.hasWritten("step-000") })
+	for range 12 {
+		p.Send(key("pgdown"))
+		time.Sleep(writeFor + 20*time.Millisecond)
+	}
+	select {
+	case line := <-early:
+		t.Errorf("%s is taken for read, and was not written yet", line)
+	default:
+	}
+	nothing(t, "nobody pressed a number", s)
+}
+
 // A terminal at the end of a slow line: the frame with the question is still on
 // its way when the number is pressed, and the time it takes is no time to read.
 func TestASlowTerminalGivesNoTimeToRead(t *testing.T) {
@@ -126,15 +157,17 @@ func TestASlowTerminalGivesNoTimeToRead(t *testing.T) {
 		if k, ok := msg.(tea.KeyMsg); ok && k.String() == "1" {
 			pressed <- m.q.sending
 		}
-	}}, append(onScreen(), tea.WithOutput(g), tea.WithInput(nil), tea.WithoutSignalHandler())...)
+	}}, append(m.onScreen(), tea.WithOutput(g), tea.WithInput(nil), tea.WithoutSignalHandler())...)
 	over := make(chan error, 1)
 	go func() { _, err := p.Run(); over <- err }()
 	t.Cleanup(func() { p.Quit(); <-over })
 	p.Send(tea.WindowSizeMsg{Width: 80, Height: 24})
 	awaits(t, "the first screen", func() bool { return g.hasWritten("needs you") })
 	g.hold.Lock()
-	p.Send(key("w"))
-	go p.Send(key("1")) // it waits with the program
+	go func() { // both wait with the program, which may be at the terminal already
+		p.Send(key("w"))
+		p.Send(key("1"))
+	}()
 	time.Sleep(settleFor + calmFor)
 	g.hold.Unlock()
 	if <-pressed {
@@ -235,7 +268,7 @@ func TestAPasteAnswersNothing(t *testing.T) {
 		if k, ok := msg.(tea.KeyMsg); ok {
 			seen <- k.String()
 		}
-	}}, append(onScreen(), tea.WithOutput(g), tea.WithInput(in), tea.WithoutSignalHandler())...)
+	}}, append(m.onScreen(), tea.WithOutput(g), tea.WithInput(in), tea.WithoutSignalHandler())...)
 	over := make(chan error, 1)
 	go func() { _, err := p.Run(); over <- err }()
 	t.Cleanup(func() { p.Quit(); close(in); <-over })

@@ -61,6 +61,9 @@ type standardRenderer struct {
 
 	// huginn: how a line becomes another one (WithLineDiff)
 	lineDiff func(was, is string) (string, bool)
+
+	// huginn: which frame the terminal has (WithFrames)
+	frames *Frames
 }
 
 // newRenderer creates a new renderer. Normally you'll want to initialize it
@@ -164,6 +167,7 @@ func (r *standardRenderer) listen() {
 func (r *standardRenderer) flush() {
 	r.mtx.Lock()
 	defer r.mtx.Unlock()
+	defer r.frames.wrote() // huginn: also where there is nothing to do, since the terminal has it already
 
 	if r.buf.Len() == 0 || r.buf.String() == r.lastRender {
 		// Nothing to do.
@@ -329,6 +333,7 @@ func (r *standardRenderer) lastLinesRendered() int {
 func (r *standardRenderer) write(s string) {
 	r.mtx.Lock()
 	defer r.mtx.Unlock()
+	r.frames.gave() // huginn
 	r.buf.Reset()
 
 	// If an empty string was passed we should clear existing output and

@@ -529,7 +529,7 @@ func idleNote(lk Lock, actWhileLocked bool) string {
 }
 
 func short(err error) string {
-	s := err.Error()
+	s := appd.Plain(err)
 	if r := []rune(s); len(r) > 160 {
 		return string(r[:160]) + "…"
 	}

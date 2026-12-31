@@ -1,6 +1,6 @@
  (!> huginn  ›  sessions                          host nest · core 2.3.0 · live
                                                                                
-  › ▲ notes                    Release notes                                   
+  › ▲ notes                    Bash: npm test -- --watch=fals…                 
                                                                                
   notes  ▲ needs you                                                           
     Bash: npm test -- --watch=false && npm run build                           

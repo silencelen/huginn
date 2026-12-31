@@ -1,9 +1,9 @@
 # bubbletea v1.3.10, patched for huginn
 
 A copy of github.com/charmbracelet/bubbletea v1.3.10 (MIT, see LICENSE), wired
-in by the `replace` in core/go.mod, with FOUR changes: its `tea_init.go` is left
-out, it has one more option, `WithLineDiff`, it says the column again beside signs
-of an unsure width, and it knows lines that have wrapping off.
+in by the `replace` in core/go.mod, with FIVE changes: its `tea_init.go` is left
+out, it has two more options, `WithLineDiff` and `WithFrames`, it says the column
+again beside signs of an unsure width, and it knows lines that have wrapping off.
 
 ## No query of the terminal at start
 
@@ -35,6 +35,19 @@ nothing is different.
 It is the option in options.go, a field in tea.go that `Run` hands to the
 renderer, and a field and a block in `flush` in standard_renderer.go; each is
 marked `huginn`.
+
+## `WithFrames`
+
+A key may answer a question only once the terminal has the whole of it
+(internal/console/seen.go), and a frame that `View` has returned is not written
+yet: the renderer comes to it when its turn is, on a busy machine late. This
+option counts the frames that the renderer is given and says up to which one the
+terminal has them. Without it nothing is different.
+
+It is the option and its type in options.go, a field in tea.go that `Run` hands to
+the renderer, and a field and one line each in `write` and `flush` in
+standard_renderer.go; each is marked `huginn`. The test is
+TestALateRendererMakesNothingRead in internal/console/seen_test.go.
 
 ## Signs of an unsure width
 

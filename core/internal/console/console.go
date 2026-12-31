@@ -22,7 +22,8 @@ func Run(o Options) error {
 	o.ground = terminalGround()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	p := tea.NewProgram(newModel(ctx, o), onScreen()...)
+	m := newModel(ctx, o)
+	p := tea.NewProgram(m, m.onScreen()...)
 	if _, err := p.Run(); err != nil {
 		return fmt.Errorf("console: %w", err)
 	}
@@ -33,4 +34,10 @@ func Run(o Options) error {
 // but the buddy has moved in a line, only the cells that are new (patch).
 func onScreen() []tea.ProgramOption {
 	return []tea.ProgramOption{tea.WithAltScreen(), tea.WithLineDiff(patch)}
+}
+
+// onScreen is the same, and has the model told which of its frames are there.
+func (m *model) onScreen() []tea.ProgramOption {
+	m.frames = &tea.Frames{}
+	return append(onScreen(), tea.WithFrames(m.frames))
 }

@@ -28,12 +28,16 @@ func (s slides) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 // runs is a program whose terminal is g, as console.Run starts it.
-func runs(t *testing.T, g *glass, m tea.Model) *tea.Program {
+func runs(t *testing.T, g *glass, m tea.Model, more ...tea.ProgramOption) *tea.Program {
 	t.Helper()
-	if m, ok := m.(*model); ok {
-		m.turn = writeFor
+	on := onScreen()
+	switch m := m.(type) {
+	case *model:
+		m.turn, on = writeFor, m.onScreen()
+	case watched:
+		on = m.model.onScreen()
 	}
-	p := tea.NewProgram(m, append(onScreen(), tea.WithOutput(g), tea.WithInput(nil), tea.WithoutSignalHandler())...)
+	p := tea.NewProgram(m, append(append(on, tea.WithOutput(g), tea.WithInput(nil), tea.WithoutSignalHandler()), more...)...)
 	over := make(chan error, 1)
 	go func() { _, err := p.Run(); over <- err }()
 	t.Cleanup(func() { p.Quit(); <-over })

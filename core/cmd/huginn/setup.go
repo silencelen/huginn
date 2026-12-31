@@ -39,7 +39,7 @@ func setup(args []string) int {
 	fs := flag.NewFlagSet("setup ssh", flag.ContinueOnError)
 	host := fs.String("host", "", "the huginn host's address (default: the host this core is paired with); an existing 'Host huginn' entry is pointed at it")
 	user := fs.String("user", envOr("HUGINN_USER", "root"), "the ssh user on the host")
-	if err := fs.Parse(args[1:]); err != nil {
+	if !parseFlags(fs, args[1:], setupUse) {
 		return 2
 	}
 	home, _ := os.UserHomeDir()

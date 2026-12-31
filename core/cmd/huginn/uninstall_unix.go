@@ -64,6 +64,16 @@ func removeDesktop(t *tally, home string) {
 		os.Remove(a)
 		t.gone(a)
 	}
+	// Not while a package still brings the app.
+	if !fileExists(filepath.Join(data, "applications", "huginn-desktop-kt.desktop")) && !fileExists("/usr/share/applications/huginn-desktop-kt.desktop") {
+		for _, m := range []string{filepath.Join(conf, "mimeapps.list"), filepath.Join(data, "applications", "mimeapps.list")} {
+			if hit, err := dropLinkHandler(m); err != nil {
+				t.stays("the huginn:// entry in " + m + " - " + err.Error())
+			} else if hit {
+				t.gone("the huginn:// entry in " + m)
+			}
+		}
+	}
 }
 
 // desktopPresent: any part of Huginn Desktop is on this machine.

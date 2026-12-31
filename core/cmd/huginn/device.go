@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/silencelen/huginn/core/internal/appd"
 	"github.com/silencelen/huginn/core/internal/daemon"
 	"github.com/silencelen/huginn/core/internal/policy"
 	"github.com/silencelen/huginn/core/internal/runner"
@@ -29,7 +29,7 @@ func deviceOn(args []string) int {
 	claude := fs.String("claude", "", "path to claude")
 	awl := fs.Bool("act-while-locked", false, "keep act mode while the screen is locked")
 	noAwl := fs.Bool("no-act-while-locked", false, "withdraw act mode while locked (default)")
-	if err := fs.Parse(args); err != nil {
+	if !parseFlags(fs, args, deviceOnUse) {
 		return 2
 	}
 	on := true
@@ -54,7 +54,12 @@ func deviceOn(args []string) int {
 		in.Name = name
 	}
 	if set("claude") {
-		in.Claude = claude
+		whole, err := wholeClaude(*claude)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "huginn device on: "+err.Error()+". Nothing was changed.")
+			return 2
+		}
+		in.Claude = &whole
 	}
 	if *awl && *noAwl {
 		fmt.Fprintln(os.Stderr, "pick one of --act-while-locked / --no-act-while-locked")
@@ -66,7 +71,7 @@ func deviceOn(args []string) int {
 	}
 	var v daemon.DeviceView
 	if _, err := call(http.MethodPatch, "/core/device", in, &v); err != nil {
-		fmt.Fprintln(os.Stderr, "huginn device on: "+err.Error())
+		fmt.Fprintln(os.Stderr, "huginn device on: "+coreSays(err))
 		return 1
 	}
 	v = awaitConfirmed(v)
@@ -83,15 +88,7 @@ func wholeRoot(root string) (string, error) {
 	if r == "" {
 		return "", nil
 	}
-	// The shell does this one, but not in --root=~/x and not in quotes.
-	if r == "~" || strings.HasPrefix(r, "~/") || strings.HasPrefix(r, "~"+string(filepath.Separator)) {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
-		r = filepath.Join(home, r[1:])
-	}
-	whole, err := filepath.Abs(r)
+	whole, err := ownPath(r)
 	if err != nil {
 		return "", fmt.Errorf("--root %q cannot be worked out, because the folder this terminal is in is gone; go to another one, or give the whole path", root)
 	}
@@ -144,7 +141,7 @@ func printConfirmed(v daemon.DeviceView) {
 		if why == "" {
 			why = v.Status.Note
 		}
-		fmt.Printf("Saved here, but huginn has not confirmed it yet: %s. Huginn core sends it again by itself; look with: huginn device\n", strings.TrimRight(why, "."))
+		fmt.Printf("Saved here, but huginn has not confirmed it yet: %s. Huginn core sends it again by itself; look with: huginn device\n", strings.TrimRight(appd.PlainText(why), "."))
 	}
 }
 
@@ -165,7 +162,7 @@ func deviceOff() int {
 	off := false
 	var v daemon.DeviceView
 	if _, err := call(http.MethodPatch, "/core/device", daemon.DeviceSettings{Enabled: &off}, &v); err != nil {
-		fmt.Fprintln(os.Stderr, "huginn device off: "+err.Error())
+		fmt.Fprintln(os.Stderr, "huginn device off: "+coreSays(err))
 		return 1
 	}
 	fmt.Println("Turned off. This computer is taken off your server, as soon as the server can be reached.")
@@ -176,7 +173,7 @@ func deviceOff() int {
 func deviceStatus() int {
 	var v daemon.DeviceView
 	if _, err := call(http.MethodGet, "/core/device", nil, &v); err != nil {
-		fmt.Fprintln(os.Stderr, "huginn device: the core is not running ("+err.Error()+")")
+		fmt.Fprintln(os.Stderr, "huginn device: "+coreSays(err))
 		return 1
 	}
 	printDevice(v)
@@ -194,7 +191,7 @@ func printDevice(v daemon.DeviceView) {
 		return *p
 	}
 	on := c.Enabled != nil && *c.Enabled
-	fmt.Printf("  device:  %s  (%s)\n", map[bool]string{true: "on", false: "off"}[on], s.Note)
+	fmt.Printf("  device:  %s  (%s)\n", map[bool]string{true: "on", false: "off"}[on], appd.PlainText(s.Note))
 	if on || s.DeviceID != "" {
 		fmt.Printf("           name %s · scope %s · root %s · act while locked %v\n", str(c.Name), str(c.Scope), str(c.Root),
 			c.ActWhileLocked != nil && *c.ActWhileLocked)
@@ -202,7 +199,7 @@ func printDevice(v daemon.DeviceView) {
 			fmt.Printf("           id %s · enrolled %v · busy %v · %s\n", s.DeviceID, s.Enrolled, s.Busy, lockWords(s.Locked, s.LockKnown))
 		}
 		if s.RowError != "" {
-			fmt.Printf("           the last change has not reached huginn: %s\n", s.RowError)
+			fmt.Printf("           the last change has not reached huginn: %s\n", appd.PlainText(s.RowError))
 		}
 		for _, w := range v.Warnings {
 			fmt.Println("  NOTE:    " + w)

@@ -24,31 +24,44 @@ func main() {
 		usage()
 		os.Exit(2)
 	}
-	switch os.Args[1] {
+	os.Exit(run(os.Args[1:]))
+}
+
+// run is one verb with its words, and gives the exit code.
+func run(args []string) int {
+	if helpAsked(args) {
+		printHelp(os.Stdout, args)
+		return 0
+	}
+	if refuseWords(args) {
+		return 2
+	}
+	switch args[0] {
 	case "version", "--version":
 		fmt.Printf("(o> huginn %s (core proto %s)\n", version.Version, version.Proto)
+		return 0
 	case "device":
-		os.Exit(device(os.Args[2:]))
+		return device(args[1:])
 	case "core":
-		os.Exit(core(os.Args[2:]))
+		return core(args[1:])
 	case "console":
-		os.Exit(runConsole(os.Args[2:]))
+		return runConsole(args[1:])
 	case "uninstall":
-		os.Exit(uninstall(os.Args[2:]))
+		return uninstall(args[1:])
 	case "setup":
-		os.Exit(setup(os.Args[2:]))
+		return setup(args[1:])
 	case "doctor":
-		os.Exit(doctorCmd(os.Args[2:]))
+		return doctorCmd(args[1:])
 	case "skills":
-		os.Exit(skillsCmd(os.Args[2:]))
+		return skillsCmd(args[1:])
 	case "pair-phone":
-		os.Exit(pairPhone(os.Args[2:], os.Stdout, os.Stderr))
+		return pairPhone(args[1:], os.Stdout, os.Stderr)
 	default:
-		if code, ok := forwardToClient(os.Args[1:]); ok {
-			os.Exit(code)
+		if code, ok := forwardToClient(args); ok {
+			return code
 		}
 		usage()
-		os.Exit(2)
+		return 2
 	}
 }
 

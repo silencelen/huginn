@@ -238,6 +238,39 @@ func WithFPS(fps int) ProgramOption {
 	}
 }
 
+// Frames counts the frames of a program: those that View has returned and the
+// renderer was given, and how far of them the terminal has got. huginn's, not
+// upstream's.
+type Frames struct{ given, written atomic.Uint64 }
+
+// Given is the number of the newest frame that the renderer has.
+func (f *Frames) Given() uint64 { return f.given.Load() }
+
+// Written is the number of the newest frame that the terminal has: written to
+// it, to the end, or the same as what stands there. A frame that a newer one
+// took the place of before its turn came is skipped.
+func (f *Frames) Written() uint64 { return f.written.Load() }
+
+// Both are called by the renderer, one at a time (its mtx).
+func (f *Frames) gave() {
+	if f != nil {
+		f.given.Add(1)
+	}
+}
+
+func (f *Frames) wrote() {
+	if f != nil {
+		f.written.Store(f.given.Load())
+	}
+}
+
+// WithFrames has the program count its frames in f.
+func WithFrames(f *Frames) ProgramOption {
+	return func(p *Program) {
+		p.frames = f
+	}
+}
+
 // WithLineDiff lets the program say how a line that is on the screen becomes
 // another one. fn gets the line as it is and as it is to be, and returns what to
 // write with the cursor at its start; false has the line written whole, as every

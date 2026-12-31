@@ -18,13 +18,13 @@ import (
 //
 // A frame that View has returned is not written yet: the program calls View
 // after every key, and its renderer writes the newest one sixty times a second.
-// So a burst of keys has frames that nobody will ever see. How far the newest
-// one has come is told by the messages that come after it (passes).
+// So a burst of keys has frames that nobody will ever see. Which one the
+// terminal has is told by the renderer (tea.WithFrames; passes).
 
 const (
 	settleFor = 700 * time.Millisecond // a text stands that long before it is answered
 	calmFor   = 400 * time.Millisecond // and that long after a key, or in another place
-	writeFor  = 40 * time.Millisecond  // in it the renderer has begun with the newest frame
+	writeFor  = 40 * time.Millisecond  // so often it is looked whether the terminal has the newest frame
 )
 
 // shown is what of a question a frame has: its rows from from to end, of n.
@@ -38,7 +38,7 @@ type shown struct {
 // How far a frame has come.
 const (
 	isDrawn   = iota
-	isDue     // the renderer has begun with it, and may be still at it
+	isDue     // the renderer has it, and may be still at it
 	isWritten // the terminal has it
 )
 
@@ -49,9 +49,10 @@ type seen struct {
 
 	since  time.Time // when the newest one was made
 	way    int
-	fresh  bool // its text was not in the one before
-	seenTo int  // up to there every row has been written
-	all    bool // every row has
+	frame  uint64 // the number of the newest one, once the renderer has it
+	fresh  bool   // its text was not in the one before
+	seenTo int    // up to there every row has been written
+	all    bool   // every row has
 	openAt time.Time
 }
 
@@ -65,31 +66,40 @@ func (q *seen) drew() {
 }
 
 // passes: a message has come. Between any two of them the program hands the
-// newest frame to the renderer, and is held up there for as long as that is
-// still writing the one before. So once its time to begin is over, the message
-// after the next frame is one that came after the end of the writing, however
-// slow the terminal is.
-func (q *seen) passes(turn time.Duration) {
+// newest frame to the renderer. So the first one after a frame was made tells
+// its number, and any later one whether the terminal has got that far.
+//
+// Without frames, in a test that has no program, turn is the time that takes.
+func (q *seen) passes(turn time.Duration, frames *tea.Frames) {
+	if q.now.card == nil || q.way == isWritten {
+		return
+	}
 	switch {
-	case q.now.card == nil || q.way == isWritten:
+	case frames != nil:
+		if q.way == isDrawn {
+			q.frame, q.way = frames.Given(), isDue
+		}
+		if frames.Written() < q.frame {
+			return
+		}
 	case q.way == isDrawn:
 		if time.Since(q.since) >= turn {
 			q.way = isDue
 		}
-	default:
-		q.way = isWritten
-		was := q.last
-		was.marks = q.now.marks // a key set them that this page has taken
-		if q.fresh || !q.all && q.now.end > q.seenTo {
-			q.wait(settleFor)
-		} else if was != q.now {
-			q.wait(calmFor)
-		}
-		if q.last, q.fresh = q.now, false; q.now.from <= q.seenTo {
-			q.seenTo = max(q.seenTo, q.now.end)
-		}
-		q.all = q.all || q.seenTo >= q.now.n
+		return
 	}
+	q.way = isWritten
+	was := q.last
+	was.marks = q.now.marks // a key set them that this page has taken
+	if q.fresh || !q.all && q.now.end > q.seenTo {
+		q.wait(settleFor)
+	} else if was != q.now {
+		q.wait(calmFor)
+	}
+	if q.last, q.fresh = q.now, false; q.now.from <= q.seenTo {
+		q.seenTo = max(q.seenTo, q.now.end)
+	}
+	q.all = q.all || q.seenTo >= q.now.n
 }
 
 // wait keeps the question closed for d from now on.
@@ -122,7 +132,7 @@ func (m *model) beats(msg tea.Msg) tea.Cmd {
 	}
 	m.beating = true
 	d := m.turn + m.turn/4
-	if m.q.way == isDue {
+	if m.q.way == isDue && m.frames == nil {
 		d = 0
 	}
 	return func() tea.Msg { time.Sleep(d); return beat{} }

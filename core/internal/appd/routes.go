@@ -319,7 +319,7 @@ func (c *Client) note(i int, gen uint64, err error) {
 	} else {
 		changed = true
 		h.LastFailAt = now
-		h.LastError = err.Error()
+		h.LastError = Plain(err)
 	}
 	snap := *h
 	snap.Active = i == c.active

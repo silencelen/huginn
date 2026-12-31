@@ -196,6 +196,9 @@ type Program struct {
 	// huginn: how a line becomes another one (WithLineDiff)
 	lineDiff func(was, is string) (string, bool)
 
+	// huginn: counts the frames (WithFrames)
+	frames *Frames
+
 	// mouseMode is true if the program should enable mouse mode on Windows.
 	mouseMode bool
 }
@@ -648,6 +651,7 @@ func (p *Program) Run() (returnModel Model, returnErr error) {
 		p.renderer = newRenderer(p.output, p.startupOptions.has(withANSICompressor), p.fps)
 		if r, ok := p.renderer.(*standardRenderer); ok {
 			r.lineDiff = p.lineDiff // huginn
+			r.frames = p.frames     // huginn
 		}
 	}
 

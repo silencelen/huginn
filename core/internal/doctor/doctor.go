@@ -484,7 +484,7 @@ func (r *report) routes() {
 			}
 			lat, err := r.p.DialTCP(hostport, dialTimeout)
 			if err != nil {
-				r.add(id, "route", Fail, raw+": "+oneLine(err.Error()), "is Huginn running on this computer? systemctl status huginn-appd")
+				r.add(id, "route", Fail, raw+": "+oneLine(appd.Plain(err)), "is Huginn running on this computer? systemctl status huginn-appd")
 				continue
 			}
 			r.add(id, "route", Warn, fmt.Sprintf("%s answers in %s; plain http, so nothing proves who answers (only HUGINN_APPD_PLAINTEXT=local allows it)", raw, ms(lat)), "")
@@ -497,7 +497,7 @@ func (r *report) routes() {
 		fp, lat, err := r.p.DialTLS(hostport, dialTimeout)
 		switch {
 		case err != nil:
-			r.add(id, "route", Fail, raw+": "+oneLine(err.Error()), "is the server up and reachable from this network (VPN)? huginn core route shows what the core sees")
+			r.add(id, "route", Fail, raw+": "+oneLine(appd.Plain(err)), "is the server up and reachable from this network (VPN)? huginn core route shows what the core sees")
 		case len(pins) == 0:
 			r.add(id, "route", Warn, fmt.Sprintf("%s answers in %s%s, but no certificate has been proved yet", raw, ms(lat), active), "huginn core pair --url "+raw+" proves it with the token")
 		case slices.Contains(pins, fp):
@@ -536,7 +536,7 @@ func (r *report) server() {
 			"pair again with the server's token: huginn core pair --url "+r.core.URL)
 		return
 	} else if err != nil {
-		r.add("server.status", "server", Fail, "the server did not answer through huginn core: "+oneLine(err.Error()),
+		r.add("server.status", "server", Fail, "the server did not answer through huginn core: "+oneLine(appd.PlainText(err.Error())),
 			"huginn core route (which address is active); on the server: systemctl status huginn-appd")
 		return
 	}

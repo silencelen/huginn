@@ -298,7 +298,11 @@ func (m *model) sessionsView() string {
 	for i := start; i < len(vis) && i < start+listRows; i++ {
 		s := vis[i]
 		meta := t.dim.Render(pad(s.LiveModel, 10) + " " + pad(ago(s.ActivityAt), 4))
-		row := t.glyph(s.state()) + " " + pad(t.text.Render(s.Name), nameW) + " " + pad(t.dim.Render(firstLine(s)), m.w-nameW-25) + " " + meta
+		beside := firstLine(s)
+		if s.state() == stNeeds {
+			beside = m.asksInShort(s)
+		}
+		row := t.glyph(s.state()) + " " + pad(t.text.Render(s.Name), nameW) + " " + pad(t.dim.Render(beside), m.w-nameW-25) + " " + meta
 		mark := "  "
 		if i == cur {
 			mark = t.key.Render(t.cursor()) + " "

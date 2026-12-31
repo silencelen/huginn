@@ -291,7 +291,7 @@ func coreInstall(args []string) int {
 	trayOn := fs.Bool("tray", false, "Linux: start the tray at login even when this shell has no graphical session (an ssh shell)")
 	noTray := fs.Bool("no-tray", false, "do not start the tray at login")
 	report := fs.String("report", "", "write the outcome as records to this file instead of the terminal (the PowerShell client's elevated step)")
-	if err := fs.Parse(args); err != nil {
+	if !parseFlags(fs, args, installUse) {
 		return 2
 	}
 	u := ui.New()
@@ -609,7 +609,7 @@ func coreStatus() int {
 		Device                                               daemon.DeviceView
 	}
 	if _, err := call(http.MethodGet, "/core/status", nil, &st); err != nil {
-		fmt.Println("huginn core: not running (" + err.Error() + ")")
+		fmt.Println("huginn core: " + strings.TrimPrefix(coreSays(err), "huginn core is "))
 		printServiceStatus()
 		return 1
 	}
@@ -656,7 +656,7 @@ func printServiceStatus() {
 func corePair(args []string) int {
 	fs := flag.NewFlagSet("core pair", flag.ContinueOnError)
 	url := fs.String("url", "", "the server's address, e.g. https://192.168.1.20:8787")
-	if err := fs.Parse(args); err != nil {
+	if !parseFlags(fs, args, pairUse) {
 		return 2
 	}
 	if *url == "" {
@@ -685,7 +685,7 @@ func corePair(args []string) int {
 	}
 	var out map[string]string
 	if code, err := call(http.MethodPost, "/core/pair", daemon.Pair{URL: *url, Token: tok}, &out); err != nil {
-		fmt.Fprintln(os.Stderr, "huginn core pair: "+err.Error())
+		fmt.Fprintln(os.Stderr, "huginn core pair: "+strings.TrimSuffix(coreSays(err), startIt))
 		if code == 0 { // the core itself did not answer; with a code it is running, and has said why
 			fmt.Fprintln(os.Stderr, "(huginn core must be running: huginn core start, or huginn core install)")
 		}

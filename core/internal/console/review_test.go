@@ -279,12 +279,12 @@ func TestReviewTheWayBackHasNoEmptyPage(t *testing.T) {
 func TestReviewAServerThatSaysWhyIsNotSilent(t *testing.T) {
 	s := newStandIn(t)
 	m := s.open(100, 30)
-	s.set("GET /v1/sessions", `{"error":"tmux is not answering right now"}`, http.StatusServiceUnavailable)
+	s.set("GET /v1/sessions", `{"error":"the sessions on the server do not answer right now. Try again in a moment"}`, http.StatusServiceUnavailable)
 	works(m, m.fetch())
 	hasNot(t, "sessions", hits(m, "1"), "the server does not answer")
 	s2, m2 := asksNow(t, 100, 30, bash("q1", "echo", ""))
-	s2.set("POST /v1/sessions/notes/questions/q1", `{"error":"tmux is not answering right now"}`, http.StatusServiceUnavailable)
-	has(t, "an answer", hits(m2, "1"), "tmux is not answering")
+	s2.set("POST /v1/sessions/notes/questions/q1", `{"error":"the sessions on the server do not answer right now. Try again in a moment"}`, http.StatusServiceUnavailable)
+	has(t, "an answer", hits(m2, "1"), "the sessions on the server do not answer")
 }
 
 // One page failed once. From then on every change starts a full load, and each

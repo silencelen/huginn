@@ -40,7 +40,7 @@ func pairPhone(args []string, stdout, stderr io.Writer) int {
 	status, err := call(http.MethodPost, "/core/pair-phone", nil, &pc)
 	switch {
 	case status == 0 && err != nil:
-		fmt.Fprintln(stderr, "huginn pair-phone: huginn core is not running ("+err.Error()+"): start it with huginn core start")
+		fmt.Fprintln(stderr, "huginn pair-phone: "+coreSays(err))
 		return 1
 	case status == http.StatusConflict && strings.Contains(err.Error(), "not paired"):
 		fmt.Fprintln(stderr, "huginn pair-phone: this computer's huginn core is not paired with a server yet. Pair it first:")

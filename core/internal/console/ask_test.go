@@ -10,6 +10,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 const notesAsk = "GET /v1/sessions/notes/questions"
@@ -36,7 +37,7 @@ const colourAsk = `{"questions":[{"question":"Which colour?","header":"Look","mu
 func (m *model) stood() {
 	m.View()
 	for range 2 {
-		m.q.passes(0)
+		m.q.passes(0, nil)
 	}
 	m.q.openAt = time.Now().Add(-time.Second)
 }
@@ -531,5 +532,34 @@ func TestOnesOwnWordsAgain(t *testing.T) {
 	hits(m, "enter", "1", "enter")
 	if _, sent := only(t, s); fmt.Sprint(sent["answers"]) != "map[Which?:[A oval]]" {
 		t.Errorf("%v", sent["answers"])
+	}
+}
+
+// In the list of sessions, beside one that waits for its person stands what it
+// asks, as on Home, and not the last scrap of its screen.
+func TestTheListOfSessionsShowsWhatIsAsked(t *testing.T) {
+	m := opens(t, newBuddyCore(t).sock, 120, 30)
+	m.scr = scrSessions
+	scrap := []string{"2. Yes, and don't ask again fo"}
+	m.data.sessions = []session{{Name: "notes", State: new("attention"), Preview: scrap}, {Name: "other", State: new("attention"), Preview: []string{"the end of a screen"}},
+		{Name: "over", State: new("working"), Preview: []string{"writing the tests"}}}
+	ask := asked{qs: []*card{newCard(question{ID: "q1", Kind: "permission", ToolName: "Bash", Bound: true, Input: json.RawMessage(`{"command":"git push\u001b[2J --tags"}`)})}}
+	m.asks = map[string]asked{"notes": ask, "over": ask} // "over" went on: its question is old
+	row := func(name string) string {
+		for _, l := range strings.Split(ansi.Strip(m.View()), "\n") {
+			if f := strings.Index(l, name); f >= 0 && f < 12 {
+				return l
+			}
+		}
+		return "no row"
+	}
+	if l := row("notes"); !strings.Contains(l, "git push") || strings.Contains(l, "ask again") || ansi.StringWidth(l) > 120 {
+		t.Errorf("what it asks is not in %q", l)
+	}
+	if l := row("other"); !strings.Contains(l, "the end of a screen") {
+		t.Errorf("a question that is not known: %q", l)
+	}
+	if l := row("over"); !strings.Contains(l, "writing the tests") || strings.Contains(l, "git push") {
+		t.Errorf("one that went on: %q", l)
 	}
 }

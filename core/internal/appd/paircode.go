@@ -158,18 +158,20 @@ func (c *Client) mintFailure(err error) string {
 func netReason(err error) string {
 	var dns *net.DNSError
 	var op *net.OpError
+	var ne net.Error
 	switch {
-	case errors.Is(err, syscall.ECONNREFUSED):
+	// The numbers are Windows' own: Go gives its names to others there.
+	case errors.Is(err, syscall.ECONNREFUSED), errors.Is(err, syscall.Errno(10061)):
 		return "nothing answers on that port"
-	case errors.Is(err, syscall.ENETUNREACH), errors.Is(err, syscall.EHOSTUNREACH):
+	case errors.Is(err, syscall.ENETUNREACH), errors.Is(err, syscall.EHOSTUNREACH), errors.Is(err, syscall.Errno(10051)), errors.Is(err, syscall.Errno(10065)):
 		return "this computer has no route to it"
 	case errors.As(err, &dns):
 		return "its name does not resolve"
-	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, os.ErrDeadlineExceeded):
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, os.ErrDeadlineExceeded), errors.As(err, &ne) && ne.Timeout(), errors.Is(err, syscall.Errno(10060)):
 		return "it did not answer in time"
 	case strings.Contains(err.Error(), "did not finish within"), strings.Contains(err.Error(), "did not answer within"):
 		return "it did not answer in time"
-	case errors.Is(err, syscall.ECONNRESET), errors.Is(err, net.ErrClosed):
+	case errors.Is(err, syscall.ECONNRESET), errors.Is(err, net.ErrClosed), errors.Is(err, syscall.Errno(10054)):
 		return "the connection was cut"
 	case errors.As(err, &op):
 		return "the network refused the connection"

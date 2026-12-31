@@ -372,6 +372,10 @@ func TestNotPaired(t *testing.T) {
 
 func TestServerDownBehindAReachableRoute(t *testing.T) {
 	m := healthy(t)
+	m.core["/appd/v1/status"] = errors.New("reaching huginn: GET /v1/status: dial tcp 192.0.2.20:8787: connect: connection refused")
+	if c := byID(Run(m.p))["server.status"]; c.State != Fail || !strings.HasSuffix(c.Detail, "reaching huginn: nothing answers on that port") {
+		t.Errorf("a server that is away: %+v", c)
+	}
 	m.core["/appd/v1/status"] = errors.New("reaching huginn: 502 Bad Gateway")
 	by := byID(Run(m.p))
 	if c := by["server.status"]; c.State != Fail || !strings.Contains(c.Detail, "502") || !strings.Contains(c.Fix, "systemctl status huginn-appd") {

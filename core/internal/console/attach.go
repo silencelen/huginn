@@ -76,7 +76,10 @@ func (a *attach) Run() error {
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt)
 	defer signal.Stop(stop)
-	delay, quick := 2.0, 0
+	// ⚠ A LINK THAT NEVER WAS IS NOT A DROPPED ONE, and time decides which it was, as
+	// in the shell client: ssh gives no sure sign of it, and an attempt that lasted a
+	// minute was a session.
+	delay, quick, lived := 2.0, 0, false
 	for {
 		t0 := time.Now()
 		cmd := exec.Command("ssh", "-tt", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", a.host, remote)
@@ -95,7 +98,8 @@ func (a *attach) Run() error {
 			}
 			return err
 		}
-		if _, isExit := err.(*exec.ExitError); !isExit {
+		ended, isExit := err.(*exec.ExitError)
+		if !isExit {
 			return fmt.Errorf("could not run ssh: %w (attaching needs the OpenSSH client and a 'Host %s' entry)", err, a.host)
 		}
 		// A Ctrl-C while ssh was still connecting went to ssh as well (the
@@ -106,7 +110,14 @@ func (a *attach) Run() error {
 			return interrupted()
 		case <-time.After(100 * time.Millisecond):
 		}
-		if time.Since(t0) < 5*time.Second {
+		took := time.Since(t0)
+		lived = lived || took >= aSession
+		if !lived {
+			if why := noSetup(a.host, said.line()); why != "" {
+				return errors.New(why)
+			}
+		}
+		if took < 5*time.Second || !lived && took < 15*time.Second {
 			quick++
 			if quick >= 3 {
 				// The console draws over what ssh printed: its own words go along.
@@ -119,14 +130,22 @@ func (a *attach) Run() error {
 		} else {
 			quick = 0
 		}
-		fmt.Fprintf(a.stderr, "\r\nhuginn: link to %s dropped (%v) - reconnecting in %.0fs (Ctrl-C to stop)...\r\n", a.host, err, delay)
+		what, then := fmt.Sprintf("no connection to %s", a.host), "trying again"
+		if lived {
+			what, then = fmt.Sprintf("link to %s dropped", a.host), "reconnecting"
+		}
+		fmt.Fprintf(a.stderr, "\r\nhuginn: %s (ssh exit %d) - %s in %.0fs (Ctrl-C to stop)...\r\n", what, ended.ExitCode(), then, delay)
 		select {
 		case <-stop:
 			return interrupted()
 		case <-time.After(time.Duration(delay * (0.75 + rand.Float64()*0.5) * float64(time.Second))):
 		}
-		remote = "tmux has-session -t " + tgt + " 2>/dev/null || { echo 'huginn: session " + a.session + " no longer exists on " + a.host +
-			"'; exit 0; }; if [ \"$(tmux list-clients -t " + tgt + " 2>/dev/null | wc -l)\" -ge 2 ]; then cc " + a.session + "; else cc " + a.session + " solo; fi"
+		// Asked after a try that never reached the server, it would call a session
+		// that was not made yet gone.
+		if took >= 15*time.Second {
+			remote = "tmux has-session -t " + tgt + " 2>/dev/null || { echo 'huginn: session " + a.session + " no longer exists on " + a.host +
+				"'; exit 0; }; if [ \"$(tmux list-clients -t " + tgt + " 2>/dev/null | wc -l)\" -ge 2 ]; then cc " + a.session + "; else cc " + a.session + " solo; fi"
+		}
 		if delay *= 2; delay > 15 {
 			delay = 15
 		}
@@ -209,3 +228,22 @@ func hasSSHHost(home, alias string) bool {
 	}
 	return false
 }
+
+// aSession is how long an attempt lasts that was a session, and no failure to connect.
+var aSession = time.Minute
+
+// noSetup is the sentence for a computer that has no ssh to the server, or "". It
+// is told by what ssh said: it looked the alias itself up, so no `Host` names it.
+func noSetup(host, said string) string {
+	name := host[strings.LastIndex(host, "@")+1:]
+	m := unresolved.FindStringSubmatch(said)
+	if m == nil || !strings.EqualFold(m[1], name) || strings.ContainsAny(name, ".:") || strings.Contains(strings.ToLower(said), "temporary") {
+		return ""
+	}
+	if host == "huginn" {
+		return "SSH to the huginn host is not set up on this computer (~/.ssh/config does not know 'huginn'). Set it up: huginn setup ssh"
+	}
+	return "HUGINN_HOST is '" + clean(host) + "', and SSH to it is not set up on this computer (~/.ssh/config does not know it). Set it up: huginn setup ssh"
+}
+
+var unresolved = regexp.MustCompile(`(?i)could not resolve hostname (\S+?):`)

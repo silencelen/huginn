@@ -8,6 +8,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/silencelen/huginn/core/internal/appd"
 	"github.com/silencelen/huginn/core/internal/daemon"
 	"github.com/silencelen/huginn/core/internal/ui"
 )
@@ -35,7 +36,7 @@ func coreRoute(args []string) int {
 			return 2
 		}
 		u := args[0]
-		if err := fs.Parse(args[1:]); err != nil {
+		if !parseFlags(fs, args[1:], "core route add <url> [--name N] [--kind lan|mesh|tailnet|custom]") {
 			return 2
 		}
 		_, err = call(http.MethodPost, "/core/routes", daemon.RouteAdd{URL: u, Name: *name, Kind: *kind}, &v)
@@ -67,7 +68,7 @@ func coreRoute(args []string) int {
 		return 2
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "huginn core route: "+err.Error())
+		fmt.Fprintln(os.Stderr, "huginn core route: "+coreSays(err))
 		return 1
 	}
 	printRoutes(v)
@@ -83,13 +84,15 @@ func printRoutes(v daemon.RoutesView) {
 	}
 	for _, r := range v.Routes {
 		st, comp := ui.Skip, ""
+		away := !r.LastFail.IsZero() && r.LastFail.After(r.LastSeen)
 		switch {
-		case r.Active:
-			st, comp = ui.OK, "active"
-		case !r.LastFail.IsZero() && r.LastFail.After(r.LastSeen):
+		case away:
 			st = ui.Warn
-		case !r.LastSeen.IsZero():
+		case r.Active, !r.LastSeen.IsZero():
 			st = ui.OK
+		}
+		if r.Active {
+			comp = "active"
 		}
 		text := r.URL
 		var tags []string
@@ -110,8 +113,8 @@ func printRoutes(v daemon.RoutesView) {
 		}
 		u.Line(st, comp, text)
 		switch {
-		case !r.LastFail.IsZero() && r.LastFail.After(r.LastSeen):
-			u.Note("not answering since " + ago(r.LastFail) + ": " + r.LastError)
+		case away:
+			u.Note("did not answer " + ago(r.LastFail) + ": " + appd.PlainText(r.LastError))
 		case !r.LastSeen.IsZero():
 			u.Note("answered " + ago(r.LastSeen))
 		default:
