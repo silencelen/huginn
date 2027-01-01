@@ -45,6 +45,14 @@ class UnsettledSends {
         entries = entries.filterNot { it.id == id }
     }
 
+    /** The box [from] is called [to] from now on, and its messages would come back into that. */
+    fun move(from: String, to: String) = synchronized(lock) {
+        entries = entries.map { if (it.owner == from) it.copy(owner = to) else it }
+    }
+
+    /** Whether a message that left [owner]'s box is still on its way. */
+    fun holds(owner: String): Boolean = synchronized(lock) { entries.any { it.owner == owner } }
+
     /**
      * What the drafts store must hold: every box as it is now, with every message
      * still unsettled folded in after it, in the order they were sent.

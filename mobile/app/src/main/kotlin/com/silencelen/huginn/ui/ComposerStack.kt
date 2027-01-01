@@ -5,10 +5,14 @@ import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.Placeable
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
@@ -44,7 +48,10 @@ fun ComposerStack(
     modifier: Modifier = Modifier,
 ) {
     val floor = with(LocalDensity.current) { CardRoom.FLOOR.roundToPx() }
-    Layout(contents = listOf(card, bar, composer), modifier = modifier) { slots, constraints ->
+    val foot = LocalFootRoom.current
+    val mine = remember { Any() }
+    DisposableEffect(foot) { onDispose { foot.takes(mine, 0) } }
+    Layout(contents = listOf(card, bar, composer), modifier = modifier.onSizeChanged { foot.takes(mine, it.height) }) { slots, constraints ->
         val (cardSlot, barSlot, composerSlot) = slots
         val loose = constraints.copy(minWidth = 0, minHeight = 0)
         var cardP = emptyList<Placeable>()
@@ -68,6 +75,19 @@ fun ComposerStack(
         }
     }
 }
+
+/** What the foot of the conversation on the screen takes, for a short notice that has to stand above it ([noticePadding]). */
+class FootRoom {
+    private val feet = mutableStateMapOf<Any, Int>()
+
+    /** In px. Two are there at once while one conversation goes and another comes. */
+    val px: Int get() = feet.values.maxOrNull() ?: 0
+
+    internal fun takes(whose: Any, height: Int) { if (height > 0) feet[whose] = height else feet.remove(whose) }
+}
+
+/** One for the whole app, as there is one frame with notices. */
+val LocalFootRoom = staticCompositionLocalOf { FootRoom() }
 
 private fun Constraints.within(max: Int): Constraints =
     if (max == Constraints.Infinity) this else copy(maxHeight = max.coerceAtMost(maxHeight))

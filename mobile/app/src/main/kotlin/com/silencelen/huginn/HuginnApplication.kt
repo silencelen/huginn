@@ -3,6 +3,7 @@ package com.silencelen.huginn
 import android.app.Application
 import android.os.SystemClock
 import android.util.Log
+import com.silencelen.huginn.data.NotSentWords
 import com.silencelen.huginn.data.ServerClock
 import com.silencelen.huginn.share.ShareRuntime
 
@@ -11,6 +12,12 @@ import com.silencelen.huginn.share.ShareRuntime
  * app opened, a push, the alert service, a restart in the background.
  */
 open class HuginnApplication : Application() {
+    /**
+     * What was sent to something that is not there any more: no box has those words. ⚠ ONE FOR ALL WINDOWS. The app can be open twice, each with a model of
+     * its own that writes the store as it knows it: the one wiped what the other had said, or brought back what had been read there.
+     */
+    val notSent = NotSentWords()
+
     override fun onCreate() {
         super.onCreate()
         // It goes on while the phone sleeps, and nobody can put it right. A push can wake the app before the server has said anything.

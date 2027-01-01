@@ -36,6 +36,7 @@ import com.silencelen.huginn.ui.ModelLabels
 import com.silencelen.huginn.data.Screen
 import com.silencelen.huginn.data.ScreenQueueFeed
 import com.silencelen.huginn.data.Session
+import com.silencelen.huginn.data.SentTo
 import com.silencelen.huginn.data.SettingsStore
 import com.silencelen.huginn.data.Status
 import com.silencelen.huginn.data.TranscriptEvent
@@ -78,9 +79,12 @@ import com.silencelen.huginn.notify.HuginnMessagingService
 import com.silencelen.huginn.notify.WatchNotifier
 import com.silencelen.huginn.notify.WatchService
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -92,6 +96,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.transformWhile
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -646,6 +651,10 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
     private val _toast = MutableStateFlow<String?>(null)
     val toast: StateFlow<String?> = _toast.asStateFlow()
     fun toastShown() { _toast.value = null }
+
+    /** What was sent to something that is not there any more: no box has those words. Whoever changes it writes the drafts after that. */
+    val notSent = (app as? com.silencelen.huginn.HuginnApplication)?.notSent ?: com.silencelen.huginn.data.NotSentWords()
+    fun readNotSent(one: com.silencelen.huginn.data.NotSentWords.One, takes: (String) -> Boolean = { true }) { notSent.read(one, takes); keepDrafts() }
     fun showToast(text: String) { _toast.value = text }
 
     private val _status = MutableStateFlow<Status?>(null)
@@ -1010,9 +1019,10 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                 val mime = runCatching { cr.getType(uri) }.getOrNull() ?: "application/octet-stream"
                 if (mime.startsWith("image/")) {
                     // Images go through the photo pipeline (transcode, EXIF)
-                    // wherever they came from; this chip hands over to that one.
-                    slots.remove(id)
-                    attachImage(uri, owner)
+                    // wherever they came from. The same chip: its message may have
+                    // been sent by now, and it goes with that one.
+                    slots.isPhoto(id)
+                    sendImage(id, uri)
                     return@launch
                 }
                 val name = runCatching {
@@ -1045,13 +1055,15 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
     fun attachImage(uri: android.net.Uri, owner: String) {
         val id = slots.stage(owner, "Photo", image = true)
             ?: run { _toast.value = AttachBatch.refusedNote(slots.countFor(owner), 1); return }
-        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            val bytes = Attachments.toJpeg(getApplication(), uri)
-            if (bytes == null) { slots.fail(id, "Could not read that image"); return@launch }
-            runCatching { client.upload(bytes, Attachments.MIME) }
-                .onSuccess { slots.ready(id, it.path, name = null, image = true, readable = true, bytes = it.bytes) }
-                .onFailure { slots.fail(id, errText(it)) }
-        }
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) { sendImage(id, uri) }
+    }
+
+    private suspend fun sendImage(id: String, uri: android.net.Uri) {
+        val bytes = Attachments.toJpeg(getApplication(), uri)
+        if (bytes == null) { slots.fail(id, "Could not read that image"); return }
+        runCatching { client.upload(bytes, Attachments.MIME) }
+            .onSuccess { slots.ready(id, it.path, name = null, image = true, readable = true, bytes = it.bytes) }
+            .onFailure { slots.fail(id, errText(it)) }
     }
 
     /** Several photos from one pick, in pick order. */
@@ -1314,7 +1326,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
     private val draftWrites = Mutex()
 
     private suspend fun writeDrafts() = draftWrites.withLock {
-        settings.setDrafts(unsettled.persisted(_drafts.value))
+        settings.setDrafts(unsettled.persisted(notSent.with(_drafts.value)))
     }
 
     /**
@@ -1335,6 +1347,12 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
     private fun settleSend(ticket: Long) {
         unsettled.settle(ticket)
         keepDrafts()
+    }
+
+    /** Nothing of this message goes, nor does it come back into a box. The page that was chosen for it stays in [ref]'s. */
+    private fun dropSend(ticket: Long, ref: String, padId: String?) {
+        settleSend(ticket)
+        restorePadRef(ref, padId)
     }
 
     /** Takes a held shade reply into the drafts; registered once they are loaded. */
@@ -1434,7 +1452,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
             _fontScale.value = settings.fontScale.first()
             _notifyEnabled.value = settings.notifyEnabled.first()
             _watchEnabled.value = settings.watchEnabled.first()
-            _drafts.value = settings.drafts.first()
+            _drafts.value = notSent.from(settings.drafts.first())
             // A shade reply the app lock held back is written to the store this
             // model has just read, and this model writes its own drafts back over
             // the store. So it is handed over here as well (ReplyReceiver).
@@ -2445,12 +2463,15 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
      * and a cold start the app-wide refresh and the poll: two copies of the
      * daemon's second-dearest read at once, with whatever was opened next queued
      * behind both. Each caller still lands the rows and reports a failure its own
-     * way.
+     * way. [fresh]: not one that is on its way already, which can be from before
+     * what this caller knows of.
      */
     private val sessionsInFlight = com.silencelen.huginn.data.InFlight<List<Session>>(viewModelScope)
 
-    private suspend fun fetchSessions(): List<Session> =
-        sessionsInFlight.get { client.sessions(preview = true) }
+    private suspend fun fetchSessions(fresh: Boolean = false): List<Session> {
+        if (fresh) sessionsInFlight.settles()
+        return sessionsInFlight.get { client.sessions(preview = true) }
+    }
 
     /** Keeps the sessions list live while it is on screen. */
     fun startSessionsPolling() {
@@ -2724,6 +2745,12 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
     /** The reference a send should carry, dropped if it names a page since deleted. */
     private fun padRefFor(key: String): String? =
         _padRefs.value[key]?.takeIf { id -> _scratchpads.value.any { it.id == id } }
+
+    /** The same, taken at the press: the one that is chosen after it is for the next message. */
+    private fun takePadRef(key: String): String? = padRefFor(key).also { setPadRef(key, null) }
+
+    /** A message did not go, and its page is in the box again with it, unless there is a newer one. */
+    private fun restorePadRef(key: String, id: String?) { if (id != null && padRefFor(key) == null) setPadRef(key, id) }
 
     fun refreshScratchpads() {
         viewModelScope.launch {
@@ -3904,6 +3931,9 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             runCatching { client.killSession(name) }
                 .onSuccess {
+                    // Whoever ends it means what waits for it as well.
+                    waited.forEach { if (it.name == name) it.ended = true }
+                    presses.ended(sessionDraftKey(name))
                     clearDraft(sessionDraftKey(name))
                     clearAttachment(sessionDraftKey(name))
                     queuedDrafts.drop(name)
@@ -4263,20 +4293,62 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
             _toast.value = SESSION_NAME_HELP
             return
         }
-        viewModelScope.launch {
-            runCatching { client.renameSession(from, canon) }
+        val born = SentTo.of(from, _sessions.value).born
+        viewModelScope.launch { renames(from, canon, born, onRenamed) { client.renameSession(from, canon) } }
+    }
+
+    /** The names that this app gives just now, by the old one: true once the server has given it and everything has gone along, false where it has not. */
+    private val renames = HashMap<String, CompletableDeferred<Boolean>>()
+
+    /** The names that it has given, by the old one: the new one, when that session began, and what stood in its box once its words had gone along. */
+    private val given = HashMap<String, Triple<String, Long?, String>>()
+
+    /** [from], which [born] is the beginning of, is called [canon] once [gives] has come back: what belongs to it goes along. */
+    private suspend fun renames(from: String, canon: String, born: Long?, onRenamed: (String) -> Unit, had: Map<String, String> = drafts.value, gives: suspend () -> Unit) {
+        // What stood in the new name's box already was for another one, or for this one while it was called so once before.
+        val old = had[sessionDraftKey(canon)].orEmpty()
+        val done = CompletableDeferred<Boolean>().also { renames[from] = it }
+        try {
+            runCatching { gives() }
                 .onSuccess {
                     // MOVED, not dropped: half a typed message is worth keeping
                     // across a rename, and the old key would never be read again.
+                    // The list can have the new name a moment sooner, and somebody type in its box there: that stands behind it.
                     val carried = drafts.value[sessionDraftKey(from)].orEmpty()
+                    if (old.isNotBlank() && drafts.value[sessionDraftKey(canon)] == old) notSent.saysEarlier(canon, old)
                     clearDraft(sessionDraftKey(from))
-                    if (carried.isNotBlank()) setDraft(sessionDraftKey(canon), carried)
+                    val there = drafts.value[sessionDraftKey(canon)].orEmpty().takeIf { it != old }.orEmpty()
+                    setDraft(sessionDraftKey(canon), if (carried.isBlank()) there else if (there.isBlank()) carried else foldBack(carried, there))
                     queuedDrafts.move(from, canon)
-                    onRenamed(canon)
+                    waited.forEach { if (it.name == from) it.name = canon }
+                    presses.renamed(sessionDraftKey(from), sessionDraftKey(canon))
+                    // And into the store: with an empty box nothing else writes it, and the next start would look for the old name.
+                    unsettled.move(sessionDraftKey(from), sessionDraftKey(canon)); keepDrafts()
+                    given[from] = Triple(canon, born, drafts.value[sessionDraftKey(canon)].orEmpty()); onRenamed(canon); done.complete(true)
                     _toast.value = "Renamed to $canon"; refreshSessions()
                 }
                 .onFailure { _toast.value = errText(it) }
-        }
+        } finally { renames.remove(from, done); done.complete(false) }
+    }
+
+    /**
+     * The server knows no session [name] any more, which is open here. ⚠ THAT DOES NOT SAY THAT [it] IS OVER: this app may have given it another name just now, and hear that it has it only
+     * after this, or another device may have. Then its page goes along, and what somebody has written there, also where they have opened another one while the server is asked.
+     *
+     * @return false where it is over
+     */
+    private suspend fun goesOn(name: String, it: SentTo): Boolean {
+        if (renames[name]?.await() == true) return true
+        val had = drafts.value
+        // ⚠ Not in the job of its page, which ends with that.
+        return viewModelScope.async {
+            // Landed as well: whether it has ended or cannot be reached is said by it, and nothing else reads it while a session is open.
+            val now = runCatching { fetchSessions(fresh = true) }.getOrNull()?.also(::landSessions)?.let(it::nameIn)?.takeIf { it != name } ?: return@async false
+            // Where this app gave it that name, and the page had not gone along yet: its words have, and are what stands in that box.
+            val own = given[name] == Triple(now, it.born, had[sessionDraftKey(now)].orEmpty())
+            renames(name, now, it.born, onRenamed = { _sessionRenamed.value = name to it }, if (own) had - sessionDraftKey(now) else had) {}
+            true
+        }.await()
     }
 
     // ------------------------------------------------------ session view
@@ -4440,6 +4512,8 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
             // carries the queued items only when they changed.
             val queueFeed = ScreenQueueFeed()
             var backoff = 1000L
+            // Which one it is, also once the list has it under another name or not at all.
+            var whom = SentTo.of(name, _sessions.value)
             while (isActive) {
                 val useForce = forceResize
                 // The geometry travels either way; `live` is the separate claim.
@@ -4462,6 +4536,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 r.onSuccess { answer ->
                     cameBackTo = null
+                    SentTo.of(name, _sessions.value).let { if (it.born != null) whom = it }
                     val s = queueFeed.take(answer)
                     backoff = 1000L
                     // One shot: a forced resize must not keep renewing the lease
@@ -4485,6 +4560,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }.onFailure { e ->
                     if (e is HuginnClient.HuginnException && e.code == 404) {
+                        if (goesOn(name, whom)) return@launch
                         // The session died under the viewer — or the daemon cannot
                         // ADDRESS it, which is a different sentence and must not be
                         // reported as an ending. The UI collects this and navigates
@@ -4822,6 +4898,48 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         agentEarlier.loadEarlier(retry)
     }
 
+    /** The session a message goes to, by the name it has by then: it may be renamed here while the message waits. */
+    private class Recipient(val to: SentTo, /** The message does not go at once. */ var waits: Boolean, val lines: HuginnClient.LinesThen) {
+        var name by to::name
+        /** Ended from here meanwhile. */
+        var ended = false
+    }
+
+    /** Whom something is on its way to, until it has an answer. */
+    private val waited = ArrayList<Recipient>()
+    private fun recipient(name: String): Recipient {
+        val to = SentTo.of(name, _sessions.value)
+        val before = waited.filter { it.name == name && !it.ended }
+        // Those are for one that had the name before it: it waits for none of them.
+        val first = before.none { it.to.born == to.born || it.to.born == null || to.born == null }
+        if (first && before.isNotEmpty()) presses.ended(sessionDraftKey(name))
+        return Recipient(to, waits = !first, client.linesNow(name)).also { waited += it }
+    }
+
+    /**
+     * Whether the session that [to] means is not there any more, by the answer [e] to what was sent there. The list says it: a page that is gone is a 404 as well, and so is one that only has
+     * another name by now. Where this app knows already that the next one has its name, it does not matter what the answer is: that one's box is not for it.
+     */
+    private suspend fun hasEnded(to: Recipient, e: Throwable, padId: String?): Boolean {
+        val known = _sessions.value.takeIf { to.to.nameTaken(it) }
+        if (known == null && !SentTo.notThere(e)) return false
+        val list = runCatching { fetchSessions(fresh = true) }.getOrNull() ?: known ?: return SentTo.replaced(e) || padId == null
+        val now = if (SentTo.replaced(e) && to.to.born == null) null else to.to.nameIn(list)
+        now?.let { to.name = it }
+        return now == null
+    }
+
+    /** [text] was for the session [name], which has ended: no box has it back, and it stands in [notSent] instead. */
+    private fun saysEnded(ticket: Long, name: String, text: String) {
+        notSent.says("“$name” has ended. Not sent:", text)
+        settleSend(ticket)
+    }
+
+    /** A message to the session [name] did not go, and that one is not on the screen: nobody sees its box there, nor the line over that. */
+    private fun saysAway(name: String, e: Throwable) {
+        _toast.value = if (e is HuginnClient.LeftAtPromptException || HuginnClient.arrivalUnknown(e)) "“$name”: ${_draftNotices.value[name]}" else "“$name”: ${HuginnClient.notSent(errText(e))}"
+    }
+
     /** @param atScreen sent on the Screen tab, where the person sees what reads the pane, as it is now: see [sendTextNow]. */
     fun sendText(name: String, text: String, thenEnter: Boolean, atScreen: Boolean = false) {
         // ⚠ THE BOX EMPTIES NOW, NOT AFTER THE UPLOADS. Waiting with the text
@@ -4831,12 +4949,23 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         val key = sessionDraftKey(name)
         val ticket = unsettled.open(key, text)
         val seen = if (atScreen) _screen.value else null
-        presses.press(viewModelScope, key, clearDraft = { clearDraft(key); keepDrafts() }) {
-            sendTextNow(name, text, thenEnter, ticket, seen)
+        // What is chosen beside a `!command` is for the next message: that one carries nothing but itself.
+        val shell = com.silencelen.huginn.ui.ShellMode.isShellCommand(text)
+        val padId = if (shell) null else takePadRef(ScratchpadRules.sessionRefKey(name))
+        val to = recipient(name)
+        presses.press(viewModelScope, key, clearDraft = { clearDraft(key); keepDrafts() }, withFiles = !shell) { files ->
+            if (files.isNotEmpty()) to.waits = true
+            val answered = Job()
+            sendTextNow(to, text, thenEnter, ticket, seen, padId, slots.take(key, files), answered)
+            // One after the other, as in [send].
+            answered.join()
+            waited -= to
         }
     }
 
-    private fun sendTextNow(name: String, text: String, thenEnter: Boolean, ticket: Long, seen: Screen?) {
+    /** @param answered is completed when the server has the message, or the box has it back */
+    private fun sendTextNow(to: Recipient, text: String, thenEnter: Boolean, ticket: Long, seen: Screen?, padId: String?, files: TakeResult, answered: CompletableJob) {
+        val name = to.name
         // The staged attachments ride this message, same contract as a chat send:
         // consumed here (and only if staged for THIS session) so they cannot ride
         // twice or cross surfaces. Claude in the pane reads the paths like any file.
@@ -4848,37 +4977,40 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         // nothing but itself — no attachment markers, no page — and the send
         // flags it so the daemon types the `!` itself (appd 3.17).
         val shell = com.silencelen.huginn.ui.ShellMode.isShellCommand(text)
-        val taken = if (shell) TakeResult(emptyList()) else slots.take(sessionDraftKey(name))
+        val taken = if (shell) TakeResult(emptyList()) else files
         @Suppress("NAME_SHADOWING") val text = if (shell) text else composeMessage(text, taken.markers)
         // Sent WITHOUT the ones that failed, and they are named: refusing to send
         // because one upload of five failed costs the typed message too.
         AttachBatch.failureLine(taken.failed, taken.markers.size + taken.failed.size)
-            ?.let { _toast.value = it }
-        if (text.isBlank()) { settleSend(ticket); return }
+            ?.let { _toast.value = if (name == currentSession) it else "“$name”: $it" }
+        if (text.isBlank() || to.ended) { dropSend(ticket, ScratchpadRules.sessionRefKey(name), padId.takeIf { !to.ended }); answered.complete(); return }
         // Kept as composed from here on, markers and all, as a refusal restores it.
         unsettled.update(ticket, text)
         keepDrafts()
-        // The attached page, taken here so it rides ONE message. The daemon
+        // The attached page, taken at the press so it rides ONE message. The daemon
         // composes the reference itself — the pane gets a path, not the page.
-        val padKey = ScratchpadRules.sessionRefKey(name)
-        val padId = padRefFor(padKey)
         // The box was emptied at the press. Clearing it again here wiped whatever
         // was typed while the uploads settled, without sending it.
-        setPadRef(padKey, null)
         // From the Screen tab a line goes to the shell that was seen there, too ([HuginnClient.sendLine]). A `!` command, a
         // page and files are for Claude, wherever they are sent.
         val forThePane = seen != null && thenEnter && !shell && padId == null && taken.markers.isEmpty()
         viewModelScope.launch {
             runCatching {
-                if (forThePane) client.sendLine(name, text, seen)
-                else client.sendKeys(
-                    name,
-                    text = text,
-                    keys = if (thenEnter) listOf("Enter") else emptyList(),
-                    scratchpadId = if (shell) null else padId,
-                    shell = shell,
-                )
+                // Another session can have its name by the time something that had to wait goes, and it another one.
+                to.to.sends(client, to.waits) { name, since ->
+                    if (forThePane && !to.waits && since == null) client.sendLine(name, text, seen)
+                    else if (forThePane) client.sendLine(name, text, seen, since, to.lines)
+                    else client.sendKeys(
+                        name,
+                        text = text,
+                        keys = if (thenEnter) listOf("Enter") else emptyList(),
+                        scratchpadId = if (shell) null else padId,
+                        shell = shell,
+                        createdAt = since,
+                    )
+                }
             }.onSuccess { result ->
+                @Suppress("NAME_SHADOWING") val name = to.name
                 // A send into a BUSY session is queued and delivered at the next
                 // turn boundary. Seeded from the send's own answer rather than
                 // waited for from the first poll: two seconds of a composer that
@@ -4887,22 +5019,27 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                 queuedDrafts.sent(name, text, result, System.currentTimeMillis())
                 noteSend(name, result)
             }.onFailure {
+                if (to.ended) return@onFailure dropSend(ticket, ScratchpadRules.sessionRefKey(to.name), null)
+                // In its box the words, and the page, would be the next one's with that name.
+                if (it !is HuginnClient.LeftAtPromptException && hasEnded(to, it, padId)) return@onFailure saysEnded(ticket, to.name, text)
+                @Suppress("NAME_SHADOWING") val name = to.name
                 // At a shell the text can be in the pane already: back in the box it would go twice. Said over the box, where it
                 // stays: a toast about the next line would take its place at once.
                 val left = it as? HuginnClient.LeftAtPromptException
                 if (left != null) _draftNotices.value = _draftNotices.value + (name to SendQueue.leftAtPrompt(left.how, text, errText(it.cause ?: it)))
                 // It is back in the box, and this has to be read before it is sent again: a toast is gone by then.
                 else if (HuginnClient.arrivalUnknown(it)) _draftNotices.value = _draftNotices.value + (name to it.message.orEmpty())
-                else _toast.value = errText(it)
+                else if (name == currentSession) _toast.value = errText(it)
+                if (name != currentSession) saysAway(name, it)
                 // A refused send hands everything back: the composer was emptied
                 // on press, so without this the text and the attached page existed
                 // nowhere but a toast. Appended, never clobbered — newer typing
                 // outranks the restore, same as the chat path.
                 if (left == null) restoreDraft(sessionDraftKey(name), text)
                 settleSend(ticket)
-                if (padId != null && padRefFor(padKey) == null) setPadRef(padKey, padId)
+                restorePadRef(ScratchpadRules.sessionRefKey(name), padId)
             }
-        }
+        }.invokeOnCompletion { answered.complete() }
     }
 
     // ------------------------------------------------------- the send queue
@@ -5049,6 +5186,11 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
     private val _sessionGone = MutableStateFlow<String?>(null)
     val sessionGone: StateFlow<String?> = _sessionGone.asStateFlow()
     fun sessionGoneHandled() { _sessionGone.value = null }
+
+    /** The open session has another name, which this app has not given it: the one it had, and the one it has. */
+    private val _sessionRenamed = MutableStateFlow<Pair<String, String>?>(null)
+    val sessionRenamed: StateFlow<Pair<String, String>?> = _sessionRenamed.asStateFlow()
+    fun sessionRenamedHandled() { _sessionRenamed.value = null }
 
     /**
      * Suggested next messages for the open session. Fetched when a turn ends —
@@ -5413,6 +5555,11 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun openChat(id: String) {
+        if (id != openChatId) {
+            // ⚠ The one before may be at work: followed on, its answer was written into this one.
+            letGo()
+            underWay[id]?.let { streamJob = it.job; _chatSending.value = it.message; _sending.value = true }
+        }
         openChatId = id
         _chatPage.value = null
         _chatQuestions.value = emptyList()
@@ -5432,15 +5579,18 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
             applyMeta = { meta ->
                 if (openChatId == id) _chatRecord.value = meta
                 cameOf(id, meta)
-                _chatMode.value = meta?.mode ?: "ask"
-                _chatModel.value = meta?.model
-                _chatStarted.value = (meta?.turns ?: 0) > 0 || meta?.claudeSessionId != null
-                _chatEffort.value = meta?.effort
-                _chatFast.value = meta?.fast
-                _chatTitle.value = meta?.title
-                _chatSealed.value = meta?.closed == true
-                _chatQuestions.value = meta?.questions.orEmpty()
-                attachIfRunning(id, meta)
+                // Another one may be on the screen by now, and this is not its mode, its name or its run.
+                if (openChatId == id) {
+                    _chatMode.value = meta?.mode ?: "ask"
+                    _chatModel.value = meta?.model
+                    _chatStarted.value = (meta?.turns ?: 0) > 0 || meta?.claudeSessionId != null
+                    _chatEffort.value = meta?.effort
+                    _chatFast.value = meta?.fast
+                    _chatTitle.value = meta?.title
+                    _chatSealed.value = meta?.closed == true
+                    _chatQuestions.value = meta?.questions.orEmpty()
+                    attachIfRunning(id, meta)
+                }
             },
             // A chat that has never run has no transcript yet; that is not an error.
             applyPage = { landChatPage(it) },
@@ -5463,7 +5613,9 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         collect(id, client.streamChat(id, since = plan.since))
     }
 
+    /** Reads the page of [id] again, where that is the one on the screen. */
     private fun loadChatTranscript(id: String) {
+        if (id != openChatId) return
         chatPollJob?.cancel()
         chatPollJob = viewModelScope.launch { landChatPage(runCatching { client.chatTranscript(id) }) }
     }
@@ -5472,11 +5624,41 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
     private val _chatSending = MutableStateFlow<SendingMessage?>(null)
     val chatSending: StateFlow<SendingMessage?> = _chatSending.asStateFlow()
 
+    private class UnderWay(val job: Job, val message: SendingMessage)
+
+    /**
+     * What carries a message that the server has not answered yet, by its chat. ⚠ IT GOES ON, whatever is open by then: given up with the screen, the message was
+     * neither sent nor in any box. Its chat opened again, it is what is followed there.
+     */
+    private val underWay = HashMap<String, UnderWay>()
+
+    /** Nothing is followed any more on the screen. */
+    private fun letGo() {
+        streamJob?.let { job -> if (underWay.values.none { it.job === job }) job.cancel() }
+        streamJob = null
+        _sending.value = false
+        _chatWaking.value = false
+        _streamingText.value = null
+        _activeTool.value = null
+    }
+
+    /**
+     * [words] about the chat [id], with its name where another one is on the screen, or none. Of a message that is [back] in its box there
+     * they say that it was not sent, as nobody sees that.
+     */
+    private fun saidOf(id: String, words: String, back: Boolean = false): String =
+        if (id == openChatId) words
+        else "“${titleOf(id) ?: "Chat"}”: ${if (back) HuginnClient.notSent(words) else words}"
+
+    private fun titleOf(id: String): String? = _chats.value.firstOrNull { it.id == id }?.title?.takeIf { it.isNotBlank() }
+
     /** The open chat's page has been read. */
     private fun sentIs(page: TranscriptPage) { _chatSending.value?.let { if (it.chatId == openChatId) _chatSending.value = it.after(page, running = _sending.value) } }
 
     /** The record of the chat [id] was read. Where it says what came of the message on its way, that one is not on its way any more. */
     private fun cameOf(id: String, meta: ChatDetail?) {
+        // While the server has not answered, the same words in there are of an earlier one.
+        if (underWay.containsKey(id)) return
         _chatSending.value?.let { if (it.chatId == id && ChatStops.over(meta?.messages.orEmpty(), it.text)) _chatSending.value = null }
     }
 
@@ -5616,10 +5798,26 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Deleted from here. What was still on its way there does not come back into a box. */
+    private val deletedChats = HashSet<String>()
+
+    /** What was sent to the chat [id] is in its box again. Where that was deleted on another device meanwhile nobody can open it, and the words are said instead. */
+    private fun cameBackTo(id: String) {
+        if (id == openChatId || id in deletedChats) return
+        viewModelScope.launch {
+            val e = runCatching { client.chat(id) }.exceptionOrNull() as? HuginnClient.HuginnException
+            if (e?.code != 404 || id == openChatId) return@launch
+            val words = _drafts.value[chatDraftKey(id)].orEmpty()
+            clearDraft(chatDraftKey(id))
+            if (words.isNotBlank()) { notSent.says("${titleOf(id)?.let { "“$it”" } ?: "A chat"} has been deleted. Not sent:", words); keepDrafts() }
+        }
+    }
+
     fun deleteChat(id: String) {
         viewModelScope.launch {
             runCatching { client.deleteChat(id) }
                 .onSuccess {
+                    deletedChats += id
                     // The draft outlives nothing: the persisted map is rewritten
                     // whole on every keystroke, so orphans are paid for forever.
                     clearDraft(chatDraftKey(id))
@@ -5643,77 +5841,99 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         // anything waits: see [UnsettledSends].
         val key = chatDraftKey(id)
         val ticket = unsettled.open(key, text)
-        presses.press(viewModelScope, key, clearDraft = { clearDraft(key); keepDrafts() }) {
-            sendNow(id, text, ticket)
+        val padId = takePadRef(ScratchpadRules.chatRefKey(id))
+        val said = timesBefore(id, text)
+        presses.press(viewModelScope, key, clearDraft = { clearDraft(key); keepDrafts() }) { files ->
+            val answered = Job()
+            sendNow(id, text, ticket, padId, slots.take(key, files), said, answered)
+            // One after the other: the next press on this composer waits for that.
+            answered.join()
         }
     }
 
-    private fun sendNow(id: String, text: String, ticket: Long) {
+    /**
+     * ⚠ The chat may not be on the screen any more: another one is by now, or none, and nothing of this may be written there.
+     *
+     * @param said how often [text] stood in the chat as Send was pressed, see [timesBefore]
+     * @param answered is completed when the server has the message, or the box has it back
+     */
+    private fun sendNow(id: String, text: String, ticket: Long, padId: String?, taken: TakeResult, said: Int?, answered: CompletableJob) {
         // The staged attachments ride this message — but only if they were staged
-        // for THIS chat. Consumed here, whichever path the send takes (stream or
-        // queue), so they cannot ride two messages. The join is :core's, shared
-        // with the desktop.
-        val taken = slots.take(chatDraftKey(id))
+        // for THIS chat and this message. Consumed by now, whichever path the send
+        // takes (stream or queue), so they cannot ride two messages. The join is
+        // :core's, shared with the desktop.
         @Suppress("NAME_SHADOWING") val text = composeMessage(text, taken.markers)
         AttachBatch.failureLine(taken.failed, taken.markers.size + taken.failed.size)
-            ?.let { _toast.value = it }
-        if (text.isBlank()) { settleSend(ticket); return }
+            ?.let { _toast.value = saidOf(id, it) }
+        if (text.isBlank()) { dropSend(ticket, ScratchpadRules.chatRefKey(id), padId); answered.complete(); return }
         // Kept as composed from here on, markers and all, as a refusal restores it.
         unsettled.update(ticket, text)
         keepDrafts()
+        val mid = ChatArrival.newId()
         // The attached page. Named, never pasted: the daemon composes the frame so
         // a queued message is a snapshot of what the page said when Send was
         // pressed rather than what it says when the queue drains.
-        val padKey = ScratchpadRules.chatRefKey(id)
-        val padId = padRefFor(padKey)
-        if (_sending.value) {
+        val here = id == openChatId
+        if (here && _sending.value) {
             viewModelScope.launch {
                 // A refused send must not cost the typed message — the audit
                 // caught a 409 destroying it with nothing left but a transient
                 // snackbar. The box was emptied at the press, so a refusal puts
                 // the message back, and it is the COMPOSED message: the photos
                 // were taken off the composer above, and their markers are what
-                // carries them to a retry. The page reference is dropped only
-                // when the queue accepts, for the same reason.
-                val before = ChatArrival.times(_chatPage.value, text)
-                runCatching { client.queueMessage(id, text, scratchpadId = padId) }
+                // carries them to a retry. The page reference comes back with it,
+                // for the same reason.
+                val before = timesBefore(id, text)
+                runCatching { client.queueMessage(id, text, scratchpadId = padId, mid = mid) }
                     .recoverCatching {
                         // The link broke before the answer: only what the chat says itself decides whether it goes back into the box.
-                        if (!HuginnClient.arrivalUnknown(it) || !ChatArrival.look(client, id, text, wasRunning = true, before)) throw it
+                        if (!HuginnClient.arrivalUnknown(it) || !ChatArrival.look(client, id, text, wasRunning = true, before, mid)) throw it
                         _toast.value = HuginnClient.ARRIVED
                     }
                     .onSuccess {
                         settleSend(ticket)
-                        setPadRef(padKey, null)
                         loadChatTranscript(id); refreshChats()
                     }
                     .onFailure {
-                        _toast.value = errText(it)
-                        restoreDraft(chatDraftKey(id), text)
+                        if (id !in deletedChats) {
+                            _toast.value = saidOf(id, errText(it), back = true)
+                            restoreDraft(chatDraftKey(id), text)
+                        }
                         settleSend(ticket)
+                        restorePadRef(ScratchpadRules.chatRefKey(id), padId)
+                        cameBackTo(id)
                     }
-            }
+            }.invokeOnCompletion { answered.complete() }
             return
         }
         // The box was emptied at the press; see [send].
-        setPadRef(padKey, null)
-        _chatSending.value = SendingMessage.of(id, text, _chatPage.value)
-        _sending.value = true
-        _chatStarted.value = true
-        _chatWaking.value = ModelLabels.isLocal(_chatModel.value, _models.value)
-        _streamingText.value = ""
-        _activeTool.value = null
+        if (here) {
+            _chatSending.value = SendingMessage.of(id, text, _chatPage.value)
+            _sending.value = true
+            _chatStarted.value = true
+            _chatWaking.value = ModelLabels.isLocal(_chatModel.value, _models.value)
+            _streamingText.value = ""
+            _activeTool.value = null
+        }
         // The page reference travels with the text on the way back too: a refused
         // send that restores the words but forgets the page is a message that
         // silently loses its attachment, and the second attempt sends without it.
         collect(
             id,
-            client.sendMessage(id, text, scratchpadId = padId),
+            client.sendMessage(id, text, scratchpadId = padId, mid = mid),
             sentText = text,
+            mid = mid,
             sentPadId = padId,
             ticket = ticket,
+            // What a file goes with has never stood there before: its path is new.
+            said = if (taken.markers.isNotEmpty()) 0 else if (here) timesBefore(id, text) else said,
+            answered = answered,
         )
     }
+
+    /** How often [text] stands in the open chat [id] now. Null: nobody knows, for its page has not been read, and the list does not say that it is a new one. */
+    private fun timesBefore(id: String, text: String): Int? =
+        ChatArrival.before(_chatPage.value, text, new = com.silencelen.huginn.ui.ChatRules.leftEmpty(_chats.value.firstOrNull { it.id == id }, draft = ""))
 
     /** From the message box and from the menu. Not at a question: see [Interrupts]. */
     fun interruptSession(name: String) = interrupts.presses(name)
@@ -5755,6 +5975,8 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
      * log again before deleting anything.
      */
     fun dropChatIfLeftEmpty(id: String) {
+        // Its first message waits for a file, or has not got there yet: it is not empty, and would be deleted under that.
+        if (unsettled.holds(chatDraftKey(id))) return
         val row = _chats.value.firstOrNull { it.id == id }
         if (!com.silencelen.huginn.ui.ChatRules.leftEmpty(row, _drafts.value[chatDraftKey(id)].orEmpty())) return
         viewModelScope.launch {
@@ -5768,41 +5990,55 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
     fun detachStream(chat: String? = null) {
         if (!detachWanted(chat, openChatId)) return
         openChatId = null
-        streamJob?.cancel()
-        streamJob = null
+        letGo()
         chatPollJob?.cancel()
         chatPollJob = null
-        _sending.value = false
-        _streamingText.value = null
-        _activeTool.value = null
         _chatPage.value = null
         _chatRecord.value = null
     }
 
+    /**
+     * Follows [flow] in the chat [id], as long as that is on the screen and nothing else is followed instead. One that carries a message ([sentText]) goes on without
+     * that until the server has answered it.
+     *
+     * @param said how often [sentText] stood in the chat before, or null where nobody knows
+     * @param mid the name that it went with
+     * @param answered is completed when it is known what became of it
+     */
     private fun collect(
         id: String,
         flow: kotlinx.coroutines.flow.Flow<ChatEvent>,
         sentText: String? = null,
         sentPadId: String? = null,
         ticket: Long? = null,
+        said: Int? = 0,
+        mid: String? = null,
+        answered: CompletableJob? = null,
     ) {
-        streamJob?.cancel()
-        val before = sentText?.let { ChatArrival.times(_chatPage.value, it) } ?: 0
-        streamJob = viewModelScope.launch {
+        lateinit var job: Job
+        // ⚠ WHAT IS WRITTEN BELOW IS WHAT IS ON THE SCREEN, and this may have been let go by now: see [letGo].
+        fun followed() = streamJob === job
+        fun over() { answered?.complete(); if (underWay[id]?.job === job) underWay.remove(id) }
+        job = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             // A Failure as the VERY FIRST event is an HTTP refusal — the daemon
             // said no before any run existed — and gets its own honest handling.
             var sawStream = false
             // The message this stream carries, while the host has not taken it.
             var keeping = ticket
-            flow.collect { ev ->
+            flow.transformWhile { emit(it); followed() || !sawStream }.collect { ev ->
                 if (ev !is ChatEvent.Failure) sawStream = true
                 // Anything but a refusal coming back means the host took the
                 // message: from here the run holds it, not the stored drafts. A
                 // stream cut off before any word came back leaves it kept, since
                 // whether it arrived is not known. See [UnsettledSends].
                 if (sawStream) keeping?.let { settleSend(it); keeping = null }
+                if (sawStream) over()
+                // It is there. Its chat may be open again, with another run of it followed: the page has the message.
+                if (sawStream && !followed()) { loadChatTranscript(id); refreshChats(); return@collect }
                 when (ev) {
                     is ChatEvent.Started -> Unit
+                    // It waits in the chat, and the run it waits for is picked up below. The page has it from now on, and it is shown as being on its way until that is read.
+                    ChatEvent.Queued -> { _chatWaking.value = false; loadChatTranscript(id) }
                     is ChatEvent.Delta -> {
                         _chatWaking.value = false
                         _streamingText.value = (_streamingText.value ?: "") + ev.text
@@ -5825,20 +6061,22 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                         loadChatTranscript(id)
                     }
                     is ChatEvent.Failure -> {
-                        _chatWaking.value = false
+                        if (followed()) _chatWaking.value = false
                         // Its link broke before a word came back: a look says whether huginn has the message. If it has, this is no
                         // refusal, and the run is picked up below, as after any stream that ended early.
                         val has = !sawStream && sentText != null && when (ev.sent) {
                             ChatEvent.Sent.NO -> false
                             ChatEvent.Sent.YES -> true
-                            ChatEvent.Sent.MAYBE -> ChatArrival.look(client, id, sentText, wasRunning = false, before)
+                            ChatEvent.Sent.MAYBE -> ChatArrival.look(client, id, sentText, wasRunning = false, said, mid)
                         }
-                        _toast.value = if (has) HuginnClient.ARRIVED else ev.text
-                        _streamingText.value = null
-                        // The tool is not running for US any more, whatever it is
-                        // doing on huginn. Left set, `streaming` stayed true and the
-                        // view showed a spinner for a tool that had long finished.
-                        _activeTool.value = null
+                        if (id !in deletedChats) _toast.value = saidOf(id, if (has) HuginnClient.ARRIVED else ev.text, back = !has && !sawStream && sentText != null)
+                        if (followed()) {
+                            _streamingText.value = null
+                            // The tool is not running for US any more, whatever it is
+                            // doing on huginn. Left set, `streaming` stayed true and the
+                            // view showed a spinner for a tool that had long finished.
+                            _activeTool.value = null
+                        }
                         if (has) {
                             keeping?.let { settleSend(it); keeping = null }
                             loadChatTranscript(id)
@@ -5850,11 +6088,12 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                             // message as far as the person who attached it is
                             // concerned. Folded in, not assigned: the box was
                             // emptied at the press and may hold newer typing.
-                            _sending.value = false
-                            _chatSending.value = null
-                            sentText?.let { restoreDraft(chatDraftKey(id), it) }
+                            if (followed()) _sending.value = false
+                            if (_chatSending.value?.chatId == id) _chatSending.value = null
+                            sentText?.takeIf { id !in deletedChats }?.let { restoreDraft(chatDraftKey(id), it) }
                             keeping?.let { settleSend(it); keeping = null }
-                            sentPadId?.let { setPadRef(ScratchpadRules.chatRefKey(id), it) }
+                            restorePadRef(ScratchpadRules.chatRefKey(id), sentPadId)
+                            if (sentText != null) cameBackTo(id)
                         }
                     }
                     ChatEvent.Done -> {
@@ -5876,8 +6115,17 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
             // and back in. Ask the server whether the run is still going and pick it
             // back up if it is — the same path a cold open takes, so there is one
             // reattach to keep correct.
-            resumeIfStillRunning(id)
+            over()
+            if (followed()) resumeIfStillRunning(id)
         }
+        job.invokeOnCompletion { over() }
+        if (sentText != null) underWay[id] = UnderWay(job, _chatSending.value?.takeIf { it.chatId == id } ?: SendingMessage.of(id, sentText, null))
+        if (id == openChatId) {
+            val before = streamJob
+            streamJob = job
+            if (before != null && underWay.values.none { it.job === before }) before.cancel()
+        }
+        job.start()
     }
 
     /**
@@ -5984,6 +6232,8 @@ data class PendingAttachment(
     /** Host's verdict on whether Read can open it; drives the marker. */
     val readable: Boolean = true,
     val detail: String? = null,
+    /** It goes with a message that has been sent and waits for it ([AttachmentSlots.claim]): not with the next one. */
+    val sent: Boolean = false,
 )
 
 /** The marker line this attachment contributes, or null while it has no path. */
@@ -6019,7 +6269,8 @@ class AttachmentSlots {
      */
     private val lock = Any()
 
-    fun countFor(owner: String): Int = _items.value.count { it.owner == owner }
+    /** How many [owner] has for the next message. */
+    fun countFor(owner: String): Int = _items.value.count { it.owner == owner && !it.sent }
 
     /**
      * Stages a new item and returns its id — or null when this composer is full.
@@ -6034,6 +6285,9 @@ class AttachmentSlots {
         )
         return id
     }
+
+    /** What came as a file is a photo. */
+    fun isPhoto(id: String) = update(id) { it.copy(label = "Photo", image = true) }
 
     /** The real name and size, once a provider query has answered for them. */
     fun describe(id: String, label: String, bytes: Long?) = update(id) {
@@ -6061,22 +6315,29 @@ class AttachmentSlots {
         _items.value = _items.value.filterNot { it.id == id }
     }
 
-    /** Clears one composer's, or everyone's when [owner] is null. */
+    /** Clears one composer's, or everyone's when [owner] is null. Not what a message that was sent waits for. */
     fun clear(owner: String?) = synchronized(lock) {
-        _items.value = if (owner == null) emptyList() else _items.value.filterNot { it.owner == owner }
+        _items.value = _items.value.filterNot { (owner == null || it.owner == owner) && !it.sent }
+    }
+
+    /** What [owner] has staged by now goes with the message that is being sent, and with no other: what [settle] and [take] are to be given for it. */
+    fun claim(owner: String): Set<String> = synchronized(lock) {
+        val its = _items.value.filter { it.owner == owner && !it.sent }.mapTo(LinkedHashSet()) { it.id }
+        _items.value = _items.value.map { if (it.id in its) it.copy(sent = true) else it }
+        its
     }
 
     /**
-     * Everything [owner] staged, consumed atomically.
+     * Everything [owner] staged, or [its] alone, consumed atomically.
      *
      * READY markers come back IN ATTACH ORDER and everything else comes back as a
      * label, so the composer can send what landed and name what did not. The slot
      * version could only return the one Ready item and left a failed one staged,
      * which is how a failed photo used to ride the NEXT message.
      */
-    fun take(owner: String): TakeResult = synchronized(lock) {
-        val mine = _items.value.filter { it.owner == owner }
-        _items.value = _items.value.filterNot { it.owner == owner }
+    fun take(owner: String, its: Set<String>? = null): TakeResult = synchronized(lock) {
+        val (mine, others) = _items.value.partition { it.owner == owner && (its == null || it.id in its) }
+        _items.value = others
         return TakeResult(
             markers = mine.filter { it.state == AttachChipState.READY }.mapNotNull { it.marker() },
             failed = mine.filter { it.state != AttachChipState.READY }.map { it.label },
@@ -6084,7 +6345,7 @@ class AttachmentSlots {
     }
 
     /**
-     * Suspends until nothing of [owner]'s is still in flight.
+     * Suspends until nothing of [owner]'s is still in flight, or of [its] alone.
      *
      * Sending while a chip still said "Uploading…" used to drop the photo
      * silently. Attaching something is a statement of intent about THIS message,
@@ -6094,15 +6355,15 @@ class AttachmentSlots {
      * prevent. Past it the message goes as text, which is at least visible and
      * recoverable.
      */
-    suspend fun settle(owner: String, budgetMs: Long = SETTLE_TIMEOUT_MS) {
-        if (!inFlight(owner)) return
+    suspend fun settle(owner: String, budgetMs: Long = SETTLE_TIMEOUT_MS, its: Set<String>? = null) {
+        if (!inFlight(owner, its)) return
         kotlinx.coroutines.withTimeoutOrNull(budgetMs) {
-            items.first { !inFlight(owner) }
+            items.first { !inFlight(owner, its) }
         }
     }
 
-    private fun inFlight(owner: String): Boolean = _items.value.any {
-        it.owner == owner &&
+    private fun inFlight(owner: String, its: Set<String>?): Boolean = _items.value.any {
+        it.owner == owner && (its == null || it.id in its) &&
             (it.state == AttachChipState.UPLOADING || it.state == AttachChipState.QUEUED)
     }
 

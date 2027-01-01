@@ -272,7 +272,7 @@ fun SessionScreen(
             selectedStream != null -> agentHistoryLoad
             else -> historyLoad
         }
-        SessionHeaderFrame(headerLoad) {
+        if (!typingInLowWindow()) SessionHeaderFrame(headerLoad) {
         WholeWordTabs(
             words = SESSION_TABS,
             selected = tab,

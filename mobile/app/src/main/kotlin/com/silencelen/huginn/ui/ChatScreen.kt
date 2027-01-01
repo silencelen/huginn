@@ -224,7 +224,7 @@ fun ChatScreen(
     Column(Modifier.fillMaxSize().keyboardPadding()) {
         // Model and effort apply to the next turn; a run already in flight keeps
         // what it started with, because the flags are fixed when it spawns.
-        ChatOptionsBar(
+        if (!typingInLowWindow()) ChatOptionsBar(
             mode = mode,
             model = model,
             effort = effort,

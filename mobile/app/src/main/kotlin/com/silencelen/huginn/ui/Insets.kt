@@ -2,12 +2,16 @@ package com.silencelen.huginn.ui
 
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.exclude
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.dp
 
 /**
  * THE SYSTEM BARS, WRITTEN DOWN ONCE.
@@ -101,3 +105,23 @@ fun Modifier.imeAndSystemNavPadding(): Modifier = this.imePadding().systemNavPad
  * closes.
  */
 fun Modifier.keyboardPadding(): Modifier = this.imePadding()
+
+/**
+ * Keeps a short notice at the foot of the screen above the keyboard, the system's bar and what a conversation has there ([FootRoom]). Nobody paid for it: while
+ * somebody was typing, what it says stood behind the keyboard, and with it why a message had been refused; without the keyboard it lay over the message box.
+ *
+ * @param overTabs the tabs are under it ([androidx.compose.material3.NavigationBar], 80 dp and the system's bar), and the frame has counted those
+ */
+@Composable
+fun Modifier.noticePadding(overTabs: Boolean): Modifier {
+    val foot = LocalFootRoom.current.px
+    return when {
+        overTabs -> windowInsetsPadding(WindowInsets.ime.exclude(WindowInsets.navigationBars).exclude(WindowInsets(bottom = 80.dp)))
+        foot == 0 -> imeAndSystemNavPadding()
+        // The foot has the system's bar in it. Where both do not fit, the notice keeps its own room.
+        else -> keyboardPadding().layout { notice, room ->
+            val it = notice.measure(room.copy(minHeight = 0))
+            layout(it.width, (it.height + foot).coerceAtMost(maxOf(room.maxHeight, it.height))) { it.place(0, 0) }
+        }
+    }
+}

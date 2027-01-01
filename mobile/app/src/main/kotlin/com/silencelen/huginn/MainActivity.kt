@@ -103,6 +103,7 @@ import com.silencelen.huginn.ui.sideNavInsets
 import com.silencelen.huginn.ui.systemNavPadding
 import com.silencelen.huginn.ui.imeAndSystemNavPadding
 import com.silencelen.huginn.ui.keyboardPadding
+import com.silencelen.huginn.ui.noticePadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
@@ -1457,6 +1458,11 @@ internal fun HuginnApp(
         }
     }
 
+    val sessionRenamed by vm.sessionRenamed.collectAsState()
+    LaunchedEffect(sessionRenamed) {
+        sessionRenamed?.let { (from, now) -> places.renamed(Dest.SessionView(from), Dest.SessionView(now)); vm.sessionRenamedHandled() }
+    }
+
     val chatMissing by vm.chatMissing.collectAsState()
     LaunchedEffect(chatMissing) {
         chatMissing?.let { if (places.cameBack || dest != Dest.Chat(it)) places.gone(Dest.Chat(it)); vm.chatMissingHandled() }
@@ -2732,6 +2738,7 @@ internal fun HuginnApp(
 
         Scaffold(
             topBar = {
+                Column {
                 val high = remember { com.silencelen.huginn.ui.BarHeight() }
                 TopAppBar(
                     expandedHeight = high.high(TopAppBarDefaults.TopAppBarExpandedHeight),
@@ -2885,6 +2892,12 @@ internal fun HuginnApp(
                         }
                     },
                 )
+                // Scaffold gives both their height: the page begins below them.
+                val notSent by vm.notSent.all.collectAsState()
+                notSent.firstOrNull()?.let { one ->
+                    com.silencelen.huginn.ui.NotSentStrip(one, onCopy = { vm.readNotSent(one) { runCatching { vm.copy(it) }.isSuccess } }, onDismiss = { vm.readNotSent(one) })
+                }
+                }
             },
             bottomBar = {
                 if (barShown) {
@@ -2928,7 +2941,7 @@ internal fun HuginnApp(
                     }
                 }
             },
-            snackbarHost = { SnackbarHost(snackbar) },
+            snackbarHost = { SnackbarHost(snackbar, Modifier.noticePadding(overTabs = barShown)) },
             // Zero, deliberately: Scaffold's default contentWindowInsets ALSO
             // reserves the navigation-bar height, and every composer already
             // pays the navigation inset itself — the two stacked into a
