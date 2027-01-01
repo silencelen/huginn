@@ -21,6 +21,7 @@ import com.silencelen.huginn.data.TranscriptPage
 import com.silencelen.huginn.settings.SettingsCatalog
 import com.silencelen.huginn.settings.SettingsSearch
 import com.silencelen.huginn.ui.BuddyClock
+import com.silencelen.huginn.ui.BuddyStirs
 import com.silencelen.huginn.ui.BuddyWalk
 import com.silencelen.huginn.ui.LinkWords
 import com.silencelen.huginn.ui.RoundDraft
@@ -76,6 +77,7 @@ import com.silencelen.huginn.ui.QuickActionRules
 import com.silencelen.huginn.data.Usage
 import com.silencelen.huginn.data.Watch
 import com.silencelen.huginn.data.WatchEvent
+import com.silencelen.huginn.notify.Fleet
 import com.silencelen.huginn.desktop.update.DesktopUpdater
 import com.silencelen.huginn.data.OkHttpDaemonTransport
 import kotlinx.coroutines.CancellationException
@@ -115,6 +117,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import com.silencelen.huginn.ui.AppRules
 import com.silencelen.huginn.ui.buddy.GardenSounds
+import com.silencelen.huginn.ui.system.RowsLit
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** Which of the destinations the window is showing. */
@@ -1091,6 +1094,9 @@ class AppStore(
      */
     val buddyOnScreen: StateFlow<Boolean> = buddyAt.map { it != null }.stateIn(scope, SharingStarted.Eagerly, false)
 
+    /** Whether somebody can see it at home here. Under a list that is folded away it goes on being drawn. */
+    val buddyAtHome: StateFlow<Boolean> = buddyAt.map { it == BuddyAt.HOME }.stateIn(scope, SharingStarted.Eagerly, false)
+
     /** Whether somebody can see its garden here. A window that is minimised, or gone to the tray, goes on drawing it. */
     val gardenOnScreen: StateFlow<Boolean> = buddyAt.map { it == BuddyAt.GARDEN }.stateIn(scope, SharingStarted.Eagerly, false)
 
@@ -1110,6 +1116,12 @@ class AppStore(
 
     /** Its outings in this window. They belong here, so that it knows what it has come out for when the window is closed and opened. */
     val buddyWalk = BuddyWalk(now = { System.nanoTime() / 1_000_000 }, clock = buddyClock)
+
+    /** What it does at its place in this window to be looked at, as it tells something there. */
+    val buddyStirs = BuddyStirs(now = { System.nanoTime() / 1_000_000 }, home = buddyWalk.home)
+
+    /** And whose row has been lit for that. */
+    val rowsLit = RowsLit()
 
     /** Lets it out while it is at home on screen, unless it is to stay there on this computer. For the window's own thread. */
     internal suspend fun walkBuddy(keeper: BuddyKeeper = buddy): Unit =
@@ -3431,7 +3443,7 @@ class AppStore(
                             // First: a share that ended must stop being captured
                             // before anything slower runs on this coroutine.
                             shares.onDigest(ev.watch.shares)
-                            buddy.onDigest(ev.watch.buddy)
+                            buddy.onDigest(ev.watch.buddy, waits = ev.watch.sessions.values.count { it == Fleet.ATTENTION })
                             deskBuddy.onDigest(ev.watch)
                             // The digest says only THAT something changed; the
                             // lists carry more than it does, so re-fetch them.

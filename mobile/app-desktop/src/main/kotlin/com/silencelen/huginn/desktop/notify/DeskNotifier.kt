@@ -213,6 +213,7 @@ class DeskNotifier(
         return DeskCall(
             of.key, of.title, of.body, asks = of.urgent, name = calledIn(of), more = may.size > MAX_ANSWER_BUTTONS, about = of.about, ends = of.ends, nth = it.nth, print = of.fingerprint?.ifEmpty { null },
             answers = may.take(MAX_ANSWER_BUTTONS).map { DeskAnswer(optionId(it), it.label) } + of.actions.mapIndexed { n, it -> DeskAnswer(actionId(n), it.label) },
+            session = sessionOf(of), chat = of.target.id.takeIf { _ -> of.target.kind == TargetKind.CHATS },
         )
     }
 
@@ -220,7 +221,9 @@ class DeskNotifier(
     private fun actionId(n: Int) = "do $n"
 
     /** Who that is about, in a word. */
-    private fun calledIn(request: NotifyRequest) = request.target.id.takeIf { request.target.kind == TargetKind.SESSIONS && request.target != NavTarget.SESSION_LIST } ?: request.title
+    private fun calledIn(request: NotifyRequest) = sessionOf(request) ?: request.title
+
+    private fun sessionOf(request: NotifyRequest): String? = request.target.takeIf { it.kind == TargetKind.SESSIONS && it != NavTarget.SESSION_LIST }?.id
 
     companion object {
         /** The one for all who wait. */

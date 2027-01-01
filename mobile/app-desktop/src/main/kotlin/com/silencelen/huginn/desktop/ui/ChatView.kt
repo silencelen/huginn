@@ -1,5 +1,6 @@
 package com.silencelen.huginn.desktop.ui
 
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.snapshotFlow
@@ -212,9 +213,14 @@ fun ChatView(
         }
     }
 
+    // Nothing else tells of what is done in this chat on another device.
+    LaunchedEffect(controller) { store?.chats?.collect { all -> all.firstOrNull { it.id == chatId }?.let(controller::heard) } }
+    LaunchedEffect(controller) { store?.presence?.streamKey?.drop(1)?.collect { controller.afresh() } }
+
     val detail by controller.detail.collectAsState()
     val page by controller.page.collectAsState()
     val partial by controller.partial.collectAsState()
+    val finished by controller.written.collectAsState()
     val running by controller.running.collectAsState()
     val activity by controller.activity.collectAsState()
     val error by controller.error.collectAsState()
@@ -280,7 +286,8 @@ fun ChatView(
     val unsent by controller.unsent.collectAsState()
     val streaming = partial.isNotEmpty() || activity != null
     val busy = running || streaming || pendingSend != null
-    val atWork = (if (pendingSend != null) 1 else 0) + (if (streaming) 1 else 0)
+    val written = remember(finished, events) { finished.without(events) }
+    val atWork = (if (pendingSend != null) 1 else 0) + written.parts.size + (if (streaming) 1 else 0)
     val itemCount = rows.size + atWork
 
     // What somebody has opened stays open while this chat is.
@@ -312,7 +319,7 @@ fun ChatView(
         listState = listState,
         reading = reading,
         itemCount = itemCount,
-        revision = tailRevision(page?.nextOffset, events.size, partial.length, activity, pendingSend, pendingEdits.says, unsent),
+        revision = tailRevision(page?.nextOffset, events.size, written, partial.length, activity, pendingSend, pendingEdits.says, unsent),
         key = chatId,
         scrolls = scrolls,
         scrollbar = thumb,
@@ -422,7 +429,7 @@ fun ChatView(
                     CircularProgressIndicator(strokeWidth = 2.dp)
                 }
 
-                events.isEmpty() && !streaming && pendingSend == null ->
+                events.isEmpty() && atWork == 0 ->
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         // ⚠ TWO DIFFERENT THINGS WEARING ONE FACE. An empty
                         // transcript is either a chat nobody has written in yet or
@@ -468,6 +475,12 @@ fun ChatView(
                                             onCopy = rememberCopy(),
                                         )
                                     }
+                                }
+                            }
+                            // As the conversation draws them, which has them in a moment.
+                            items(written.parts.size, key = { "written ${written.gone + it}" }) { i ->
+                                TranscriptColumn {
+                                    TranscriptEventItem(TranscriptEvent(seq = -3 - i, kind = "assistant", text = written.parts[i]), onCopy = rememberCopy())
                                 }
                             }
                             if (streaming) {

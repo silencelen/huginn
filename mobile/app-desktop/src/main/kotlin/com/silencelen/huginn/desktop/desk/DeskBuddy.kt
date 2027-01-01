@@ -13,8 +13,10 @@ import com.silencelen.huginn.ui.BuddyClock
 import com.silencelen.huginn.ui.BuddySpot
 import com.silencelen.huginn.ui.BuddyWalk
 import com.silencelen.huginn.ui.DeskAbsence
+import com.silencelen.huginn.ui.DeskBox
 import com.silencelen.huginn.ui.DeskCall
 import com.silencelen.huginn.ui.DeskCalls
+import com.silencelen.huginn.ui.DeskInside
 import com.silencelen.huginn.ui.DeskPress
 import com.silencelen.huginn.ui.DeskScreen
 import com.silencelen.huginn.ui.DeskTells
@@ -96,6 +98,7 @@ interface DeskHost {
  * @param still nothing is to move on this computer
  * @param wanted its person has said that it may tell them there who waits
  * @param stands it is what tells things on this desktop just now. What it has still to tell it leaves to others while it is not.
+ * @param seen whether its place in huginn's window is to be seen there, and not only drawn
  * @param log is told when that fails, and nothing else of its outings
  * @param stage shows it on this screen until it is cancelled. Where that fails it stays in for an hour.
  */
@@ -114,6 +117,7 @@ class DeskBuddy(
     private val thread: CoroutineContext = WindowThread,
     wanted: Flow<Boolean> = flowOf(true),
     stands: Flow<Boolean> = flowOf(true),
+    private val seen: () -> Boolean = { true },
     private val log: (String) -> Unit = ::println,
     private val stage: suspend DeskBuddy.(DeskScreen) -> Unit = { DeskStage(this, it).play() },
 ) {
@@ -131,7 +135,7 @@ class DeskBuddy(
     private val lock: SessionLock by lazy { SessionLocks.forThisComputer(log = {}) }
     private val real = if (desktop != null) null else ThisDesktop(
         open = { if (WINDOWS) WinWindows() else XWindows.open() }, io = Dispatchers.IO.limitedParallelism(1), beside = scope,
-        screens = { Glass.all(WINDOWS) }, door = ::door, locked = { lock.state(fresh = false) == LockState.LOCKED }, lockMs = if (WINDOWS) 1_000 else ThisDesktop.LOCK_MS,
+        screens = { Glass.all(WINDOWS) }, door = ::door, own = ::own, locked = { lock.state(fresh = false) == LockState.LOCKED }, lockMs = if (WINDOWS) 1_000 else ThisDesktop.LOCK_MS,
     )
 
     val state: StateFlow<BuddyState> get() = host.state
@@ -234,6 +238,15 @@ class DeskBuddy(
         DeskPress.CALL -> walk.tells.value?.let { if (it.paper.isEmpty()) onAnswer(it.call, null) else onOpen(null) } ?: Unit
     }
 
+    /** What it tells in huginn's own window, for whoever has that before them. */
+    val tellsInside: StateFlow<DeskInside?> get() = walk.inside
+
+    /** A press on that, or on itself while it does: what it is about comes up. Whether it was meant for that. */
+    fun opensInside(): Boolean = walk.pressInside()?.also { onAnswer(it, null) } != null
+
+    /** Somebody has the pointer on that, and may be reading. */
+    fun readsInside(reads: Boolean) { walk.reads = reads }
+
     fun acted(id: Long) = host.acted(id)
 
     /** Has it live there for as long as the app runs. */
@@ -262,10 +275,18 @@ class DeskBuddy(
         log("[huginn] the buddy cannot be shown on this desktop: $e")
     }
 
-    /** Its place in huginn's window, if that is on the screen. */
+    /** Huginn's window, if that is on the screen. */
+    private fun shown(): Window? = frame?.takeIf { it.isShowing && ((it as? Frame)?.extendedState ?: 0) and Frame.ICONIFIED == 0 }
+
+    private fun own(): DeskBox? = shown()?.bounds?.let { DeskBox(it.x.toFloat(), it.y.toFloat(), (it.x + it.width).toFloat(), (it.y + it.height).toFloat()) }
+
+    /** Its place in huginn's window. Null: nobody can see that there. */
+    internal fun place(): BuddySpot? = inside.home.value?.takeIf { seen() }
+
+    /** Where that is on the desktop, if the window is on the screen. */
     private fun door(): BuddySpot? {
-        val home = inside.home.value ?: return null
-        val frame = frame?.takeIf { it.isShowing && ((it as? Frame)?.extendedState ?: 0) and Frame.ICONIFIED == 0 } ?: return null
+        val home = place() ?: return null
+        val frame = shown() ?: return null
         val at = ((frame as? RootPaneContainer)?.contentPane ?: frame).locationOnScreen
         return BuddySpot(at.x + home.x, at.y + home.y)
     }

@@ -2,9 +2,11 @@ package com.silencelen.huginn.desktop
 
 import com.silencelen.huginn.ui.LinkWords
 import kotlinx.coroutines.CancellationException
+import com.silencelen.huginn.data.Chat
 import com.silencelen.huginn.data.ChatArrival
 import com.silencelen.huginn.data.SendingMessage
 import com.silencelen.huginn.ui.ChatStops
+import com.silencelen.huginn.ui.ChatWentOn
 import com.silencelen.huginn.ui.PageNumbers
 import com.silencelen.huginn.data.TranscriptEvent
 import com.silencelen.huginn.ui.chatMessagesGone
@@ -19,16 +21,19 @@ import com.silencelen.huginn.ui.QuestionDraftBook
 import kotlinx.serialization.json.JsonObject
 import com.silencelen.huginn.ui.ModelLabels
 import com.silencelen.huginn.data.TranscriptPage
+import com.silencelen.huginn.data.Written
 import com.silencelen.huginn.ui.SuggestionCue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
@@ -147,6 +152,10 @@ class ChatController(
     /** The answer being written right now, before it lands in the transcript. */
     private val _partial = MutableStateFlow("")
     val partial: StateFlow<String> = _partial.asStateFlow()
+
+    private val _written = MutableStateFlow(Written())
+    /** What is finished of the answer, and not in [page] yet. */
+    val written: StateFlow<Written> = _written.asStateFlow()
 
     private val _running = MutableStateFlow(false)
     val running: StateFlow<Boolean> = _running.asStateFlow()
@@ -278,21 +287,39 @@ class ChatController(
             loadTranscript()
             val read = refresh()
             recordRead.complete(Unit)
-            if (read) attachIfRunning()
+            if (read) attachIfRunning() else if (!unknown) looksAgain(LOOK_STEP_MS)
         }
         if (started) return
         started = true
-        scope.launch {
-            runCatching { client.models() }.onSuccess { _models.value = it }
-        }
+        readModels()
     }
 
-    /** The metadata: running, mode, model, effort, and where a live run has got to. Says whether it could be read. */
+    /** What there is to choose from: once it has been read, that will do. Nothing waits for it, and there is one such read at a time: the last one may hang. */
+    private fun readModels() {
+        if (_models.value.isNotEmpty()) return
+        reading?.cancel()
+        reading = scope.launch { runCatching { client.models() }.onSuccess { _models.value = it } }
+    }
+
+    private var reading: Job? = null
+
+    /**
+     * The metadata: running, mode, model, effort, and where a live run has got to. Says whether it could be read.
+     *
+     * @param quiet nobody is told where it could not be read. That there is no such chat is an answer, and told.
+     */
     suspend fun refresh(quiet: Boolean = false, before: () -> Unit = {}): Boolean {
         val read = runCatching { client.chat(chatId) }
+        // Cut off, for one that is asked after it: that is no answer, and nothing that could not be loaded.
+        if (read.exceptionOrNull() is CancellationException) return false
         before()
+        unknown = (read.exceptionOrNull() as? HuginnClient.HuginnException)?.code == 404
+        // What was last read of it is over as well: nothing runs, and nobody can answer what it asked.
+        if (unknown) { _detail.value = _detail.value?.copy(running = false); _questions.value = emptyList() }
         read
             .onSuccess {
+                if (notRead != null && _notice.value == notRead) _notice.value = null
+                notRead = null
                 _detail.value = it
                 _questions.value = it.questions
                 // What this chat is being sent is not there yet, and will be.
@@ -300,9 +327,15 @@ class ChatController(
                 // The record says what became of it, and shows it from here on: see [ChatStops]. While the server has not answered, the same words in there are of an earlier one.
                 if (there?.isActive != true && _pendingSend.value?.let { sent -> ChatStops.over(it.messages, sent) } == true) _pendingSend.value = null
             }
-            .onFailure { if (!quiet) _notice.value = LinkWords.of(it, "This chat could not be loaded.") }
+            .onFailure { if (!quiet || unknown) { notRead = if (unknown) "This chat has been deleted." else LinkWords.of(it, "This chat could not be loaded."); _notice.value = notRead } }
         return read.isSuccess
     }
+
+    /** What was last said of a record that could not be read. */
+    private var notRead: String? = null
+
+    /** The server has no such chat. */
+    private var unknown = false
 
     /**
      * Whether this chat's messages are GONE rather than absent.
@@ -329,6 +362,7 @@ class ChatController(
     fun loadTranscript() {
         loadJob?.cancel()
         loadJob = scope.launch {
+            val asked = _written.value
             val read = runCatching { client.chatTranscript(chatId) }
             read.onSuccess {
                 // What is decided about a page lands BEFORE the page: see the
@@ -336,6 +370,7 @@ class ChatController(
                 _error.value = null
                 _messagesGone.value = false
                 _page.value = it.copy(events = PageNumbers.goOn(_page.value?.events.orEmpty(), it.events))
+                _written.update { w -> w.landed(it.events, asked) }
                 afterStop(it.events)
                 val pending = _pendingSend.value
                 if (pending != null && onItsWay?.arrived(it) == true) {
@@ -407,14 +442,10 @@ class ChatController(
     private fun reattachFlow(): Flow<ChatEvent>? {
         val d = _detail.value ?: return null
         if (!d.running) return null
-        val seq = d.seq
-        return if (seq != null) {
-            _partial.value = d.partialText ?: ""
-            client.streamChat(chatId, since = seq)
-        } else {
-            _partial.value = ""
-            client.streamChat(chatId, since = 0)
-        }
+        val seed = if (d.seq != null) d.partialText.orEmpty() else ""
+        _written.update { it.again(_partial.value, seed, next = Written.nextBegan(_page.value?.events.orEmpty(), d.messages)) }
+        _partial.value = seed
+        return client.streamChat(chatId, since = d.seq ?: 0)
     }
 
     /**
@@ -475,17 +506,67 @@ class ChatController(
         return there
     }
 
-    /**
-     * Nobody knows whether a message is there, and whoever is told so looks here for it. So the conversation is read again once the link is back, and its run is
-     * followed where there is one.
-     */
-    private fun looksAgain() {
-        scope.launch {
-            repeat(LOOKS) { n ->
-                if (refresh(quiet = true)) { loadTranscript(); attachIfRunning(); return@launch }
-                delay(LOOK_STEP_MS * (n + 1))
-            }
+    private var looking: Job? = null
+
+    /** That waits until it asks once more. */
+    @Volatile private var waits = false
+
+    /** What the list of the chats says of this one: it may have gone on on another device. */
+    fun heard(row: Chat) {
+        val on = ChatWentOn.since(_detail.value ?: return, row)
+        when {
+            streamJob?.isActive != true -> if (on && (looking?.isActive != true || waits)) looksAgain()
+            // Its run is over, and what follows that would have said so: the connection is dead, as after the computer has slept. That is found out only after a minute.
+            on && !row.running && there?.isActive != true -> { streamJob?.cancel(); looksAgain() }
+            // What follows it tells of all but of what waits for its end.
+            _page.value?.let { ChatWentOn.waiting(it.events) != row.pending } == true -> loadTranscript()
         }
+    }
+
+    /** The computer has slept. No connection outlives that, and nobody is told: its run is followed over another one. What carries a message goes on. */
+    fun afresh() {
+        val follows = streamJob?.isActive == true
+        if (there?.isActive == true || !follows && !(looking?.isActive == true && waits)) return
+        if (follows) streamJob?.cancel()
+        looksAgain()
+    }
+
+    /**
+     * Nobody knows whether a message is there, and whoever is told so looks here for it. So the conversation is read again once the link is back, however long
+     * that takes, and its run is followed where there is one.
+     *
+     * @param first it begins only after so long
+     */
+    private fun looksAgain(first: Long = 0) {
+        looking?.cancel()
+        waits = false
+        looking = scope.launch {
+            delay(first)
+            var times = 0
+            while (!refresh(quiet = true)) {
+                // It was deleted meanwhile, on another device: nothing of it is at work.
+                if (unknown) { if (_running.value && streamJob?.isActive != true) givesUp(); return@launch }
+                ensureActive()
+                waits = true
+                delay(LOOK_STEP_MS * minOf(++times, LOOKS))
+                waits = false
+                if (times == LOOKS && _running.value && streamJob?.isActive != true) givesUp()
+            }
+            // The page is asked for after that, see [Written.again].
+            if (_running.value) attachIfRunning() else { finished(_partial.value, over = true); _activity.value = null }
+            loadTranscript()
+            readModels()
+        }
+    }
+
+    /** Its run may go on, and cannot be followed: whoever reads can write again. */
+    private fun givesUp() {
+        _running.value = false
+        _activity.value = null
+        _written.update { it.givenUp(_partial.value) }
+        _partial.value = ""
+        _pendingSend.value = null
+        loadTranscript()
     }
 
     private fun notSent(words: String, why: String, there: CompletableDeferred<Boolean>?) {
@@ -500,9 +581,14 @@ class ChatController(
         scope.launch {
             val tried = runCatching { client.cancelChat(chatId) }
             if (tried.isSuccess && then.waiting().isNotEmpty()) atStop = then
-            refresh()
-            // Pressed as the answer ended there was nothing left to stop, and what they wanted is so.
-            tried.onFailure { if (_running.value) _notice.value = "Could not stop this: ${LinkWords.of(it, "the server did not answer")}" }
+            val read = refresh()
+            // Pressed as the answer ended there was nothing left to stop, and what they wanted is so. That the chat has been deleted is said already.
+            tried.onFailure { if (_running.value && !unknown) _notice.value = "Could not stop this: ${LinkWords.of(it, "the server did not answer")}" }
+            // What follows a run tells of its end at once. Where it has not, its connection is dead, as after a change of networks, and half of the answer would stand here twice until that is found out.
+            // ⚠ Only by a record that has been read now: for a run that was begun here it still says that there is none.
+            val follows = streamJob?.takeIf { (read || unknown) && it.isActive && there?.isActive != true && _detail.value?.running == false } ?: return@launch
+            delay(LOOK_STEP_MS)
+            if (streamJob === follows && follows.isActive && there?.isActive != true && _detail.value?.running == false) { follows.cancel(); looksAgain() }
         }
     }
 
@@ -550,6 +636,7 @@ class ChatController(
         streamJob = null
         loadJob?.cancel()
         loadJob = null
+        looking?.cancel()
         cue.clear()
     }
 
@@ -583,27 +670,29 @@ class ChatController(
                 delay(REATTACH_STEP_MS * reattempts)
                 // Not read, its record says nothing, and is asked again. ⚠ Never the first flow a second time: that would send the message twice.
                 val read = refresh()
+                ensureActive()
+                // It was deleted meanwhile, on another device: there is nothing to go on with.
+                if (unknown) { givesUp(); return@launch }
                 flow = if (read) reattachFlow() else null
                 if (read && flow == null) {
                     // It is over by now, and the conversation has what it said: half of that stood here as if more were to come.
-                    _partial.value = ""; _activity.value = null; _pendingSend.value = null
+                    finished(_partial.value, over = true); _activity.value = null; _pendingSend.value = null
                     loadTranscript()
                     break
                 }
+                // What was finished while nobody followed is in the page, and nothing more is told of it.
+                if (read) loadTranscript()
             }
             // Out of tries with the run still marked live: release the composer so
             // the reader can act, and read whatever did land.
-            if (reattempts >= MAX_REATTACH) {
-                _running.value = false
-                _activity.value = null
-                _partial.value = ""
-                _pendingSend.value = null
-                loadTranscript()
-            }
+            if (reattempts >= MAX_REATTACH) { givesUp(); looksAgain(LOOK_STEP_MS) }
         }
         // Whatever else ends it, before a word has come: the message is in its box.
         if (sent != null && message != null) streamJob?.invokeOnCompletion { if (sent.complete(false)) onRefusedSend(message.words) }
     }
+
+    /** [text] is finished, and stands where it is until the page has it. */
+    private fun finished(text: String, over: Boolean = false) { _written.update { (it + text).let { w -> if (over) w.ended() else w } }; _partial.value = "" }
 
     private suspend fun apply(ev: ChatEvent) {
         if (ev !is ChatEvent.Failure) { sawStream = true; there?.complete(true) }
@@ -614,6 +703,7 @@ class ChatController(
             is ChatEvent.Started -> {
                 _running.value = true
                 _activity.value = "thinking"
+                _written.update { it.ended() }
                 loadTranscript()
             }
             // The chat is at work: another device has started that. The message waits there, and the loop that follows the stream asks for the run. The page has it from now
@@ -621,9 +711,9 @@ class ChatController(
             ChatEvent.Queued -> { _running.value = true; _activity.value = null; loadTranscript() }
             is ChatEvent.Delta -> { _partial.value += ev.text; _activity.value = null }
             is ChatEvent.Assistant -> {
-                // The block is complete and now in the transcript, which is the
-                // richer source: re-read rather than keeping a second copy.
-                _partial.value = ""
+                // The block is complete, and the transcript is the richer source: re-read,
+                // and keep this until that has it (see [Written]).
+                finished(if (_partial.value.isBlank()) "" else ev.text.ifBlank { _partial.value })
                 _activity.value = null
                 loadTranscript()
             }
@@ -674,6 +764,7 @@ class ChatController(
                 _pendingSend.value = null
                 reattempts = 0
                 // What was written of an answer that was stopped is in the chat's record. It stands here until that is, and not beside it.
+                _written.update { it.ended() }
                 refresh(before = { _partial.value = "" })
                 loadTranscript()
             }
@@ -689,7 +780,7 @@ class ChatController(
         /** Linear, not exponential: five tries reach 15s, which is the right shape for a socket that may simply have blinked. */
         const val REATTACH_STEP_MS = 1_000L
 
-        /** More than a minute, for a link that comes back. */
+        /** More than a minute, for a link that comes back. From then on it is asked for as seldom as the last of these times. */
         const val LOOKS = 8
         const val LOOK_STEP_MS = 2_000L
     }

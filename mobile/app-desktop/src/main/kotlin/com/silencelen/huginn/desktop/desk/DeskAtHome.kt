@@ -47,6 +47,7 @@ internal fun deskBuddyOf(store: AppStore, clock: BuddyClock) = DeskBuddy(
         may == true && shown && shared.isEmpty() && !garden
     },
     elsewhere = store.presence.inFront.map { !it }, still = store.still, wanted = store.settings.buddyTells, stands = store.coreDevice.tells,
+    seen = { store.buddyAtHome.value },
 )
 
 /** What it asks about this computer's desktop ([DeskAsk]). Once it has begun that stands there until it is answered. */

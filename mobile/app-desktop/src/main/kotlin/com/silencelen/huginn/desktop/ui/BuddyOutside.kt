@@ -10,10 +10,13 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -35,6 +38,7 @@ import com.silencelen.huginn.desktop.AppStore
 import com.silencelen.huginn.ui.BuddyClips
 import com.silencelen.huginn.ui.BuddyGround
 import com.silencelen.huginn.ui.BuddySpot
+import com.silencelen.huginn.ui.BuddyStirs
 import com.silencelen.huginn.ui.BuddyWalk
 import com.silencelen.huginn.ui.BuddyWords
 import com.silencelen.huginn.ui.buddy.BUDDY_SIZE
@@ -128,6 +132,20 @@ fun Modifier.buddyPlace(walk: BuddyWalk): Modifier {
     }
 }
 
+/** Tells [stirs] where the floor of the buddy's place ends, if that is [free]: in front of what is at the end of this. */
+@Composable
+fun Modifier.buddyFloor(stirs: BuddyStirs, free: Boolean): Modifier {
+    val density = LocalDensity.current
+    var end by remember(stirs) { mutableStateOf<Float?>(null) }
+    val ends = end.takeIf { free }
+    SideEffect { stirs.end.value = ends }
+    DisposableEffect(stirs) { onDispose { stirs.end.value = null } }
+    return onGloballyPositioned { c -> end = with(density) { (c.positionInRoot().x + c.size.width).toDp().value } - AT_END }
+}
+
+/** So near to the end of its floor its middle comes, in dp. */
+private const val AT_END = 40f
+
 /** Tells [walk] where the cursor is, all over the window, and leaves every event as it was. */
 fun Modifier.buddyWatches(walk: BuddyWalk): Modifier = pointerInput(walk) {
     awaitPointerEventScope {
@@ -137,18 +155,43 @@ fun Modifier.buddyWatches(walk: BuddyWalk): Modifier = pointerInput(walk) {
     }
 }
 
-/** Lets the buddy out, and draws it on the way between its place and its room. For the box that is the whole window, over the frame. */
+/**
+ * Lets the buddy out, and draws it on the way between its place and its room, and while it does something at its place to be looked at:
+ * it leans out of what it is under. For the box that is the whole window, over the frame.
+ */
 @Composable
 fun BuddyOutside(store: AppStore, keeper: BuddyKeeper = store.buddy) {
     val walk = store.buddyWalk
     LaunchedEffect(walk, keeper) { store.walkBuddy(keeper) }
     val state by keeper.state.collectAsState()
+    BuddyStirring(store, keeper, state)
     val out = walk.out.collectAsState()
     val ledge = walk.ledge.collectAsState()
     val seen by remember(walk) { derivedStateOf { out.value?.let { it.on != BuddyGround.LEDGE && it.place(ledge.value) != null } == true } }
     if (seen) BuddyAbroad(store, keeper, state, there = false) {
         out.value?.place(ledge.value)?.let { IntOffset(it.x.dp.roundToPx(), it.y.dp.roundToPx()) }
     }
+}
+
+/** At its place, as it tells something in this window ([BuddyStirs]). A press on it is one on that. Whoever cannot see it finds it where its place is. */
+@Composable
+private fun BuddyStirring(store: AppStore, keeper: BuddyKeeper, state: BuddyState) {
+    val stirs = store.buddyStirs
+    val still by store.still.collectAsState()
+    if (!still) LaunchedEffect(stirs, keeper) { stirs.follow(store.deskBuddy.tellsInside, keeper.state) }
+    val at = stirs.at.collectAsState()
+    val seen by remember(stirs) { derivedStateOf { at.value != null } }
+    val clip by remember(stirs) { derivedStateOf { at.value?.clip ?: BuddyClips.NOW } }
+    val sheet = state.sheet?.takeIf { seen && state.opening == null } ?: return
+    BuddyStanding(
+        state, sheet, clip, store.buddyMoves, keeper::acted,
+        feet = { at.value?.at?.let { IntOffset(it.x.dp.roundToPx(), it.y.dp.roundToPx()) } },
+        hand = Modifier
+            .callsUp(store.buddyRise)
+            .pointerInput(stirs) { detectTapGestures(onPress = { store.deskBuddy.opensInside() }) }
+            .testTag(BUDDY_OUT_TAG),
+        lean = { at.value?.lean ?: 0f },
+    )
 }
 
 /**

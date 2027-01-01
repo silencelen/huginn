@@ -19,6 +19,8 @@ import java.awt.Canvas
 import java.awt.Container
 import java.awt.Panel
 import java.awt.event.KeyAdapter
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -49,14 +51,17 @@ class KeyboardPlaceMoreTest {
 
     @Test
     fun `a round that is saved after somebody has left it is saved once, and what the server refuses is there still`() = with(at) {
+        // Each has its answer once they have left: with a quick one the page says it, which is right and another thing.
+        val left = List(2) { CountDownLatch(1) }; val saves = AtomicInteger()
+        answers = { what, _, _ -> if (what == "POST /v1/rounds") left[saves.getAndIncrement()].await(); null }
         open(View.ROUNDS, androidx.compose.ui.geometry.Size(1300f, 1500f)) {
             click("New round"); says(this, "pears"); key(this, Key.Tab); says(this, "count"); frames(4)
-            click("Create"); key(this, Key.Escape)
+            click("Create"); key(this, Key.Escape); left[0].countDown()
             until("the answer") { asked.any { it.startsWith("POST /v1/rounds") } && store.error.value != null }
             assertEquals(1, asked.count { it.startsWith("POST /v1/rounds") })
             click("New round"); frames(8); assertEquals("pears", field())
             more["POST /v1/rounds"] = """{"id":"r1","title":"pears"}"""
-            click("Create"); key(this, Key.Escape)
+            click("Create"); key(this, Key.Escape); left[1].countDown()
             until("the round") { asked.count { it.startsWith("POST /v1/rounds") } == 2 }
             repeat(20) { frames(2); Thread.sleep(5) }
             if (store.roundEdits.open == null) store.roundEdits.opens(null, null)

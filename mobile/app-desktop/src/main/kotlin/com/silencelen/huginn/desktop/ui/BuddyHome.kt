@@ -6,9 +6,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -28,9 +30,11 @@ import com.silencelen.huginn.desktop.ui.settings.HowItLives
 import com.silencelen.huginn.ui.BuddyNotNow
 import com.silencelen.huginn.ui.BuddyRuleWords
 import com.silencelen.huginn.ui.GardenGame
+import com.silencelen.huginn.ui.BuddyWords
 import com.silencelen.huginn.ui.buddy.BirthCertificates
 import com.silencelen.huginn.ui.buddy.BirthPapers
 import com.silencelen.huginn.ui.buddy.Bubble
+import com.silencelen.huginn.ui.buddy.BuddyNotice
 import com.silencelen.huginn.ui.buddy.BuddyRise
 import com.silencelen.huginn.ui.buddy.BuddyRisen
 import com.silencelen.huginn.ui.buddy.BuddyRulesOver
@@ -46,6 +50,9 @@ import com.silencelen.huginn.ui.buddy.isFree
 import com.silencelen.huginn.ui.buddy.itsThings
 import com.silencelen.huginn.ui.buddy.risesOver
 import com.silencelen.huginn.ui.buddy.stepsBack
+import com.silencelen.huginn.ui.system.CalledFor
+import com.silencelen.huginn.ui.system.LocalRowLights
+import com.silencelen.huginn.ui.system.RowLights
 import com.silencelen.huginn.ui.theme.LocalHuginnColors
 import java.awt.KeyboardFocusManager
 import java.time.LocalDateTime
@@ -79,10 +86,26 @@ fun BuddyHome(store: AppStore, modifier: Modifier = Modifier, keeper: BuddyKeepe
     val verbs = view?.let { store.verbsOf(keeper, it, rise, garden, still) }
     Box(modifier.risesOver(rise)) {
         Column(Modifier.fillMaxWidth()) {
-            if (list != null) Box(Modifier.weight(1f).fillMaxWidth().stepsBack(rise, still), content = list)
+            if (list != null) CompositionLocalProvider(LocalRowLights provides rowLights(store)) { Box(Modifier.weight(1f).fillMaxWidth().stepsBack(rise, still), content = list) }
             if (view != null && verbs != null) AtHome(store, keeper, state, view, verbs, garden, still, Modifier.callsUp(rise) { there })
         }
         if (view != null && verbs != null) ItsBubbles(store, view, verbs, rise, garden, still)
+    }
+}
+
+/** The light on the row of whoever it tells of in this window. For news nobody has to go there. */
+@Composable
+private fun rowLights(store: AppStore): RowLights {
+    val inside = store.deskBuddy.tellsInside.collectAsState()
+    val sessions = store.sessions.collectAsState()
+    val still = store.still.collectAsState()
+    return remember(store) {
+        RowLights(
+            derivedStateOf {
+                inside.value?.takeIf { it.call.asks }?.let { (call, _, _, asked) -> CalledFor(call.session, sessions.value.firstOrNull { it.name == call.session }?.project?.id, call.chat, asked) }
+            },
+            still, store.rowsLit,
+        )
     }
 }
 
@@ -143,15 +166,26 @@ private fun AtHome(store: AppStore, keeper: BuddyKeeper, state: BuddyState, view
     val question = deskQuestion(store, state, nowMs)
     if (question != null) IsOpen(store.open)
     val input = LocalInputModeManager.current
-    Column(modifier.fillMaxWidth()) {
+    val inside by store.deskBuddy.tellsInside.collectAsState()
+    val stirs = store.buddyStirs
+    val at = stirs.at.collectAsState()
+    val stirring by remember(stirs) { derivedStateOf { at.value != null } }
+    // It does not run over its egg, nor away from what can be done with it.
+    val free = !view.canHatch
+    val round = store.buddyRise.up || verbs.question != null
+    DisposableEffect(stirs, round) { stirs.held = round; onDispose { stirs.held = false } }
+    Column(modifier.fillMaxWidth().buddyFloor(stirs, free)) {
         HorizontalDivider(color = LocalHuginnColors.current.outlineHairline)
         BuddySection(
             state = state,
             nowMs = nowMs,
             playing = store.buddyMoves,
             onPet = {
-                if (out) { store.buddyRound.leaves(); walk.call() } else store.buddyDoes { keeper.pet() }
-                store.buddyRise.open(byKey = input.inputMode == InputMode.Keyboard)
+                // What it tells comes up with a press on it, as on the desktop. What can be done with it is there with the other button.
+                if (!store.deskBuddy.opensInside()) {
+                    if (out) { store.buddyRound.leaves(); walk.call() } else store.buddyDoes { keeper.pet() }
+                    store.buddyRise.open(byKey = input.inputMode == InputMode.Keyboard)
+                }
             },
             onHatch = verbs.hatch,
             onNotNow = store::hidesBuddy,
@@ -167,6 +201,11 @@ private fun AtHome(store: AppStore, keeper: BuddyKeeper, state: BuddyState, view
             onCame = { store.scope.launch { keeper.came() } },
             onBrought = keeper::brought,
             onRead = keeper::read,
+            notice = inside?.let { told ->
+                val call = told.call
+                BuddyNotice(call.title, if (call.asks) told.others else call.words.ifBlank { null }, { store.deskBuddy.opensInside() }, store.deskBuddy::readsInside)
+            },
+            stance = { at.value }.takeIf { stirring },
             tip = { text, content -> Tip(text) { content() } },
             rise = store.buddyRise,
         )

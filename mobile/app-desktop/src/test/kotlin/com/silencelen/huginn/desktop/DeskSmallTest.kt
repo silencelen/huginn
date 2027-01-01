@@ -41,7 +41,8 @@ class DeskSmallTest {
         @Volatile var firstAt = 0L
         @Volatile var most = 0
         private var room = 0
-        private var began = 0L
+        /** ⚠ Not 0 before anything is played: that far back the count below is too large on a computer that has been up for five days, and a write waited for ever. */
+        private var began = System.nanoTime()
         private var sum = 0L
         @Volatile var gone = false
 

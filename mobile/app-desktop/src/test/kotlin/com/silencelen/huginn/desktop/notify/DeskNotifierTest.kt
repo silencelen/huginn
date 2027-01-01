@@ -80,6 +80,15 @@ class DeskNotifierTest {
     }
 
     @Test
+    fun `it is known which session or which chat it is about, if it is about one`() = world { w ->
+        w.telling.value = true
+        fun of(): Pair<String?, String?> = w.told().let { it.session to it.chat }
+        w.asks("website"); assertEquals("website" to null, of()); w.desk.withdraw("sess:website")
+        w.news("rome"); assertEquals(null to "rome", of()); w.desk.withdraw("chat:rome")
+        w.desk.post(NotifyRequest("sess:stopped", "3 sessions need you", "website, photos, recipes", urgent = true, NavTarget.SESSION_LIST)); assertEquals(null to null, of())
+    }
+
+    @Test
     fun `while nobody is there what has happened is kept for whoever comes back, and only whoever waits is told of`() = world { w ->
         w.telling.value = false
         w.keeps.value = true

@@ -88,6 +88,7 @@ import com.silencelen.huginn.desktop.ui.common.Selection
 import com.silencelen.huginn.desktop.ui.common.SessionVerbs
 import com.silencelen.huginn.ui.ArchivedSessionsSection
 import com.silencelen.huginn.ui.CompactingWords
+import com.silencelen.huginn.ui.system.CalledFor
 import com.silencelen.huginn.ui.system.NameLine
 import com.silencelen.huginn.ui.system.NameRoom
 import com.silencelen.huginn.ui.system.rememberNameRoom
@@ -124,6 +125,7 @@ import com.silencelen.huginn.desktop.ui.common.BESIDE_ROW_MENU
 import com.silencelen.huginn.desktop.ui.common.RowMenuButton
 import androidx.compose.ui.focus.onFocusChanged
 import com.silencelen.huginn.ui.system.focusMark
+import com.silencelen.huginn.ui.system.lightsUp
 import com.silencelen.huginn.desktop.ui.common.rememberListWalk
 import com.silencelen.huginn.desktop.ui.common.walks
 import androidx.compose.ui.input.key.Key
@@ -247,7 +249,7 @@ private fun ChatRow(
     // THE HOUSE ROW (UI-AUDIT section 3), at the desktop's 12/6: dot · title ·
     // one meta line · the time trailing. The frame keeps its hover and its
     // multi-select; everything inside is on the Scale.
-    RowFrame(ChatRules.listLabel(chat), active = active, selected = selected, onClick = onClick, modifier = modifier) {
+    RowFrame(ChatRules.listLabel(chat), active = active, selected = selected, onClick = onClick, modifier = modifier, whose = { this.chat == chat.id }) {
         Row(verticalAlignment = Alignment.Top) {
             // The dot is the whole state mark, and hover is what makes that
             // affordable: "running" plus how long, plus what is queued behind it.
@@ -474,7 +476,7 @@ private fun SessionRow(
     // THE HOUSE ROW (UI-AUDIT section 3), at the desktop's 12/6: the state dot ·
     // the session's NAME in the mono face (it is a name) · one meta line · the
     // time trailing. The frame keeps its hover and its multi-select.
-    RowFrame(session.name, active = active, selected = selected, onClick = onClick, modifier = modifier) {
+    RowFrame(session.name, active = active, selected = selected, onClick = onClick, modifier = modifier, whose = { this.session == session.name }) {
         Row(verticalAlignment = Alignment.Top) {
             Tip({ if (restarting) RestartWords.RESTARTING_TIP else sessionStateTip(session.state, session.stateSince, System.currentTimeMillis() / 1000, session.needs) }) {
                 // The one state language: working is the accent, needs-you is
@@ -809,6 +811,8 @@ private fun RowFrame(
     selected: Boolean,
     onClick: (ctrl: Boolean, shift: Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    /** Whether somebody is called for this one ([lightsUp]). */
+    whose: CalledFor.() -> Boolean,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -833,6 +837,7 @@ private fun RowFrame(
         modifier.fillMaxWidth()
             .onFocusChanged { keyboard = it.hasFocus }
             .background(tint)
+            .lightsUp(whose)
             .hoverable(interaction)
             .pointerHoverIcon(PointerIcon(Cursor(Cursor.HAND_CURSOR)))
             .pointerInput(Unit) {
