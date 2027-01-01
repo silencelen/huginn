@@ -45,6 +45,7 @@ const {
   readTranscript, liveActivity, unwrapPasted, lastWorkAt, lastWorkAtAsync, sentMessageSinceAsync, transcriptHead,
   transcriptHeadAsync, readTranscriptTailAsync, accountStopAt, lastTurnAt, withToolIds,
 } = require('./lib/transcript');
+const { Reported } = require('./lib/reported');
 const accountStop = require('./lib/accountstop');
 const { PreviewMemo, paneKey } = require('./lib/previewmemo');
 const { personIndex } = require('./lib/personindex');
@@ -6592,10 +6593,10 @@ async function typeIntoClaude(name, text, of, { typed = false } = {}) {
 }
 
 let parentsRead = { at: 0, parents: new Map() };
-/** procParents, at most a second old. What started since then is found by the next look. */
-function parentsLately() {
+/** procParents, at most a second old, and with [pid] in it. What started since then is found by the next look. */
+function parentsLately(pid = 0) {
   const age = Date.now() - parentsRead.at;
-  if (age < 0 || age > 1_000) parentsRead = { at: Date.now(), parents: procParents() };
+  if (age < 0 || age > 1_000 || (pid && !parentsRead.parents.has(pid))) parentsRead = { at: Date.now(), parents: procParents() };
   return parentsRead.parents;
 }
 
@@ -11471,12 +11472,13 @@ function ageMs(pid, parents) {
  * `sh -c`, so the program is the shell's child; a wrapper that `exec`s is
  * replaced, one that does not is a shell with a non-shell child (lib/runtime
  * pickClaudePid). `start` is `/proc/<pid>/stat`'s start time, so a reused pid
- * cannot pass for the process (pidLive).
+ * cannot pass for the process (pidLive). [lately]: a look at the processes up to
+ * a second old will do (parentsLately).
  */
-function claudeProcessOf(panePid) {
+function claudeProcessOf(panePid, { lately = false } = {}) {
   const root = Number(panePid);
   if (!Number.isInteger(root) || root <= 0) return null;
-  const procs = procParents();
+  const procs = lately ? parentsLately(root) : procParents();
   const children = new Map();
   for (const [pid, p] of procs) {
     if (!children.has(p.ppid)) children.set(p.ppid, []);
@@ -11583,15 +11585,18 @@ function transcriptsUnder(cwd) {
  * cwd, and its session id from the first source that has one WITH a transcript
  * on disk — the process's argv, the registry row, the project record — or the
  * one transcript in its cwd's directory that is newer than the session and
- * nobody else's (lib/seedstate uniqueNewest). One /proc walk per call; cached
- * by derivedSessionState.
+ * nobody else's (lib/seedstate uniqueNewest). Cached by derivedSessionState.
+ *
+ * ⚠ THE SESSIONS OF A LIST SHARE ONE LOOK AT THE PROCESSES. Each took its own, some
+ * 20 ms on the event loop: with 200 shells that had just been started nothing else
+ * was answered for seconds at a time, a minute long.
  */
 function deriveIdentity(name, panePid) {
   const c = {
     panePid, claudePid: null, start: null, at: Date.now(), cwd: null,
     id: null, source: null, transcript: null, dirKey: null, live: null, seeded: false,
   };
-  const claude = claudeProcessOf(panePid);
+  const claude = claudeProcessOf(panePid, { lately: true });
   if (!claude) return c;
   c.claudePid = claude.pid;
   c.start = claude.start;
@@ -14731,6 +14736,7 @@ class Run {
     this.subscribers = new Set(); // http responses in SSE mode
     this.proc = null;
     this.assistantText = '';    // text accumulated for the current turn
+    this.reported = null;       // what it was asked and has said, which the conversation's file may not have yet: of one on this server (startRunAnywhere)
     this.done = false;
     // The start_session watch (watchChatQuestions): a timer and the last digest.
     this.questionTimer = null;
@@ -14974,6 +14980,7 @@ function startRun(meta, userText) {
 function handleClaudeEvent(meta, run_, ev) {
   const ts = Math.floor(Date.now() / 1000);
   const chatId = meta.id;
+  run_.reported?.note(ev);
   switch (ev.type) {
     case 'system': {
       // ⚠ A SESSION ID IS A UUID. This value arrives inside an event a DEVICE
@@ -16482,7 +16489,11 @@ setInterval(marked('rounds', () => roundsTick().catch((e) => log('rounds: tick f
  * firing — reaches a device without knowing that devices exist.
  */
 function startRunAnywhere(meta, text) {
-  return (meta.host && meta.host !== 'local') ? startRemoteRun(meta, text) : startRun(meta, text);
+  if (meta.host && meta.host !== 'local') return startRemoteRun(meta, text);
+  const started = startRun(meta, text);
+  // Nothing has come from it by now.
+  if (started.run) { started.run.reported = new Reported(); started.run.reported.ask(text); }
+  return started;
 }
 
 function startQueuedRun(meta, text) {
@@ -32048,6 +32059,8 @@ async function handleRequest(req, res) {
         const untilParam = u.searchParams.get('until');
         const untilNum = untilParam == null ? null : Number(untilParam);
         if (untilNum !== null && !Number.isFinite(untilNum)) return sendErr(res, 400, 'until must be a number');
+        // As it was before the read: over by the end of that, its last words may not be in what was read.
+        const run = activeRuns.get(id);
         const t = await readTranscriptPage(res, file, {
           offset: offsetNum,
           until: untilNum,
@@ -32060,13 +32073,17 @@ async function handleRequest(req, res) {
         // the transcript was delivered (it only writes a prompt when it starts a
         // run), and anything genuinely waiting is in meta.pending.
         const delivered = t.events.map((e) => (e.queued ? { ...e, queued: false } : e));
+        // What the run has reported, and the file does not have yet (lib/reported). On the newest page only, as the notes are: whoever goes on from `nextOffset` reads it there.
+        const named = req.headers['x-huginn-tool-ids'] === '1'; const ids = (named ? t : withToolIds(t)).toolIds || {};
+        const soon = run?.reported && offsetNum == null && untilNum == null ? run.reported.after(delivered, ids) : { rows: [], ids: {} };
+        const toolIds = named && Object.keys({ ...ids, ...soon.ids }).length ? { ...ids, ...soon.ids } : undefined;
         // Live tail only, same as the remote branch above (#33), from a FRESH
         // read: `meta` predates the transcript read's await, and a Round that
         // closed inside it has already traded its queue for its closing note.
         const now = loadMeta(id) || meta;
         return sendJson(res, 200, {
           ...t,
-          ...(untilNum == null ? liveTail(now, delivered, offsetNum == null, t.toolIds) : { events: delivered }),
+          ...(untilNum == null ? liveTail(now, delivered.concat(soon.rows), offsetNum == null, toolIds) : { events: delivered }),
           modelDisplay: formatModel(t.model),
           running: meta.running,
           mode: meta.mode,

@@ -196,7 +196,7 @@ function apply(st, d, at, add, take) {
   if (d.type !== 'user') return;
   const t = T.textOf(d.message && d.message.content);
   if (!t.trim() || st.queued.has(t)) return;
-  if (d.isCompactSummary === true || T.injectedByTool(d) || T.peerNote(d, t, null)) return;
+  if (d.isCompactSummary === true || T.injectedByTool(d) || T.cutOffNote(d, t) || T.peerNote(d, t, null)) return;
   const copies = st.drained.get(t);
   if (copies && copies.length) {
     copies.shift();

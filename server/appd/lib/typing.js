@@ -856,25 +856,29 @@ function boxDrawn(lines, before = null) {
   return !was.some((_, up) => over.every((l, i) => l === was[up + i]));
 }
 
+/** What the row of the transcript view says, and what may stand at its right edge: that it shows all, or which hit of a search it is at. */
+const VIEW_SAYS = 'Showing detailed transcript';
+const VIEW_ENDS_RE = /^(?:verbose|\d+ of \d+)$/;
 /**
  * The transcript view (ctrl+o), by its one row under the last rule, and what that says: Claude `works` on under it, or a dialog `waits` there. Its keys may be
- * shown in place of the row, which say neither; and in a very narrow window the end of its last word is in a row of its own. All above that is text, and may well
- * be a dialog or a box. Or null.
+ * shown in place of the row, which say neither. All above that is text, and may well be a dialog or a box. Or null.
  */
 function transcriptView(lines) {
   const rows = lines.map((l) => stripAnsi(String(l)).trim()).filter(Boolean);
   const rule = rows.findLastIndex((l) => /^─{3}/.test(l));
-  const [row = '', end = '', ...more] = rule < 0 ? [] : rows.slice(rule + 1);
-  if (/^q\/ctrl\+o to exit\b/.test(row) && /^\? to close\b/.test(end)) return { works: false, waits: false };
-  if (more.length || (end && !(`${row}${end}`.endsWith('verbose') && /^\w{1,6}$/.test(end)))) return null;
+  const [row = '', under = '', ...more] = rule < 0 ? [] : rows.slice(rule + 1);
+  if (/^q\/ctrl\+o to exit\b/.test(row) && /^\? to close\b/.test(under)) return { works: false, waits: false };
+  // As much of it as fits: what stands at the right edge is behind the cut then, and in a very narrow window the end of that has a row of its own.
+  const [left, cut] = row.split('…').map((t) => t.replace(/[\s·]+$/, ''));
+  const ends = cut !== undefined && (under ? [cut + under, `${cut} ${under}`] : [cut]).some((t) => VIEW_ENDS_RE.test(t));
+  if (more.length || (under && !ends)) return null;
   if (/^dialog waiting\b/.test(row)) return { works: false, waits: true };
-  // As much of it as fits, behind what goes on, if that is said. A status line can say that it shows something, too.
-  const parts = row.split(' · ');
-  const view = parts.slice(0, 2).some((part) => {
-    const [said, cut] = part.split('…').map((t) => t.replace(/[\s·]+$/, ''));
-    return said === 'Showing detailed transcript' || (cut !== undefined && said.length > 3 && 'Showing detailed transcript'.startsWith(said));
-  });
-  return view ? { works: parts[0] === 'working', waits: false } : null;
+  // A status line can say that it shows something, too, and be cut: the less of this is known, the more of it has to stand there.
+  const parts = left.split(' · ');
+  const [goes, says = ''] = parts[0].startsWith('Show') ? ['', parts[0]] : parts;
+  const enough = goes === 'working' ? 1 : ends ? 4 : goes ? 9 : Infinity;
+  const view = says === VIEW_SAYS || (cut !== undefined && (ends || !cut) && says.length >= enough && VIEW_SAYS.startsWith(says));
+  return view ? { works: goes === 'working', waits: false } : null;
 }
 
 /** What stands right under the box of the agents view; no row of a session's own says any of these first. */

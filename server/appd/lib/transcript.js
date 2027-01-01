@@ -536,6 +536,14 @@ function typedByHuman(d) {
 }
 
 /**
+ * What Claude Code asks the model where an answer broke off: the link to it went away in the middle ("Your response above was cut off mid-stream. Resume directly from where it
+ * stops — no apology, no recap. …"), or the answer came to the longest that one may be. An `isMeta` record with no wrapper: as a bubble it was the person who had asked for that.
+ */
+const CUT_OFF = /^\s*(Your response (above )?was cut off|Output token limit hit)\b/;
+/** The note for it, or null. */
+const cutOffNote = (d, t) => (d.isMeta === true && !d.origin && CUT_OFF.test(t) ? 'The answer was cut off here, and Claude goes on with it.' : null);
+
+/**
  * Whether a `user` record is Claude Code's ECHO of a background-task
  * notification it has ALREADY written as a queue record.
  *
@@ -1684,6 +1692,8 @@ function readTranscript(path, { offset = null, limit = 400, until = null, peerId
           }
           continue;
         }
+        const cutOff = cutOffNote(d, t);
+        if (cutOff) { out.events.push({ seq: ++seq, kind: 'system', ts, sidechain, text: cutOff }); continue; }
         // A message from another Claude session, or the harness's idle notice
         // about one. Never a user bubble — see [peerNote]. The queue record
         // above has usually already drawn it, in which case this one is
@@ -2080,6 +2090,12 @@ function keepToolIds(page, ids) {
 }
 /** A page as a client gets it: `toolIds`, `{"<seq>": "<id>"}`, only where there are any. */
 const withToolIds = (page) => (toolIdsOf(page) ? { ...page, toolIds: toolIdsOf(page) } : page);
+
+/** The page of records that are in no file, [lines] as Claude Code writes them: the same rows as of a file that had them. Nothing is read. */
+function pageOfLines(lines) {
+  const bytes = Buffer.from(lines.map((l) => `${l}\n`).join(''));
+  return readTranscript('', { offset: 0, _win: windowOf('', { size: bytes.length }, 0, bytes, bytes.length) });
+}
 
 /** The position of the first newline at or after `from`, read in 1 MiB chunks; -1 if none. */
 function nextNewlineAfter(path, from) {
@@ -2623,8 +2639,8 @@ async function readTranscriptTailAsync(file, st, { limit }) {
   }
 }
 
-module.exports = { readTranscript, digestToolInput, workflowName, textOf, liveActivity, machineText, describeMachineText, humanRemainder, parseAsk, startsAtBoundary,
-  injectedByTool, typedByHuman, notificationEcho, leftUndelivered, skillNameFromBody,
+module.exports = { readTranscript, pageOfLines, digestToolInput, workflowName, textOf, liveActivity, machineText, describeMachineText, humanRemainder, parseAsk, startsAtBoundary,
+  injectedByTool, typedByHuman, cutOffNote, notificationEcho, leftUndelivered, skillNameFromBody,
   peerBody, peerNote, peerNoteFromQueue, projectRelayNote, unwrapPasted, lastWorkAt, lastWorkAtAsync, accountStopAt, lastTurnAt,
   sentMessageSince, sentMessageSinceAsync, transcriptHead, transcriptHeadAsync, readTranscriptTailAsync, windowOf,
   WindowShort, leadingType, DRAIN_LOOKBACK_BYTES, firstElement, CROSS_TAG, AGENT_TAG, contextBreakdownBody,

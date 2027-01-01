@@ -249,6 +249,9 @@ const besideIt = (file, saveWaitMs) => ({
 
 const sendErr = (res, code, msg) => sendJson(res, code, { error: msg });
 
+/** So many of these sessions wait for their person. */
+const asking = (rows) => rows.reduce((n, r) => n + (r && r.state === 'attention' ? 1 : 0), 0);
+
 /** How many floors a building has for its number of works: as many as there are pictures of it (art/houses.js). */
 function floorsFor(n) {
   return n <= 0 ? 0 : Math.min(3, 1 + Math.floor(n / 5));
@@ -2755,9 +2758,12 @@ function createHub({
   return {
     boot, stop, tick, route, observeSessions, noteEvent,
     watchField: () => field,
-    /** The digest with the buddy in it. The session list it was made from ([rows]) is the buddy's first look after a start, if no other came sooner. */
+    /**
+     * The digest with the buddy in it. The session list it was made from ([rows]) is the buddy's first look after a start, if no other came sooner. And it is one where
+     * more or fewer wait in it than at the last look: whoever reads that asks for the buddy at once, and has their number on its sign then.
+     */
     withBuddy(d, rows = null) {
-      if (rows && uptime() - lastLook >= LOOK_STALE_MS) observeSessions(rows);
+      if (rows && (uptime() - lastLook >= LOOK_STALE_MS || sessionLook && asking(rows) !== asking(Object.values(sessionLook.rows)))) observeSessions(rows);
       return withBuddy(d, field, called);
     },
     /** Resolves when every call the hub started has ended (tests, and the stop). */

@@ -43,6 +43,13 @@ function later(sec) {
   fs.writeFileSync(f, `const was = Date.now; Date.now = () => was() + ${sec * 1000};\n`);
   return { NODE_OPTIONS: `--require ${f}` };
 }
+/** The tool, which writes [file] as it asks the server for the second time: its first look has been answered then. */
+function secondLook(file) {
+  const f = path.join(tmp, 'second-look.js');
+  fs.writeFileSync(f, `const http = require('http'), was = http.request; let n = 0;\n`
+    + `http.request = (...a) => { if (++n === 2) require('fs').writeFileSync(${JSON.stringify(file)}, ''); return was(...a); };\n`);
+  return { NODE_OPTIONS: `--require ${f}` };
+}
 async function start() {
   daemon = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], {
     env: {
@@ -493,13 +500,15 @@ test('wait: ends by itself when the login that started it is gone', async () => 
 
 test('200 sessions, a reader that leaves early, and a daemon that is down or restarts', async () => {
   for (let i = 0; i < 200; i++) sh(['new-session', '-d', '-s', `many-${i}`, 'cat']);
-  const r = await run(['list', '--term', '80']);
-  assert.ok(r.out.split('\n').filter((l) => / many-/.test(l)).length === 200);
+  const t0 = Date.now(), r = await run(['list', '--term', '80']);
+  assert.equal(r.out.split('\n').filter((l) => / many-/.test(l)).length, 200, `exit ${r.code} after ${Date.now() - t0} ms: ${r.err}`);
   const head = execFileSync('bash', ['-c', `'${tool}' show sh-talk -n 900 | head -1; '${tool}' list | head -1; echo "\${PIPESTATUS[0]}"`], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   assert.match(head, /^o sh-talk .*\nq?[a-z0-9-]+: .*\n0\n$/);
   // A wait lives through a restart of the daemon.
-  const w = run(['wait', 'la-work', '--timeout', '90']);
-  await wait(3500);
+  const looked = path.join(tmp, 'looked');
+  const w = run(['wait', 'la-work', '--timeout', '300'], '', secondLook(looked));
+  // ⚠ Not after so many seconds: with a disk that stood still its first look had no answer by then, and a server that is away at that one ends it, as it should.
+  await until('its first look', () => fs.existsSync(looked), 60000);
   await stopDaemon(daemon);
   const down = await run(['show', 'la-work']);
   assert.equal(down.code, 2);

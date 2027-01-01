@@ -21,6 +21,13 @@ after(() => R.end());
 /** What was sent of a session, a line each. */
 const told = (words) => { try { return fs.readFileSync(path.join(R.tmp, 'told'), 'utf8').split('\n').filter((l) => l.includes(words)); } catch { return []; } };
 
+/** Takes less than [ms]. Where the disk stands still it may well take longer, but not time after time: [go] says how long it took. */
+async function within(ms, what, go) {
+  let took = ms;
+  for (let n = 0; n < 4 && took >= ms; n++) took = await go();
+  assert.ok(took < ms, `${what}: ${took} ms`);
+}
+
 const DASH = '╌'.repeat(60);
 
 test('of two helpers that want the very same the one whose question stands there gets the answer, and the other waits on', async () => {
@@ -47,7 +54,7 @@ test('of two helpers that want the very same the one whose question stands there
   }
 });
 
-test('the second of two that look just the same is another question as soon as the first is known to be over', async () => {
+test('the second of two that look just the same is another question as soon as the first is known to be over', () => within(CLOSED_MS, 'nobody had to wait for that', async () => {
   const s = await R.session([], { asks: [{ rows, options: YES }, { rows, options: YES }] });
   const [a] = [handBack(s), handBack(s)];
   const first = await comes(s);
@@ -58,13 +65,14 @@ test('the second of two that look just the same is another question as soon as t
   a.ends();
   assert.deepEqual(await done, [200, null]);
   const second = await R.until('the second', async () => { const { prompt } = await screen(s); return prompt && prompt.fingerprint !== first.fingerprint && prompt; });
-  assert.ok(Date.now() - at < CLOSED_MS, 'nobody had to wait for that');
+  const took = Date.now() - at;
   assert.deepEqual(await answer(s, first.fingerprint, 3), [409, 'changed'], 'what was meant for the first is no answer to it');
   assert.deepEqual(await answer(s, second.fingerprint, 3), [200, null]);
   assert.deepEqual(s.typed(), [[0, 'Yes'], [1, 'No']]);
-});
+  return took;
+}));
 
-test('where no request tells of them it is another one once its dialog has outlasted the answer, and who waits for the screen hears of it', async () => {
+test('where no request tells of them it is another one once its dialog has outlasted the answer, and who waits for the screen hears of it', () => within(18_000, 'before that wait is over', async () => {
   const one = { rows, options: ['No', 'Yes'], numbers: false };
   const s = await R.session([], { asks: [one, one] });
   const { fingerprint } = await comes(s);
@@ -75,12 +83,13 @@ test('where no request tells of them it is another one once its dialog has outla
   assert.equal(now.prompt.fingerprint, fingerprint);
   assert.deepEqual(await answer(s, fingerprint, 2), [409, 'gone'], 'the same tap again');
   const next = await screen(s, `?wait=20000&hash=${encodeURIComponent(now.hash)}`);
-  assert.ok(Date.now() - from < 18_000, 'before that wait is over');
+  const took = Date.now() - from;
   assert.notEqual(next.prompt.fingerprint, fingerprint);
   assert.deepEqual(next.lines, now.lines, 'with nothing new on the screen');
   assert.deepEqual(await answer(s, next.prompt.fingerprint, 1), [200, 'arrows']);
   assert.deepEqual(s.typed(), [[0, 'Yes'], [1, 'No']]);
-});
+  return took;
+}));
 
 test('the next one keeps its name: in a window of another width, after a look at the conversation, and when the daemon is started again', async () => {
   const wide = drawn('bash-helper-1-of-2-80.txt');

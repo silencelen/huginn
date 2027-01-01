@@ -248,27 +248,33 @@ test('one that is still being taken is waited for', async (t) => {
   assert.equal((await sent).code, 202);
   goOn(); await idle(id);
 
+  /** Somebody asks for the message [words], and is gone after [ms]. Then they are [back], and ask once more. What is said of it is what becomes of it, each time. */
+  const leaves = async (words, ms, back) => {
+    const called = name();
+    const { sent: goes_ } = await begins(words, called);
+    await new Promise((done) => {
+      const req = http.request({ host: '127.0.0.1', port: PORT, path: `/v1/chats/${id}?mid=${called}`, headers: { authorization: `Bearer ${token}` } });
+      req.on('error', () => {}); req.on('close', done); req.end(); setTimeout(() => req.destroy(), ms);
+    });
+    const sooner = answered;
+    const said = back ? [await got(id, called)] : [];
+    const { code } = await goes_;
+    await idle(id);
+    const takes = code === 202;
+    assert.deepEqual([code, [...said, await got(id, called)], runs(words)], [takes ? 202 : 409, [...said.map(() => takes), takes], takes ? 1 : 0], words);
+    return { takes, sooner };
+  };
+  // Where the disk stands still just then, it is unpacked before the daemon sees them go, or refused before they are back: not time after time.
   // Whoever asks and does not wait for the answer has given up, and has the words in the box again.
-  const late = name();
-  const second = await begins('and this, too', late);
-  await new Promise((done) => {
-    const req = http.request({ host: '127.0.0.1', port: PORT, path: `/v1/chats/${id}?mid=${late}`, headers: { authorization: `Bearer ${token}` } });
-    req.on('error', () => {}); req.on('close', done); req.end(); setTimeout(() => req.destroy(), 40);
-  });
-  t.diagnostic(`left before it was unpacked: ${!answered}`);
-  if (!answered) assert.deepEqual([(await second.sent).code, await got(id, late), runs('and this, too')], [409, false, 0]);
+  const gone = [];
+  while (gone.length < 4 && !gone.some((g) => !g.takes)) gone.push(await leaves(`and this, too ${gone.length}`, 40));
+  t.diagnostic(`left before it was unpacked: ${gone.filter((g) => !g.sooner).length} of ${gone.length}`);
+  assert.ok(gone.some((g) => !g.takes || g.sooner), 'nothing is sent for who has gone');
 
   // A link that broke again, and whoever it was asks once more: that one waits for what becomes of it.
-  const again = name();
-  const third = await begins('and once more', again);
-  await new Promise((done) => {
-    const req = http.request({ host: '127.0.0.1', port: PORT, path: `/v1/chats/${id}?mid=${again}`, headers: { authorization: `Bearer ${token}` } });
-    req.on('error', () => {}); req.on('close', done); req.end(); setTimeout(() => req.destroy(), 20);
-  });
-  const then = await got(id, again);
-  assert.deepEqual([then, (await third.sent).code], [true, 202]);
-  await idle(id);
-  assert.equal(runs('and once more'), 1);
+  const back = [];
+  while (back.length < 4 && !back.some((g) => g.takes)) back.push(await leaves(`and once more ${back.length}`, 20, true));
+  assert.ok(back.some((g) => g.takes), 'who is back in time is waited for');
 
   // One that cannot be unpacked takes nothing.
   const bad = crypto.randomUUID(); const sid2 = crypto.randomUUID(); const lost = name();

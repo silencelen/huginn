@@ -113,6 +113,21 @@ test('before the hatch there is an egg to show, and it hatches into the buddy th
   } finally { await w.close(); }
 });
 
+test('whoever waits is on its sign as soon as a digest has them', async () => {
+  const w = await setup();
+  const rows = (...waiting) => ['a', 'b', 'c'].map((name) => ({ name, state: waiting.includes(name) ? 'attention' : 'idle', stateSince: Math.floor(T0 / 1000) }));
+  const sign = async () => (await w.call('GET', '/v1/buddy')).body.buddy.mood.sign;
+  try {
+    await w.call('POST', '/v1/buddy/hatch', { client: 'desktop' });
+    w.hub.observeSessions(rows('a')); assert.strictEqual(await sign(), 1);
+    // The daemon's own look at them comes some seconds later.
+    w.hub.withBuddy({ hash: 'abc' }, rows('a', 'b')); assert.strictEqual(await sign(), 2);
+    w.hub.withBuddy({ hash: 'abc' }, rows('b')); assert.strictEqual(await sign(), 1);
+    w.hub.withBuddy({ hash: 'abc' }, rows()); assert.strictEqual(await sign(), null);
+    await w.hub.settle();
+  } finally { await w.close(); }
+});
+
 test('its sheet has a key, the same until what it shows changes', async () => {
   const w = await setup();
   const seen = async () => {

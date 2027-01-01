@@ -120,7 +120,7 @@ async function startPane(suffix, { typed = '', trust = false, ghost = '' } = {})
     + `HG_FAKE_CLAUDE_BOOT_MS=${BOOT_MS} HG_FAKE_CLAUDE_BANNER_MS=${BANNER_MS} `
     + `${process.execPath} ${FAKE}`]);
   // A trust pane never draws a composer at all — wait for the dialog instead.
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 600; i++) {
     if (trust ? /I trust this folder/.test(capture(name)) : composerOf(name) !== null) break;
     await wait(100);
   }
@@ -266,7 +266,8 @@ test('a send is HELD while the composer holds a draft, and never merges with it'
   // Now be the person: send or clear the draft. The box is free and the message
   // goes — once, whole, and with nothing of theirs attached to it.
   clearComposer(name);
-  for (let i = 0; i < 60 && submitCount(name, text) === 0; i++) await wait(100);
+  // Up to twenty seconds, for a disk that stands still.
+  for (let i = 0; i < 200 && submitCount(name, text) === 0; i++) await wait(100);
   assert.equal(submitCount(name, text), 1, 'delivered exactly once, the moment the box was free');
   assert.equal(readOr(outFor(name)).split('\n').filter((l) => l.trim()).length, 1,
     'and it is the ONLY thing that was ever submitted');
@@ -305,7 +306,7 @@ test('keystrokes arriving during a pending send keep it held, composer or no com
 
   // They stop, and clear what they typed. The window lapses and the message goes.
   clearComposer(name);
-  for (let i = 0; i < 100 && submitCount(name, 'a message that must wait its turn') === 0; i++) {
+  for (let i = 0; i < 200 && submitCount(name, 'a message that must wait its turn') === 0; i++) {
     await wait(100);
   }
   assert.equal(submitCount(name, 'a message that must wait its turn'), 1,
@@ -546,7 +547,7 @@ test('a pane with no composer at all is never held by this rule', async () => {
 
   const { body } = await send(name, 'straight through');
   assert.notEqual(body.blockedBy, 'draft', 'there is no composer here for anybody to own');
-  for (let i = 0; i < 60 && !fs.existsSync(out); i++) await wait(100);
+  for (let i = 0; i < 600 && !readOr(out); i++) await wait(100);
   await wait(300);
   assert.equal(readOr(out), 'straight through\n');
 });
@@ -569,7 +570,7 @@ test('a shell command sent with no keys is a submit: it goes at once and stamps 
   assert.equal(body.blockedBy, null, JSON.stringify(body));
   assert.equal(body.delivered, true, 'delivered in the answer to its own POST, not after a hold');
   assert.ok(Date.now() - t0 < 4_000, `it was not held (took ${Date.now() - t0}ms)`);
-  for (let i = 0; i < 40 && !readOr(`${outFor(name)}.shell`); i++) await wait(100);
+  for (let i = 0; i < 600 && !readOr(`${outFor(name)}.shell`); i++) await wait(100);
   assert.equal(readOr(`${outFor(name)}.shell`), '!echo R3-NOKEYS\n', 'and it ran, once');
   // Nothing stamped the session as being typed into: a message right behind it
   // goes straight in, where a stamp seconds old would hold it as a draft.

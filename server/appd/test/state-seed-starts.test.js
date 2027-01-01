@@ -10,7 +10,9 @@ const path = require('node:path');
 const { rig } = require('./asks-rig');
 
 const r = rig('starts');
+const many = rig('looks');
 after(() => r.end());
+after(() => many.end());
 
 test('a session is looked at again soon where its shell had not started Claude yet', async () => {
   const id = crypto.randomUUID();
@@ -32,4 +34,21 @@ test('a session is looked at again soon where its shell had not started Claude y
   await r.until('Claude', () => fs.existsSync(path.join(r.tmp, 'began')));
   const known = await r.until('the id', async () => { const s = await row(); return s.claudeSessionId && s; }, 30_000);
   assert.deepEqual([known.claudeSessionId, known.hasTranscript, known.state], [id, true, 'idle']);
+});
+
+test('the sessions of a list share one look at the processes', async () => {
+  const looks = path.join(many.tmp, 'looks');
+  const counts = path.join(many.tmp, 'counts.js');
+  fs.writeFileSync(looks, '');
+  fs.writeFileSync(counts, `const fs = require('fs'), was = fs.readdirSync;\n`
+    + `fs.readdirSync = (p, ...a) => { if (p === '/proc') fs.appendFileSync(${JSON.stringify(looks)}, 'x'); return was(p, ...a); };\n`);
+  await many.start({ NODE_OPTIONS: `--require ${counts}` });
+  for (let i = 0; i < 60; i++) many.tmux('new-session', '-d', '-s', `plum-${i}`, 'cat');
+  const before = fs.statSync(looks).size;
+  const began = Date.now();
+  for (let i = 0; i < 3; i++) assert.equal((await many.api('/v1/sessions')).body.sessions.length, 60);
+  const took = fs.statSync(looks).size - before;
+  const seconds = (Date.now() - began) / 1000;
+  assert.ok(took >= 1, 'somebody looked');
+  assert.ok(took <= seconds + 3, `${took} looks in ${seconds} s for 60 sessions`);
 });

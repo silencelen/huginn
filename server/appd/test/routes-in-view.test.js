@@ -48,9 +48,22 @@ test('a message waits until the transcript view is closed, at work, at rest and 
   ['idle', ['● It drew this', '', RULE, '  q/ctrl+o to exit      / to search', '  ? to close            v to open in vi']],
 ]));
 
+test('the row of the transcript view is known however little of it fits, with a search in it too, and a status line that begins like it is not taken for it', () => {
+  const at = (...rows) => typing.transcriptView(['● It drew this', '', RULE, ...rows.map((r) => `  ${r}`)]);
+  const [rest, works, waits] = [[false, false], [true, false], [false, true]].map(([w, a]) => ({ works: w, waits: a }));
+  for (const [is, ...rows] of [
+    [rest, 'Showing detailed transcri…verbos', 'e'], [rest, 'Showing detailed transcript · ct…1 of 12'], [rest, 'Showing det…1 of', '12'],
+    [works, 'working · Showing detailed tran…'], [works, 'working · Showing detailed transcrip…4 of 12'], [works, 'working · Sho…4 of', '12'],
+    [waits, 'dialog waiting · Showing detailed tr…4 of 13'], [waits, 'dialog waiting · …4 of', '13'],
+    [null, 'Show… · main'], [null, 'main · Show…'], [null, 'Show…'], [null, 'working…'], [null, 'Showing the figs… · main'], [null, 'Showing detailed transcri…verbos', 'main'],
+  ]) assert.deepEqual(at(...rows), is, rows.join('|'));
+  const drawn = (f) => typing.transcriptView(fs.readFileSync(path.join(__dirname, 'fixtures/views', `transcript-${f}.txt`), 'utf8').split('\n'));
+  assert.deepEqual(['found-90', 'found-34', 'works-found-46', 'works-found-34'].map(drawn), [rest, rest, works, works]);
+});
+
 test('a status line that reads like a row of the list of helpers, or like the transcript view, holds nothing', async () => {
   const helpers = ['  ● main', '  ◯ general-purpose  Look at the trees                  3s · ↓ 15 tokens'];
-  for (const under of [['  ◯ main', HINT], ['  ◯ main', '  ● 3 changed 5m ago', HINT], ['  ◯ main', HINT, ...helpers], ['  Opus 5 · Showing off the figs', HINT], ['  Opus 5 · Showing off the figs']]) {
+  for (const under of [['  ◯ main', HINT], ['  ◯ main', '  ● 3 changed 5m ago', HINT], ['  ◯ main', HINT, ...helpers], ['  Opus 5 · Showing off the figs', HINT], ['  Opus 5 · Showing off the figs'], ['  Show…the-figs · main']]) {
     const s = await session(['● It drew this', '', ...EMPTY.slice(0, 3), ...under], 'idle');
     assert.equal((await send(s, 'figs')).delivered, true, under.join('|')); await goesIn(s, 'figs');
   }
