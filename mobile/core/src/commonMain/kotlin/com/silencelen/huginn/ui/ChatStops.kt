@@ -45,7 +45,7 @@ object ChatStops {
      *
      * An answer whose words the transcript has as well stands there once: the run can have been stopped in the moment it was through. And a
      * message that was stopped before Claude Code had written anything down stands there as the server has it, or its words would be gone.
-     * So does one whose run failed before that, with the reason. Of any other failure nothing is added.
+     * So does one whose run failed before that, with the reason, and what a run had written of an answer that failed. Of any other failure nothing is added.
      *
      * @param whole there is no earlier page: [events] begin where the chat does. Then a stop before the first of them is said as well, and of
      *   a chat Claude Code has written nothing of yet, the record is what there is ([fromRecord]), and what waits comes after it.
@@ -70,11 +70,15 @@ object ChatStops {
             if (end == 0 && !whole) return@forEachIndexed
             val asked = record.subList(0, n).lastOrNull { it.type == "user" || it.type == "result" || it.type == "error" }
                 ?.takeIf { it.type == "user" && !it.text.isNullOrBlank() && it.ts > 0 && out.none { ev -> ev.seq !in added && leftBy(it, m, ev) } }
-            if (asked == null && !isStop(m.text)) return@forEachIndexed
-            val turn = if (asked != null) emptyList() else out.subList(out.subList(0, end).indexOfLast { it.kind == "user" && !it.sidechain && !isInterruption(it) } + 1, end)
-            val begun = record.getOrNull(n - 1)?.takeIf { it.type == "assistant" && it.partial }?.text?.trim()?.takeIf { words ->
-                words.isNotEmpty() && turn.none { it.kind == "assistant" && !it.sidechain && it.text.orEmpty().contains(words) }
-            }
+            val question = out.subList(0, end).indexOfLast { it.kind == "user" && !it.sidechain && !isInterruption(it) }
+            val turn = if (asked != null) emptyList() else out.subList(question + 1, end)
+            // Where the page begins in the middle of the answer, what was finished before its first row is further up, and not missing.
+            val from = (if (asked != null || question >= 0 || whole) null else page.firstNotNullOfOrNull { it.ts }) ?: -1
+            // What had been written by then: a message goes into the transcript once the whole of it is there, so that can lack what was finished before the last as well.
+            val begun = record.subList(0, n).takeLastWhile { it.type == "assistant" || it.type == "tool" }
+                .filter { it.type == "assistant" && (it.partial || it.ts > from) }.mapNotNull { it.text?.trim()?.ifEmpty { null } }
+                .takeLastWhile { words -> turn.none { it.kind == "assistant" && !it.sidechain && it.text.orEmpty().contains(words) } }.joinToString("\n\n").ifEmpty { null }
+            if (asked == null && begun == null && !isStop(m.text)) return@forEachIndexed
             val said = turn.any(::isInterruption)
             val more = listOfNotNull(
                 asked?.let { TranscriptEvent(seq = seqOf(m.ts, 2), kind = "user", ts = it.ts, text = it.text) },

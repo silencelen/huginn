@@ -360,6 +360,7 @@ object Follow {
  * @param stays the conversation is back as its reader left it, further up than its newest, and the list with it: it
  *   opens where it stands. Read as it opens, and for that one time: a caller says it only with a list that is back too.
  * @param reading which line is at the top, for whoever is not at the newest when every row gets another height. The list has it too ([keepsReading]).
+ * @param above so many rows stand over [writing] that its place does not count.
  * @return the latch's state: [Follow.State.away] and [Follow.State.unseen] are
  *   what the pill reads.
  */
@@ -376,7 +377,9 @@ fun FollowNewest(
     writing: Follow.Written? = null,
     stays: Boolean = false,
     reading: Reading = remember(key) { Reading(listState) },
+    above: Int = 0,
 ): Follow.State {
+    @Suppress("NAME_SHADOWING") val writing = if (above == 0) writing else writing?.run { copy(place = place + above) }
     var opened by remember(key) { mutableStateOf(false) }
     var state by remember(key) { mutableStateOf(Follow.State()) }
     var lastCount by remember(key) { mutableStateOf(0) }

@@ -48,6 +48,8 @@ data class DeskWindow(val id: Long, val box: DeskBox)
  * @param quiet this is no time to be out: something is as large as the screen, or nobody is there
  * @param ours it is so only because huginn's own window is the one in use. What it has to tell it tells all the same.
  * @param nobody so many milliseconds ago somebody was last there, where nobody is now. Null: somebody is
+ * @param before its person has all of huginn's own window before them, whoever has the keyboard, and this is a time to tell them something: that is told in there
+ * @param there they are at the screen with that, and not at another one beside it
  */
 data class DeskSight(
     val screen: DeskScreen,
@@ -60,6 +62,8 @@ data class DeskSight(
     val quiet: Boolean = false,
     val ours: Boolean = false,
     val nobody: Long? = null,
+    val before: Boolean = false,
+    val there: Boolean = before,
 )
 
 /** What it can ask of the desktop. It does so while it is out there, and once when it is about to go. */
@@ -94,6 +98,28 @@ data class DeskOut(val at: BuddySpot, val clip: String, val mirrored: Boolean = 
  */
 data class DeskTells(val call: DeskCall, val next: List<DeskCall>, val at: BuddySpot, val paper: List<DeskCall> = emptyList())
 
+/**
+ * What it tells in huginn's window, at its place there: [call], the one for whom it has called last, and who else waits for a turn after that ([next]).
+ *
+ * @param rang the number of its last call in there, of all it has ever made: with each of them it stirs once more ([BuddyStirs]). 0: it has not called since it came in, as it
+ *   had for this out on the desktop, and only holds up its sign
+ * @param asked the number of what [call] asks, of all that has been asked here: the same one for as long as nobody would be called for that again, whoever
+ *   has asked or called meanwhile
+ */
+data class DeskInside(val call: DeskCall, val next: List<DeskCall>, val rang: Int, val asked: Int = rang) {
+    /** Who else waits, in a few words. Null: nobody. */
+    val others: String?
+        get() {
+            // What is no session has no name, and says all of it in its title.
+            val names = next.mapNotNull { it.name.takeIf { name -> name != it.title } }
+            return when {
+                next.isEmpty() -> null
+                next.size <= 2 && names.size == next.size -> names.joinToString(" and ") + if (next.size == 1) " is waiting too" else " are waiting too"
+                else -> next.singleOrNull()?.title ?: "${next.size} others are waiting too"
+            }
+        }
+}
+
 /** What a press on it is. */
 enum class DeskPress {
     /** Not meant for it: it, or what it tells, has only just come there, or it has come to the pointer and not the pointer to it. */
@@ -123,6 +149,8 @@ enum class DeskPress {
  * for somebody who waits then all of it, with a hop, and it calls its person. For news it only looks over the edge until that has been read. Asleep it comes
  * all the same, half asleep. Where nobody answers it goes down again until only its eyes are there, and comes up as soon as somebody points
  * at it, or somebody else asks. To whoever comes back after a long time it shows all there is on a sheet of paper.
+ *
+ * Whoever has all of huginn's window before them is told in there ([inside]), and nobody comes to the desktop for that.
  *
  * Where the pointer rests somebody is about to press what is there. So it comes up, lands and stands right beside that,
  * stops short of it on its way, and does not stay where the pointer has come to rest on it. A press is only for the
@@ -155,6 +183,10 @@ class DeskWalk(
     /** What it tells just now. Null: nothing. */
     val tells: StateFlow<DeskTells?> = _tells.asStateFlow()
 
+    private val _inside = MutableStateFlow<DeskInside?>(null)
+    /** What it tells just now in huginn's window. Null: nothing. */
+    val inside: StateFlow<DeskInside?> = _inside.asStateFlow()
+
     private val _telling = MutableStateFlow<Boolean?>(null)
     /** Whether it can tell what there is: it is at that, or on its way (true), or it has looked and cannot come just now (false). Null: there is nothing, or it has not looked yet. */
     val telling: StateFlow<Boolean?> = _telling.asStateFlow()
@@ -182,10 +214,15 @@ class DeskWalk(
     /**
      * For what it has called its person, by the keys: which question that was and what it asks, since when somebody had waited there, and when it
      * called. Nobody may have been there to hear that ([unheard]), and then it calls [again], but no third time. And when it last did for anybody.
+     * With each of them goes a number of its own, [asked].
      */
-    private class Rang(var nth: Long, var asks: String, var since: Long?, val at: Long, val again: Boolean) { var unheard = false }
+    private class Rang(var nth: Long, var asks: String, var since: Long?, val at: Long, val again: Boolean, val asked: Int) { var unheard = false }
     private val called = HashMap<String, Rang>()
     private var calledAt: Long? = null
+    private var asked = 0
+
+    /** How many times it has called in huginn's window. */
+    private var rang = 0
 
     /** When its person was last seen to be back. And that was only something that has bumped into the table: nobody has touched anything since this. */
     private var cameBack: Long? = null
@@ -211,8 +248,9 @@ class DeskWalk(
     private var paper = false
     private var laid = emptySet<String>()
 
-    /** When it began to tell what it tells now. */
+    /** When it began to tell what it tells now, and the same for what it tells in huginn's window. */
     private var toldAt = 0L
+    private var insideAt = 0L
 
     /** What waits, and since when it knows of that here. */
     private val since = mutableMapOf<String, Long>()
@@ -316,6 +354,9 @@ class DeskWalk(
 
     /** What it tells has got its answer. */
     fun answered() { glad = true }
+
+    /** What a press on what it tells in huginn's window is for. Null: it tells nothing there, or that has come up only a moment ago, and the press was for what was there before. */
+    fun pressInside(): DeskCall? = _inside.value?.call?.takeIf { now() - insideAt >= MEANT_MS }
 
     /**
      * It is not to tell anything any more, and is not at that ([follow] without calls). Where it is to again it begins with all of it, and
@@ -531,7 +572,7 @@ class DeskWalk(
         here = looks(null)?.takeIf { !it.quiet || first == Errand.TELL && it.ours } ?: return
         lookedAt = now()
         glad = false
-        if (first == Errand.TELL) return tell()
+        if (first == Errand.TELL) return if (here.before) tellInside() else tell()
         if (still) return post()
         val door = here.door
         if (door == null) rise() else { put(door, BuddyClips.NOW); land(HUMP, ::floor) { door.x } }
@@ -581,12 +622,54 @@ class DeskWalk(
 
     // ---- with something to tell
 
+    /**
+     * Tells it at its place in huginn's window, for as long as its person has all of that before them: whoever asks until that is over, and news until it has been read.
+     * It stays for a moment without that as well: somebody may only have a look at something else.
+     */
+    private suspend fun tellInside() {
+        _telling.value = true
+        var seenAt = now()
+        var of: DeskCall? = null
+        var left = 0L
+        var mine = 0
+        var last: String? = null
+        try {
+            while (!sent && state.value.speaks()) {
+                // Whoever it runs for is the one it names, however long somebody else has waited by then.
+                val stirs = rings()?.also { last = it.key } != null
+                val all = calls?.due().orEmpty().let { due -> due.sortedByDescending { it.asks && it.key == last } }
+                val call = all.firstOrNull() ?: return
+                val news = newsOf(call)
+                val begins = call != of
+                if (begins) { if (call.key != of?.key || call.title != of?.title) insideAt = now(); of = call; left = readsFor(call) }
+                if (!call.asks && left <= 0) { unlessUnseen(news); absence.told(); calls?.told(news); continue }
+                // News stirs it as well, but it makes no sound for that.
+                if (stirs || begins && !call.asks) mine = ++rang
+                if (call.asks) absence.told()
+                _inside.value = DeskInside(call, all.drop(1).filter { it.asks }, mine, called[call.key]?.asked ?: 0)
+                delay(LOOK_MS)
+                if (now() - lookedAt >= GLANCE_MS) { here = looks(null) ?: return; lookedAt = now() }
+                // Whoever is at another screen has not read it yet: it stays until they are here.
+                if (here.before) { seenAt = now(); if (!reads && here.there) left -= LOOK_MS } else if (now() - seenAt >= OTHER_MS) return
+            }
+        } finally {
+            _inside.value = null
+            reads = false
+        }
+    }
+
+    /** News stays for so long at least. */
+    private fun readsFor(call: DeskCall): Long = READS_MS + (call.title.length + call.words.length) * LETTER_MS + if (call.answers.isEmpty()) 0 else CHOOSES_MS
+
+    /** All the news that is in [call]. */
+    private fun newsOf(call: DeskCall): List<DeskCall> = if (call.of == listOf(call.key)) listOf(call) else calls?.each().orEmpty().filter { !it.asks && it.key in call.of }
+
     /** Tells all there is, one after the other, and goes down again where it is. */
     private suspend fun tell() {
         _telling.value = true
         try {
             patience = MINDS_MS
-            while (!sent && state.value.speaks()) {
+            while (!sent && !here.before && state.value.speaks()) {
                 val first = told() ?: break
                 calls?.laidOut?.value = lays()
                 if (strayed()) {
@@ -595,12 +678,15 @@ class DeskWalk(
                     feltAt = -1
                     other = null
                     _out.value = null
+                    if (here.before) break
                 }
                 // Somebody asks who has not asked before, or nobody does any more: then there is nothing to keep quiet about.
                 if (fresh() || !first.asks) lurks = false
                 low = lurks
                 if (_out.value == null) { climb(slowly = state.value.asleep, briefly = lurks || !first.asks && !lays()); aloneAt = now() }
                 if (lurks) { waits(); continue }
+                // Whoever has brought up huginn's window meanwhile hears it in there.
+                if (here.before) break
                 // Only now: a computer that wakes hears of one thing a moment after the other.
                 val call = told() ?: break
                 paper = lays()
@@ -650,18 +736,20 @@ class DeskWalk(
     /** What [call] asks, but for the numbers in it. */
     private fun asks(call: DeskCall): String = (listOf(call.words, call.about) + call.answers.map { it.words }).joinToString("\n").filterNot { it.isDigit() }
 
-    /** It calls its person for whoever asks: for each of them once, and once for all who ask within a few seconds. */
-    private fun rings() {
+    /** It calls its person for whoever asks: for each of them once, and once for all who ask within a few seconds. Says for whom it has called just now. */
+    private fun rings(): DeskCall? {
         val fresh = calls?.due().orEmpty().filter(::isNew)
-        if (fresh.isNotEmpty() && calledAt?.let { now() - it < CALLS_MS } != true) { calledAt = now(); voice() }
+        val calls = fresh.isNotEmpty() && calledAt?.let { now() - it < CALLS_MS } != true
+        if (calls) { calledAt = now(); voice() }
         if (fresh.isNotEmpty()) { aloneAt = now(); patience = MINDS_MS }
-        for (it in fresh) called[it.key] = Rang(it.nth, asks(it), calls?.since(it.key), now(), again = called[it.key]?.unheard == true)
+        for (it in fresh) called[it.key] = Rang(it.nth, asks(it), this.calls?.since(it.key), now(), again = called[it.key]?.unheard == true, ++asked)
+        return fresh.firstOrNull()?.takeIf { calls }
     }
 
     /** Only its eyes are there, and somebody still waits: until somebody points at it for a moment, or there is something new. */
     private suspend fun waits() {
         var since: Long? = null
-        while (!sent && !strayed() && state.value.speaks() && !fresh() && told()?.asks == true) {
+        while (!sent && !here.before && !strayed() && state.value.speaks() && !fresh() && told()?.asks == true) {
             keepsPaper()
             point()
             since = if (met && !waitsUp()) since ?: now() else null
@@ -708,12 +796,12 @@ class DeskWalk(
 
     /** Until that is over, or for news until it has been read. What it tells stands beside it, so it stays where it is. */
     private suspend fun tell(call: DeskCall) {
-        var left = READS_MS + (call.title.length + call.words.length) * LETTER_MS + if (call.answers.isEmpty()) 0 else CHOOSES_MS
+        var left = readsFor(call)
         val of = call.key to calls?.since(call.key)
-        val news = if (call.of == listOf(call.key)) listOf(call) else calls?.each().orEmpty().filter { !it.asks && it.key in call.of }
+        val news = newsOf(call)
         if (toldOf != of) { toldOf = of; aloneAt = now(); patience = MINDS_MS }
         try {
-            while (!sent && !strayed() && state.value.speaks()) {
+            while (!sent && !here.before && !strayed() && state.value.speaks()) {
                 val all = calls?.due().orEmpty()
                 if (all.firstOrNull() != call) return
                 if (left <= 0) { unlessUnseen(news); absence.told(); calls?.told(news); return }
@@ -740,7 +828,7 @@ class DeskWalk(
     private suspend fun holds() {
         aloneAt = now()
         try {
-            while (paper && !sent && !strayed() && state.value.speaks()) {
+            while (paper && !sent && !here.before && !strayed() && state.value.speaks()) {
                 val all = calls?.each().orEmpty()
                 if (all.isEmpty()) return
                 if (fresh()) rings()

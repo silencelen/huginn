@@ -45,6 +45,7 @@ import com.silencelen.huginn.ui.system.Scale
 import com.silencelen.huginn.ui.system.ListRow
 import com.silencelen.huginn.ui.system.LocalRowMetrics
 import com.silencelen.huginn.ui.system.focusMark
+import com.silencelen.huginn.ui.system.lightsUp
 
 /**
  * The projects, each one folding open to the sessions it is made of.
@@ -230,7 +231,9 @@ private fun ProjectRowItem(
     val ordered = remember(members) { ProjectRules.ordered(members.orEmpty()) }
     Column(Modifier.fillMaxWidth()) {
         Row(
-            Modifier.fillMaxWidth().focusMark().clickable(role = Role.Button, onClick = onOpen)
+            // Where its members are to be seen, or will be in a moment, it is that one's own row that lights up.
+            Modifier.fillMaxWidth().lightsUp { this.project == project.id && !(expanded && (members == null || ordered.any { it.name == session })) }
+                .focusMark().clickable(role = Role.Button, onClick = onOpen)
                 .padding(start = LocalRowMetrics.current.inset, end = 10.dp, top = LocalRowMetrics.current.vertical, bottom = LocalRowMetrics.current.vertical),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -381,7 +384,7 @@ private fun MemberRow(
     ListRow(
         title = memberLabel(member),
         onClick = onClick,
-        modifier = Modifier.padding(start = 18.dp),
+        modifier = Modifier.padding(start = 18.dp).lightsUp { shown && session == member.name },
         titleMono = true,
         titleStyle = nameStyle,
         leading = {

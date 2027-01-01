@@ -46,10 +46,13 @@ class ChatFailedBeforeTest {
     }
 
     @Test
-    fun `where the transcript has anything of its turn nothing is added`() {
+    fun `where the transcript has all of its turn nothing is added`() {
         for (own in listOf(listOf(user(3, 110, "pears")), listOf(user(3, 111, "pears, and a page")), listOf(user(3, 110, "pears"), answer(4, 112, "P.")))) {
             val all = page + own
-            assertSame(all, ChatStops.withStops(all, before + asked(110, "pears") + said(113, "P.", partial = true) + failed(113)))
+            if (own.size == 2) assertSame(all, ChatStops.withStops(all, before + asked(110, "pears") + said(113, "P.", partial = true) + failed(113)))
+            // And what was written by then is there with the reason.
+            else assertEquals(words(all) + listOf("assistant: P.", "system: $restarted"), words(ChatStops.withStops(all, before + asked(110, "pears") + said(113, "P.", partial = true) + failed(113))))
+            assertSame(all, ChatStops.withStops(all, before + asked(110, "pears") + failed(113)))
         }
         // The record itself for a page, as a chat on another computer has it.
         val own = page + user(3, 110, "pears") + note(4, 113, restarted)

@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
@@ -59,6 +60,7 @@ private val ALWAYS: StateFlow<Boolean> = MutableStateFlow(true)
  * @param since the clip has begun so many milliseconds ago, by the clock of what this goes along with: asked as it begins
  *   to play here, and again when it goes on after nobody could see it
  * @param pixel so many of the screen's pixels are one of its own, whatever [size] says: it goes along with what it stands in, at any scale
+ * @param lean so many of its own pixels is each of its rows further to the right than the one under it. Asked as it is drawn
  */
 @Composable
 fun BuddySprite(
@@ -72,6 +74,7 @@ fun BuddySprite(
     onEnd: (() -> Unit)? = null,
     since: (() -> Long)? = null,
     pixel: Float? = null,
+    lean: (() -> Float)? = null,
 ) {
     val steps = remember(sheet, clip) { sheet.steps(clip) }
     val pictures = remember(sheet) { Pictures(sheet) }
@@ -103,6 +106,8 @@ fun BuddySprite(
     Canvas(modifier.size(with(density) { (large * sheet.size).toDp() })) {
         val step = steps.getOrNull(at) ?: return@Canvas
         val side = (large * sheet.size).roundToInt()
+        val leans = lean?.invoke() ?: 0f
+        if (leans != 0f) return@Canvas leaning(pictures[step.frame], step.dx, step.dy, sheet.ground(), large, leans)
         scale(if (mirrored) -1f else 1f, 1f) {
             drawImage(
                 image = pictures[step.frame],
@@ -111,6 +116,19 @@ fun BuddySprite(
                 filterQuality = if (large < 1) FilterQuality.Medium else FilterQuality.None,
             )
         }
+    }
+}
+
+/** The same [picture] row by row, as it leans over from its feet on row [ground]: each of them by whole pixels of its own. */
+private fun DrawScope.leaning(picture: ImageBitmap, dx: Int, dy: Int, ground: Int, large: Float, leans: Float) {
+    for (row in 0 until picture.height) {
+        val top = ((dy + row) * large).roundToInt()
+        drawImage(
+            image = picture, srcOffset = IntOffset(0, row), srcSize = IntSize(picture.width, 1),
+            dstOffset = IntOffset(((dx + ((ground - row) * leans).roundToInt()) * large).roundToInt(), top),
+            dstSize = IntSize((large * picture.width).roundToInt(), ((dy + row + 1) * large).roundToInt() - top),
+            filterQuality = FilterQuality.None,
+        )
     }
 }
 
@@ -139,6 +157,7 @@ fun BuddyFigure(
     over: Boolean = false,
     air: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     pixel: Float? = null,
+    lean: (() -> Float)? = null,
 ) {
     val act = if (over) state.opening else state.act
     val sheet = act?.sheet ?: (if (over) state.onEdge else state.atHome) ?: return
@@ -149,7 +168,7 @@ fun BuddyFigure(
             BuddySprite(
                 sheet, act?.clip ?: clip,
                 size = size, playing = playing, mirrored = mirrored,
-                onEnd = act?.let { a -> { onActed(a.id) } }, pixel = pixel,
+                onEnd = act?.let { a -> { onActed(a.id) } }, pixel = pixel, lean = lean,
             )
         }
         val voice = LocalBuddyVoice.current?.takeIf { !over && state.view?.buddy != null && state.opening == null } ?: return@Box

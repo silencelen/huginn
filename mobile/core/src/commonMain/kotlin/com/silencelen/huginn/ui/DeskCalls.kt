@@ -26,10 +26,12 @@ data class DeskAnswer(val id: String, val words: String)
  * @param ends it is over by itself before long, so whoever else waits comes after it
  * @param nth another one each time something else is asked, also where that is in the same words
  * @param print what the question is known by, the same each time it is read. Null: nobody can say
+ * @param session the one it is about, by its name, or [chat] by its id. Neither: it is about something else, or about many
  */
 data class DeskCall(
     val key: String, val title: String, val words: String, val asks: Boolean, val answers: List<DeskAnswer> = emptyList(), val name: String = title, val of: List<String> = listOf(key),
     val more: Boolean = false, val about: String = "", val ends: Boolean = false, val nth: Long = 0, val print: String? = null,
+    val session: String? = null, val chat: String? = null,
 )
 
 /**

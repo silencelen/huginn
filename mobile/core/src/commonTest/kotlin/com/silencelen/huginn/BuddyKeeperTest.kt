@@ -581,6 +581,28 @@ class BuddyKeeperTest {
     }
 
     @Test
+    fun `how many wait is on its sign, and read as soon as that changes`() = runTest {
+        server.generation = 1
+        server.egg = null
+        val k = keeper()
+        val digest = WatchBuddy(name = "Skaii", generation = 1, stage = "hatchling")
+        withContext(Dispatchers.Default) {
+            val job = launch { k.follow() }
+            withTimeout(5_000) { until { k.state.value.sheet != null } }
+            val before = server.reads()
+            // The first digest says nothing new, and neither does the same number again.
+            repeat(3) { k.onDigest(digest, waits = 1); delay(20) }
+            assertEquals(before, server.reads())
+            for ((n, waits) in listOf(2, 0).withIndex()) {
+                repeat(3) { k.onDigest(digest, waits = waits); delay(20) }
+                withTimeout(5_000) { until { server.reads() == before + n + 1 } }
+                delay(100); assertEquals(before + n + 1, server.reads(), "once for each change")
+            }
+            job.cancelAndJoin()
+        }
+    }
+
+    @Test
     fun `once the server can be reached again, what changed meanwhile is read at once`() = runTest {
         server.generation = 1
         server.egg = null

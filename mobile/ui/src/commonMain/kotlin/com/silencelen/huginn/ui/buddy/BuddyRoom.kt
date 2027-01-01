@@ -204,7 +204,7 @@ private fun Density.ledgeUnder(room: LayoutCoordinates, list: LazyListState?): B
  * @param hand is given to what is drawn of it, and to no more: beside it is the window's own
  * @param around a shell's wrap for that
  * @param air as in [BuddyFigure]
- * @param pixel as in [BuddySprite]
+ * @param pixel as in [BuddySprite], and so is [lean]
  */
 @Composable
 fun BuddyStanding(
@@ -221,6 +221,7 @@ fun BuddyStanding(
     around: @Composable (content: @Composable () -> Unit) -> Unit = { it() },
     air: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     pixel: Float? = null,
+    lean: (() -> Float)? = null,
 ) {
     val density = LocalDensity.current
     val large = pixel ?: with(density) { buddyPixel(size.toPx(), sheet.size).toFloat() }
@@ -229,7 +230,7 @@ fun BuddyStanding(
     Box(Modifier.wrapContentSize(Alignment.TopStart, unbounded = true).offset { (feet() ?: IntOffset.Zero) - IntOffset((sheet.size * large / 2).toInt(), long(sheet.ground())) }) {
         AsDrawn {
             Box {
-                BuddyFigure(state, clip, playing, onActed, size = size, mirrored = mirrored, over = over, air = air, pixel = pixel)
+                BuddyFigure(state, clip, playing, onActed, size = size, mirrored = mirrored, over = over, air = air, pixel = pixel, lean = lean)
                 val body = remember(sheet, clip) { sheet.extent(BuddyClips.NOW, BuddyClips.WALK) ?: sheet.extent(clip) } ?: return@Box
                 Box(Modifier.offset { IntOffset(long(if (mirrored) sheet.size - body.right else body.left), long(body.top)) }) {
                     around {

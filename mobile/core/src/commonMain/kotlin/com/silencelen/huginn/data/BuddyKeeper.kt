@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -159,6 +160,8 @@ class BuddyKeeper(
     private var readAt = 0L
     /** The last news this client has read for. */
     private val readFor = MutableStateFlow<WatchBuddy?>(null)
+    /** How many wait for their person, as the last digest had it. */
+    private val waiting = MutableStateFlow<Int?>(null)
     /** Sheets seen lately: a buddy goes back and forth between a few poses all day. */
     private val held = LinkedHashMap<String, BuddySheet>()
     /** The server knows, for this visit, in which zone its person is. */
@@ -213,6 +216,7 @@ class BuddyKeeper(
         turn.withLock {
             failed.value = Failed()
             readFor.value = null
+            waiting.value = null
             zoned = false
             _state.update { BuddyState(acts = it.acts, newborn = it.newborn) }
         }
@@ -235,8 +239,11 @@ class BuddyKeeper(
      * The watch digest: read again when it says something this client is not showing yet.
      * Once for each piece of news: a read that failed, or did not bring it, is not asked for
      * again by the same news.
+     *
+     * @param waits so many sessions wait for their person: that number is on its sign, and read with each change of it
      */
-    fun onDigest(b: WatchBuddy?) {
+    fun onDigest(b: WatchBuddy?, waits: Int? = null) {
+        if (waits != null && waiting.getAndUpdate { waits }.let { it != null && it != waits }) news.trySend(Unit)
         // It has a buddy, though nobody here may have looked at it yet.
         if (b != null) _state.update { if (it.available == true) it else it.copy(available = true) }
         val said = b?.copy(name = "", pose = "", mood = "", popOut = false, wander = false, sheet = null, calls = null) ?: NOBODY
