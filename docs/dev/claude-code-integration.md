@@ -528,13 +528,15 @@ What it reads off the screen:
 | Numbered selectors (permission prompts, `AskUserQuestion`, plan approval) | `detectNumberedPrompt` in `lib/pane.js` | The link bar's fallback prompt, notification actions, `/answer`, the registry's keystroke fallback and plan approval |
 | The composer drawn with no dialog over it | `composerDrawn` in `lib/typing.js` with `detectPrompt` | The registry leaves out a pane-backed permission request that was answered at the keyboard |
 | The folder-trust dialog (unnumbered) | `detectTrustDialog` | Answered with arrow keys |
-| A permission without numbers, `No` first and chosen (auto mode could not decide, or flagged the action) | `detectBarePermission` | As any other permission, answered with arrow keys |
+| A permission without numbers, the No first and chosen (auto mode could not decide, or flagged the action) | `detectBarePermission` | As any other permission, answered with arrow keys |
 | The rows of a command, a path or a question that Claude Code broke to fit the window | `lib/drawn.js` | The text as it was: for notices, for the row of a session, and to tell whose dialog it is |
 | The account question (unnumbered, framed by `▔`; "Exit Claude Code" is pre-selected) | `accountDialogUp`, `detectAccountDialog`, `typing.promptBackAfterMs` | Holds a send until the prompt box is back, answered with arrow keys |
 | Any other unnumbered selector (`❯` indented under a column-0 rule, no `N.`) | `detectUnnumberedSelector` | Holds a send as a dialog; not offered as a prompt |
 | The usage-credits consent dialog | `consentRecommended` | A prompt card with a recommended row |
 | The `/model` picker and the `Switch model?` confirmation | `parseModelPicker`, `modelPickerShown`, `LADDER_*_RE` in `huginn-appd.js` | The headroom ladder's session-only switch, and closing a picker it cannot use |
 | The composer (`❯` between `─` rules) and a settled paste | `composerDrawn`, `pasteLanded` and others in `lib/typing.js` | The send queue |
+| The message box drawn whole, whatever is in it, with no dialog, no `Esc to cancel` under it and not in the transcript or the agents view | `boxBack` in `lib/typing.js` | A question is over. A person's message no longer waits for the hook's `attention`, which stands until the next event: for as long as a command runs that was just allowed in auto mode, and after a notification that only tells something. Not seen, the word holds the message, for ten minutes at most |
+| What else has the keyboard, with nothing asked: the transcript view (`Showing …` under a rule), the agents view (`enter to return · …` or its hint under or in its box), a helper's own view (dim `Message @…`, or `◯ main` in the list under the box), a panel with no box (`esc to …` last) | `viewUp` in `lib/typing.js` | What is typed there goes to a new session or a helper, or is lost, also while Claude works: messages and commands wait until it is closed. Only in a session with a state file |
 | The composer in shell mode (`!` where the `❯` was; Enter runs the box as a command) | `composerShellMode` | Nothing is submitted into it (409) — except a send with `shell: true`, which puts it there itself (below) |
 | Spinner, progress rows, `N/M agents done` | `parseSpinner`, `parseStatusExtras` | Working status in the apps |
 | Mode hint (`⏵⏵ accept edits on`, `⏸ plan mode on`) | `MODE_HINT_RE`, `parseStatusLine` | Live mode |
@@ -556,6 +558,11 @@ rows of 15 commands at several widths).
   comes with the `Notification` hook, six to nine seconds later. Such a question has no numbers, `No`
   first and chosen, and says over itself why it is asked. Before the first one of a session Claude Code
   explains itself (`enter to stay in auto mode · …`): that screen has no answers.
+- **A page of the web in auto mode** (`WebFetch`) is asked about in the same way, with other words: its answers are
+  `No, and tell Claude what to do differently` and `Yes`, its last row is `enter to confirm · esc to cancel`. That No
+  opens no box for words: Enter on it ends the turn, as Escape does, and Tab does nothing. The same words stand behind
+  the No of a command once Tab is pressed there, over ` esc to cancel` alone; that is not taken for a question with
+  two answers, as somebody writes there.
 - **`Notification` with `permission_prompt`** comes 6 s after a dialog appears, if no key is pressed (12 s where
   it follows the screen on which auto mode explains itself); every key in the dialog puts it off. A question that is
   answered in time has none, the next one has its own, and one of a helper's has one too: 6 s after it was asked,
