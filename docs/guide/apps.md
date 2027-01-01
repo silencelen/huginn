@@ -276,8 +276,9 @@ server's API key when it is set to use that.
   place.
 - **It can go out onto your desktop**, on Windows and on Linux with X11, once you have said yes to it: while
   you work in another program it comes along the taskbar when something waits for you, and a press on it
-  opens that. Now and then it strolls there too, sits on the window you are using, and runs after the
-  pointer when you pet it; it sees where your windows are, never what is in them.
+  opens that. While you can see all of Huginn's window it tells you in there instead. Now and then it
+  strolls there too, sits on the window you are using, and runs after the pointer when you pet it; it sees
+  where your windows are, never what is in them.
 - **A treat** lets it make something: a picture, a tune, a few lines, a postcard. A larger treat uses
   more of your plan, and the app says so before you give it.
 - **It gets a birth certificate.** It comes up by itself where you opened the egg, once you have nothing else

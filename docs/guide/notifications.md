@@ -79,6 +79,13 @@ after the other, the one that has waited longest first, and the names of the nex
 it; press one of those to have it first. For news that needs nothing from you, such as a finished
 chat, it only looks over the taskbar for a moment. It comes when it is asleep, too.
 
+**While you can see all of Huginn's window**, whatever its size, the buddy tells you in there, at its
+place under the list, and nothing comes over the window. For a question it runs up to you, leans over
+with its sign, and says which session asks, and that session's row in the list lights up for a moment.
+Press the buddy, or what it says, to open the session. News waits there until you are at that screen.
+Something small may lie over the window; behind another window, or while the list is closed, the buddy
+comes out on the desktop.
+
 You hear two notes when somebody waits for you, once for each question, or once for all that come
 within a few seconds. You hear them again when **Later** is over, and when you come back to a question
 that was asked while you were away. **Has sounds** turns them off, and news is silent. When you
