@@ -22,6 +22,7 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
+import io.ktor.http.HttpStatusCode
 import io.ktor.http.URLProtocol
 import io.ktor.http.content.ByteArrayContent
 import io.ktor.http.content.OutgoingContent
@@ -306,9 +307,12 @@ class HuginnClient(
             return when {
                 arrivalUnknown(e) || said.startsWith("Not sent") -> said
                 said.isEmpty() || e is IOException || said.startsWith("reaching huginn: ") -> NOT_REACHED_SENT
-                else -> "Not sent: $said"
+                else -> notSent(said)
             }
         }
+
+        /** The same with what has been [said] of it already. */
+        fun notSent(said: String): String = if (arrivalUnknown(said) || said.startsWith("Not sent")) said else "Not sent: $said"
 
         /** Of something that a shell of this client's gave up waiting for. */
         const val NO_ANSWER_SENT: String = "Huginn did not answer in time, so it is not known whether this arrived. Look before you send it again."
@@ -364,6 +368,9 @@ class HuginnClient(
 
         /** By then the daemon has typed a text whose answer is lost ([sendLine]): that takes it some 200 ms. */
         private const val TYPED_BY_THEN_MS: Long = 500
+
+        /** Of what did not go through in one session, so much is known for the lines that wait. */
+        private const val STOPS_KEPT = 50
 
         /**
          * Route probing. Not one of the four tiers: this one is a question about
@@ -1577,7 +1584,7 @@ class HuginnClient(
      * [screen]. An older daemon ignores the flag and sends the items.
      */
     suspend fun sessions(preview: Boolean = false): List<Session> =
-        decode<SessionList>(call("/v1/sessions?${if (preview) "preview=1&" else ""}queue=count")).sessions
+        decode<SessionList>(call("/v1/sessions?${if (preview) "preview=1&" else ""}queue=count")).sessions.also { all -> begins = all.associate { it.name to it.createdAt } }
 
     /**
      * Creates a tmux session and returns the name it ACTUALLY got, which is not
@@ -1608,6 +1615,8 @@ class HuginnClient(
 
     suspend fun killSession(name: String, createdAt: Long? = null) {
         call(meant("/v1/sessions/${seg(name)}", createdAt), HttpMethod.Delete)
+        // Another one can have the name from now on, and waits for nothing that was to be typed into this one.
+        synchronized(turnsIn) { turnsIn.remove(name) }
     }
 
     /**
@@ -2152,7 +2161,13 @@ class HuginnClient(
         val actual = runCatching {
             json.decodeFromString<JsonObject>(body.text)["name"]?.jsonPrimitive?.content
         }.getOrNull()
-        return actual?.takeIf { it.isNotBlank() } ?: to
+        val now = actual?.takeIf { it.isNotBlank() } ?: to
+        // What is still to be typed there goes on waiting for what was to be typed before it, and nothing of another one that had this name is before it.
+        if (now != from) synchronized(turnsIn) {
+            val its = turnsIn.remove(from); if (its != null) turnsIn[now] = its else turnsIn.remove(now)
+            begins = begins - from - now + listOfNotNull(begins[from]?.let { now to it })
+        }
+        return now
     }
 
     /**
@@ -2522,17 +2537,14 @@ class HuginnClient(
         if ("Enter" in sent && message) return type(name, payload, createdAt)
         // Nor does Esc, which has to stop a run whatever hangs before it. Only the Enter of a text goes first: behind Esc it would be another key.
         if (!message && sent == listOf("Escape") && !turnsOf(name).enterComes) return type(name, payload, createdAt)
-        return inTurn(name) { type(name, payload, createdAt) }
+        return inTurn(linesNow(name)) { _, born -> type(name, payload, createdAt ?: born) }
     }
 
     private suspend fun type(name: String, body: Any, createdAt: Long? = null): SendKeysResult = decode(post(meant("/v1/sessions/${seg(name)}/keys", createdAt), body = body))
 
     /** What this app types into one session goes one after the other. */
-    private class Turns {
+    internal class Turns {
         val turn = Mutex()
-
-        /** The last one that did not go through, as what is said of those that waited behind it: another one each time. */
-        @Volatile var stopped: HuginnException? = null
 
         /** A line that may stand at the shell's prompt, as it is not through. */
         @Volatile var left: String? = null
@@ -2540,10 +2552,37 @@ class HuginnClient(
         /** A text goes to the shell alone now, and its Enter comes after it. */
         @Volatile var enterComes = false
 
-        fun stop() { stopped = HuginnException(0, SendQueue.notBehind(atPrompt = left != null)) }
+        /** How many presses there were, and each has its number. */
+        private var presses = 0L
+
+        /** The press [of] did not go through, when there had been [by] of them; [said] of those that waited behind it. */
+        private class Stop(val of: Long, val by: Long, val said: HuginnException)
+        private val stops = ArrayDeque<Stop>()
+
+        fun press(): Long = synchronized(stops) { ++presses }
+
+        fun stop(of: Long) = synchronized(stops) {
+            if (stops.size == STOPS_KEPT) stops.removeFirst()
+            stops += Stop(of, presses, HuginnException(0, SendQueue.notBehind(atPrompt = left != null)))
+        }
+
+        /** The press [of] is tried once more, for its session has another name by now ([SentTo.sends]): what came of it the first time holds nothing up. */
+        fun goesAgain(of: Long) = synchronized(stops) { stops.removeAll { it.of == of }; Unit }
+
+        /** What stopped in front of the press [mine] after that was made: nobody had seen it by then. One that came after it does not hold it up. */
+        fun stopsBefore(mine: Long): HuginnException? = synchronized(stops) { stops.lastOrNull { it.of < mine && mine <= it.by }?.said }
     }
 
+    /** One press for a session, in the order of all of them there, whatever the session is called by the time it is typed. That session began at [born], as the last list had it. */
+    class LinesThen internal constructor(internal val turns: Turns, internal val press: Long, internal val born: Long?)
+
+    /** As Send is pressed, for a line that has to wait before it comes to [sendLine]: what stops meanwhile has stopped in front of it all the same. */
+    fun linesNow(name: String): LinesThen = turnsOf(name).let { LinesThen(it, it.press(), begins[name]) }
+
     private val turnsIn = HashMap<String, Turns>()
+
+    /** When each session began, as the last list had it. */
+    @Volatile private var begins: Map<String, Long> = emptyMap()
 
     private fun turnsOf(name: String): Turns = synchronized(turnsIn) { turnsIn.getOrPut(name) { Turns() } }
 
@@ -2552,18 +2591,26 @@ class HuginnClient(
      *
      * Not when one of those stopped while this one waited for it: behind a text that stands at a shell's prompt the two would be
      * one command, and what is typed after a line is mostly meant to follow it.
+     *
+     * @param types is told when the session began that it is for, where it had to wait: ⚠ that one can have ended meanwhile, and another one
+     *   have its name ([meant])
      */
-    private suspend fun <T> inTurn(name: String, types: suspend (Turns) -> T): T {
-        val turns = turnsOf(name)
-        val before = turns.stopped
-        return turns.turn.withLock {
-            turns.stopped?.let { if (it !== before) throw it }
+    private suspend fun <T> inTurn(pressed: LinesThen, types: suspend (Turns, born: Long?) -> T): T {
+        val turns = pressed.turns
+        val waits = !turns.turn.tryLock()
+        if (waits) turns.turn.lock()
+        try {
+            // It has stopped in front of the next ones by that, too.
+            turns.stopsBefore(pressed.press)?.let { turns.stop(of = pressed.press); throw it }
+            turns.goesAgain(pressed.press)
             try {
-                types(turns)
+                return types(turns, pressed.born.takeIf { waits || turns.left != null })
             } catch (e: Exception) {
-                if (e !is CancellationException) turns.stop()
+                if (e !is CancellationException) turns.stop(of = pressed.press)
                 throw e
             }
+        } finally {
+            turns.turn.unlock()
         }
     }
 
@@ -2583,11 +2630,13 @@ class HuginnClient(
      * be about to type that one when this app is told that the connection broke: so the next one waits a moment, and the look
      * comes after its refusal, as the daemon goes by the order in which it is asked.
      */
-    suspend fun sendLine(name: String, text: String, seen: Screen?): SendKeysResult = inTurn(name) { turns ->
+    suspend fun sendLine(
+        name: String, text: String, seen: Screen?, /** See [meant]. */ createdAt: Long? = null, /** See [linesNow]. */ pressed: LinesThen? = null,
+    ): SendKeysResult = (pressed ?: linesNow(name)).let { mine -> inTurn(mine) { turns, born ->
         if (turns.left != null) delay(TYPED_BY_THEN_MS)
-        val enter = JsonArray(listOf(JsonPrimitive("Enter")))
+        val enter = JsonArray(listOf(JsonPrimitive("Enter"))); val since = createdAt ?: born
         try {
-            type(name, buildJsonObject { put("text", JsonPrimitive(text)); put("keys", enter) }).also { if (it.landed) turns.left = null }
+            type(name, buildJsonObject { put("text", JsonPrimitive(text)); put("keys", enter) }, since).also { if (it.landed) turns.left = null }
         } catch (refused: HuginnException) {
             if (refused.typed) turns.left = text
             if (refused.code != 409 || refused.reason != "shell" || refused.typed || !PanePreview.showsShell(seen)) throw refused
@@ -2597,9 +2646,9 @@ class HuginnClient(
             withContext(NonCancellable) {
                 turns.enterComes = true
                 try {
-                    val typed = typeOnce(name, buildJsonObject { put("text", JsonPrimitive(text)) }, refused = null, lost = Left.MAYBE)
-                    if (typed.landed) typeOnce(name, buildJsonObject { put("keys", enter) }, refused = Left.WITHOUT_ENTER, lost = Left.MAYBE_RUN)
-                    else { turns.left = text; turns.stop() }
+                    val typed = typeOnce(name, buildJsonObject { put("text", JsonPrimitive(text)) }, since, refused = null, lost = Left.MAYBE)
+                    if (typed.landed) typeOnce(name, buildJsonObject { put("keys", enter) }, since, refused = Left.WITHOUT_ENTER, lost = Left.MAYBE_RUN)
+                    else { turns.left = text; turns.stop(of = mine.press) }
                     typed
                 } catch (left: LeftAtPromptException) {
                     turns.left = text
@@ -2609,13 +2658,13 @@ class HuginnClient(
                 }
             }
         }
-    }
+    } }
 
     /** One half of a line for a shell. Where it is not through the text is where [refused] says, or [lost] if it went out and no answer came. */
-    private suspend fun typeOnce(name: String, half: JsonObject, refused: Left?, lost: Left): SendKeysResult {
+    private suspend fun typeOnce(name: String, half: JsonObject, since: Long?, refused: Left?, lost: Left): SendKeysResult {
         val body = OnceBody(json.encodeToString(JsonObject.serializer(), half), jsonMedia)
         return try {
-            type(name, body)
+            type(name, body, since)
         } catch (e: Exception) {
             val left = when {
                 // The core says it in an answer of its own when the break is on its side of the link.
@@ -3077,7 +3126,8 @@ class HuginnClient(
         return decode(call("/v1/chats/${seg(id)}", HttpMethod.Patch, body = body))
     }
 
-    suspend fun chat(id: String): ChatDetail = decode(call("/v1/chats/${seg(id)}"))
+    /** @param mid asks whether the chat has had the message that was sent with this name ([ChatDetail.got]) */
+    suspend fun chat(id: String, mid: String? = null): ChatDetail = decode(call("/v1/chats/${seg(id)}${mid?.let { "?mid=${seg(it)}" }.orEmpty()}"))
 
     suspend fun deleteChat(id: String) {
         call("/v1/chats/${seg(id)}", HttpMethod.Delete)
@@ -3103,9 +3153,11 @@ class HuginnClient(
      * side cancellation aborts the HTTP call but NOT the server-side run, which
      * is deliberate: locking the phone must not kill Claude mid-task. Reattach
      * with [streamChat].
+     *
+     * @param mid a name for this message, by which [chat] finds it where no answer came ([ChatArrival])
      */
-    fun sendMessage(id: String, text: String, scratchpadId: String? = null): Flow<ChatEvent> =
-        sse("/v1/chats/${seg(id)}/messages?stream=1", HttpMethod.Post, messageBody(text, scratchpadId))
+    fun sendMessage(id: String, text: String, scratchpadId: String? = null, mid: String? = null): Flow<ChatEvent> =
+        sse("/v1/chats/${seg(id)}/messages?stream=1", HttpMethod.Post, messageBody(text, scratchpadId, mid))
 
     /**
      * Posts a message to a chat that is already running. The server queues it and
@@ -3115,9 +3167,11 @@ class HuginnClient(
      * A [scratchpadId] here is composed by the daemon AT RECEIPT and stored
      * already-composed, so the queued message quotes the page as it read when Send
      * was pressed rather than as it reads whenever the queue happens to drain.
+     *
+     * @param mid see [sendMessage]
      */
-    suspend fun queueMessage(id: String, text: String, scratchpadId: String? = null) {
-        post("/v1/chats/${seg(id)}/messages", body = messageBody(text, scratchpadId))
+    suspend fun queueMessage(id: String, text: String, scratchpadId: String? = null, mid: String? = null) {
+        post("/v1/chats/${seg(id)}/messages", body = messageBody(text, scratchpadId, mid))
     }
 
     /**
@@ -3128,9 +3182,10 @@ class HuginnClient(
      * `null` explicitly would read the same way to `explicitNulls = false`, so the
      * field is simply not built.
      */
-    private fun messageBody(text: String, scratchpadId: String?): JsonObject = buildJsonObject {
+    private fun messageBody(text: String, scratchpadId: String?, mid: String?): JsonObject = buildJsonObject {
         put("text", JsonPrimitive(text))
         scratchpadId?.let { put("scratchpadId", JsonPrimitive(it)) }
+        mid?.let { put("mid", JsonPrimitive(it)) }
     }
 
     /** Reattaches to an in-flight run, replaying events after [since] (0 = all). */
@@ -3163,6 +3218,8 @@ class HuginnClient(
                     return@execute
                 }
                 taken = true
+                // Not a stream: the chat is at work, by another device's doing, and the message waits there.
+                if (resp.status == HttpStatusCode.Accepted) { emit(ChatEvent.Queued); return@execute }
                 val lines = SseLines(resp.bodyAsChannel())
                 var event: String? = null
                 val data = StringBuilder()

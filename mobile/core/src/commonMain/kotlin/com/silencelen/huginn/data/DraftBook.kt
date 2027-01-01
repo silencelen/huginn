@@ -44,6 +44,9 @@ class DraftBook(
     /** True while there is a change the store has not been told about yet. */
     private var dirty = false
 
+    /** What no box has any more, kept beside the drafts. */
+    val notSent = NotSentWords(changed = { dirty = true; writeNow() })
+
     /**
      * Reads what was persisted. Call once, at app start.
      *
@@ -54,7 +57,7 @@ class DraftBook(
      * what is on screen outranks what was on disk.
      */
     suspend fun load() {
-        val stored = settings.drafts.first()
+        val stored = notSent.from(settings.drafts.first())
         val typed = _drafts.value
         _drafts.value = if (typed.isEmpty()) stored else stored + typed
     }
@@ -67,13 +70,21 @@ class DraftBook(
      * paid for on every keystroke in every other target, forever. The phone has
      * done this since sessions became renameable; this is the desktop's copy of
      * the same rule.
+     *
+     * What [to] has already stands behind it: the list can have the new name a
+     * moment sooner, and somebody open it there and type. ⚠ But not what stood
+     * there before ([old]): that was for another one of that name, or for this one
+     * while it was called so once before. No box has it any more, and so it is said.
      */
-    fun move(from: String, to: String) {
+    fun move(from: String, to: String, old: String = "") {
         if (from == to) return
-        val text = _drafts.value[from] ?: return
+        if (old.isNotBlank() && get(to) == old) notSent.saysEarlier(to.removePrefix(sessionKey("")), old)
+        val since = get(to).takeIf { it != old }.orEmpty()
+        val text = _drafts.value[from] ?: if (since == get(to)) return else ""
         _drafts.value = _drafts.value.toMutableMap().apply {
             remove(from)
-            if (text.isNotEmpty()) put(to, text)
+            put(to, if (text.isEmpty()) since else if (since.isBlank()) text else "$text\n$since")
+            if (get(to).isNullOrEmpty()) remove(to)
         }
         dirty = true
         writeNow()
@@ -107,13 +118,19 @@ class DraftBook(
         if (dirty) writeNow()
     }
 
+    /** The same where the process ends right after it: it is on the disk when this comes back. */
+    suspend fun land() {
+        save?.cancel()
+        if (dirty) persist()
+    }
+
     private fun writeNow() {
         save?.cancel()
         save = scope.launch { persist() }
     }
 
     private suspend fun persist() {
-        settings.setDrafts(_drafts.value)
+        settings.setDrafts(notSent.with(_drafts.value))
         dirty = false
     }
 

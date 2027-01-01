@@ -1418,6 +1418,8 @@ data class ChatDetail(
      * daemon older than 3.17 and when nothing is waiting.
      */
     val questions: List<SessionQuestion> = emptyList(),
+    /** Whether it has had the message that was asked for by its name ([HuginnClient.chat]). Null where nothing was asked, or the daemon does not know. */
+    val got: Boolean? = null,
 )
 
 @Serializable
@@ -1443,6 +1445,9 @@ sealed interface ChatEvent {
     data class Tool(val name: String, val input: String?) : ChatEvent
     data class Result(val ok: Boolean, val durationMs: Long?, val costUsd: Double?) : ChatEvent
     data class Failure(val text: String, val sent: Sent = Sent.NO) : ChatEvent
+
+    /** The chat is at work, which this client did not know: huginn has the message, and keeps it until then. This is all that it says. */
+    data object Queued : ChatEvent
 
     /** What is known of the message a stream carried, where the stream failed before it said anything: whether huginn has it. */
     enum class Sent { NO, MAYBE, YES }
@@ -2177,6 +2182,8 @@ data class SendKeysResult(
      * daemon, which is the old behaviour exactly.
      */
     val blockedBy: String? = null,
+    /** What holds it there instead of a dialog: see [TypingState.view]. */
+    val view: String? = null,
     /**
      * The daemon RECOGNISED this send as one it already has, and did not take it
      * a second time (appd 3.5.1).
@@ -2244,6 +2251,8 @@ data class TypingState(
     val lastError: String? = null,
     /** `turn` | `modal` | `starting` | `attention` | `draft` | `trust` | null. */
     val blockedBy: String? = null,
+    /** Beside `modal`: another view of Claude Code's that has the keyboard, and would take the message: `transcript` | `agents` | `helper` | null. */
+    val view: String? = null,
     val serverTime: Long = 0,
     /**
      * How long the HEAD of the queue has been waiting (appd 3.6.0). Zero when

@@ -44,7 +44,8 @@ object SendQueue {
         // on the pane and no amount of Claude finishing a turn will clear it —
         // somebody has to answer it. Saying "when Claude finishes its turn" there
         // is an instruction to do nothing about the one thing blocking the send.
-        if (s.blockedBy == "modal") return "Queued · a dialog is open on the screen $waiting"
+        // `trust`: whether to trust a folder, which is one of them.
+        if (s.blockedBy == "modal" || s.blockedBy == "trust") return "Queued · ${openView(s.view) ?: "a dialog is open"} on the screen $waiting"
         // `starting` (appd 3.0.7): the session was just created and Claude has not
         // drawn its composer yet — about two seconds, and it clears itself. The turn
         // sentence would describe a turn that has not begun.
@@ -84,7 +85,15 @@ object SendQueue {
         // exactly the send whose fate a reader most wants explained.
         result.duplicate -> TypingState(queued = result.queued, blockedBy = DUPLICATE_REASON)
         result.landed -> null
-        else -> TypingState(queued = result.queued, blockedBy = result.blockedBy)
+        else -> TypingState(queued = result.queued, blockedBy = result.blockedBy, view = result.view)
+    }
+
+    /** What is open there where it is not a dialog ([TypingState.view]), or null. */
+    fun openView(view: String?): String? = when (view) {
+        "transcript" -> "the transcript view is open"
+        "agents" -> "the agents view is open"
+        "helper" -> "an agent's view is open"
+        else -> null
     }
 
     /**

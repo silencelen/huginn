@@ -8,8 +8,16 @@ import androidx.compose.ui.text.input.TextFieldValue
  * away, not a space at its end either: the next word would stand against the last one. And the caret stays where they write.
  */
 object BoxText {
-    /** [message], which could not be sent, and what has been [typed] since. One without words, a picture alone, adds none. */
-    fun cameBack(message: String, typed: String): String = if (typed.isEmpty()) message else if (message.isEmpty()) typed else message + between(message) + typed
+    /**
+     * [message], which could not be sent, and what has been [typed] since. One without words, a picture alone, adds none. What was sent [before] it and came back as well
+     * stays in front of it, where it still stands at the beginning.
+     */
+    fun cameBack(message: String, typed: String, before: String = ""): String {
+        if (typed.isEmpty() || message.isEmpty()) return typed.ifEmpty { message }
+        val front = before + between(before)
+        if (before.isNotEmpty() && (typed == before || typed.startsWith(front))) return front + cameBack(message, typed.drop(front.length))
+        return message + between(message) + typed
+    }
 
     /** What sets something off from [before]: a blank line, or as much of one as is not there yet. */
     fun between(before: String): String = if (before.endsWith("\n")) "" else if (before.trimEnd() == before) "\n\n" else "\n"

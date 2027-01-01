@@ -6,6 +6,7 @@ import com.silencelen.huginn.data.Session
 import com.silencelen.huginn.data.SessionQuestion
 import com.silencelen.huginn.data.TypingState
 import com.silencelen.huginn.data.WholePlan
+import com.silencelen.huginn.ui.SendQueue
 import kotlinx.serialization.json.Json
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -28,6 +29,12 @@ class WaitingWireTest {
         val gone = json.decodeFromString<QueueEditResult>("""{"ok":false,"result":"unknown","reason":"taken-back","error":"e"}""")
         assertEquals(listOf("unknown", "taken-back", null), listOf(gone.result, gone.reason, gone.text))
         assertEquals("all of it", json.decodeFromString<QueueEditResult>("""{"ok":true,"result":"deleted","text":"all of it"}""").text)
+    }
+
+    @Test fun whetherToTrustAFolderIsAQuestionToo() {
+        val note = { why: String -> SendQueue.note(TypingState(queued = 1, blockedBy = why)) }
+        assertEquals(note("modal"), note("trust"))
+        assertTrue("dialog" in note("trust")!!, note("trust"))
     }
 
     @Test fun aPlanThatIsCutAndWhatIsAllowed() {

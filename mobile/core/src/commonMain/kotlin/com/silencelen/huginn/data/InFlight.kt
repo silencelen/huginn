@@ -41,4 +41,7 @@ class InFlight<T>(private val scope: CoroutineScope) {
         }
         return shared.await()
     }
+
+    /** Comes back once what is on the wire now is over. Whoever knows of something that has changed since that was sent asks after this. */
+    suspend fun settles() { lock.withLock { current }?.join() }
 }

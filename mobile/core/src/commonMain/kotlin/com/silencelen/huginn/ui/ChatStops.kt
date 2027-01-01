@@ -45,6 +45,7 @@ object ChatStops {
      *
      * An answer whose words the transcript has as well stands there once: the run can have been stopped in the moment it was through. And a
      * message that was stopped before Claude Code had written anything down stands there as the server has it, or its words would be gone.
+     * So does one whose run failed before that, with the reason. Of any other failure nothing is added.
      *
      * @param whole there is no earlier page: [events] begin where the chat does. Then a stop before the first of them is said as well, and of
      *   a chat Claude Code has written nothing of yet, the record is what there is ([fromRecord]), and what waits comes after it.
@@ -53,21 +54,23 @@ object ChatStops {
     fun withStops(events: List<TranscriptEvent>, record: List<Message>, round: Boolean = false, whole: Boolean = false, sending: String? = null): List<TranscriptEvent> {
         val note = if (round) SOMETHING else YOU
         val page = inWords(if (whole && events.all { it.queued }) fromRecord(record, sending) + events else events, note)
-        if (page.isEmpty() || record.none { it.type == "error" && isStop(it.text) }) return page
+        if (page.isEmpty() || record.none { it.type == "error" }) return page
         var out = page
         val added = HashSet<Int>()
         record.forEachIndexed { n, m ->
-            if (m.type != "error" || !isStop(m.text) || m.ts <= 0) return@forEachIndexed
+            if (m.type != "error" || m.ts <= 0) return@forEachIndexed
+            val why = if (isStop(m.text)) note else m.text
             // It is on the page already, where that is the record itself.
-            if (out.any { it.kind == "system" && it.text == note && it.ts == m.ts && it.seq !in added }) return@forEachIndexed
+            if (out.any { it.kind == "system" && it.text == why && it.ts == m.ts && it.seq !in added }) return@forEachIndexed
             val next = record.subList(n + 1, record.size).firstOrNull { it.type == "user" }?.takeIf { it.ts == m.ts }?.text?.trim()
             val end = out.indexOfFirst { ev ->
                 val ts = ev.ts
-                ev.queued || ts != null && (ts > m.ts || ts == m.ts && (ev.kind == "system" || ev.kind == "user" && next != null && ev.text?.trim() == next))
+                ev.queued || ts != null && (ts > m.ts || ts == m.ts && ev.seq !in added && (ev.kind == "system" || ev.kind == "user" && next != null && ev.text?.trim() == next))
             }.let { if (it < 0) out.size else it }
             if (end == 0 && !whole) return@forEachIndexed
             val asked = record.subList(0, n).lastOrNull { it.type == "user" || it.type == "result" || it.type == "error" }
                 ?.takeIf { it.type == "user" && !it.text.isNullOrBlank() && it.ts > 0 && out.none { ev -> ev.seq !in added && leftBy(it, m, ev) } }
+            if (asked == null && !isStop(m.text)) return@forEachIndexed
             val turn = if (asked != null) emptyList() else out.subList(out.subList(0, end).indexOfLast { it.kind == "user" && !it.sidechain && !isInterruption(it) } + 1, end)
             val begun = record.getOrNull(n - 1)?.takeIf { it.type == "assistant" && it.partial }?.text?.trim()?.takeIf { words ->
                 words.isNotEmpty() && turn.none { it.kind == "assistant" && !it.sidechain && it.text.orEmpty().contains(words) }
@@ -76,7 +79,7 @@ object ChatStops {
             val more = listOfNotNull(
                 asked?.let { TranscriptEvent(seq = seqOf(m.ts, 2), kind = "user", ts = it.ts, text = it.text) },
                 begun?.let { TranscriptEvent(seq = seqOf(m.ts, 0), kind = "assistant", ts = m.ts, text = it) },
-                if (said) null else TranscriptEvent(seq = seqOf(m.ts, 1), kind = "system", ts = m.ts, text = note),
+                if (said) null else TranscriptEvent(seq = seqOf(m.ts, 1), kind = "system", ts = m.ts, text = why),
             )
             // Before the line that says so, where Claude Code wrote one.
             val at = if (said) out.subList(0, end).indexOfLast(::isInterruption) else end

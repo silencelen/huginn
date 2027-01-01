@@ -1,6 +1,7 @@
 package com.silencelen.huginn.data
 
 import com.silencelen.huginn.data.ChatArrival.isSaid
+import com.silencelen.huginn.data.ChatArrival.says
 
 /**
  * A message on its way into a chat. It is on the screen from the press on: the chat's page has it only once the run has begun, and that
@@ -12,7 +13,7 @@ import com.silencelen.huginn.data.ChatArrival.isSaid
 data class SendingMessage(val chatId: String, val text: String, private val times: Int, private val last: Long?) {
     /** Whether [page] has it. From then on it is there, and not here any more. */
     fun arrived(page: TranscriptPage?): Boolean =
-        ChatArrival.times(page, text) > times || last != null && page?.events.orEmpty().any { it.isSaid && (it.ts ?: 0) > last && text.trim() in it.text.orEmpty() }
+        ChatArrival.times(page, text) > times || last != null && page?.events.orEmpty().any { it.isSaid && (it.ts ?: 0) > last && it.text.says(text) }
 
     /**
      * What stays of it once the chat's [page] was read: it is there now, or no run goes on and it never comes. Then what became of it is on
