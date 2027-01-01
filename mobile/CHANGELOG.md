@@ -1,5 +1,35 @@
 # Huginn changelog
 
+## 3.32.2 — 2027-01-01
+
+### Fixed
+- Leaving a chat right after Send no longer stops the message, and a photo or file goes with its message when you leave
+  the chat or session before it is up. The words went without it.
+- When a message to a session could not be sent after you had gone on, the notice says which session, and that it is
+  back in its box.
+- When a chat was deleted, or a session ended, before your message got there, the message is shown to you until you have
+  read or copied it. It stood in a box that nobody could open, or in that of the next session with the same name.
+- A message is no longer called delivered when the connection broke and the server never got it. It is in the box again.
+- Messages to a session go one after the other, in the order in which you sent them, also when you rename it in between.
+- A message to a chat that another device has at work waits there, and is no longer put back into the box as well.
+- A new chat is no longer deleted when you leave it right after its first message.
+- On a wide screen, the answer of a chat that is at work no longer shows up in the chat you open next.
+- A page, photo or file chosen for the next message no longer goes with the one before, and stays when you send a
+  `!command`.
+- A message that waits while its session is renamed goes to it under its new name. It was not sent.
+- The session you have open stays open when it gets another name, here or on another device. It could be said to have
+  ended.
+- When a session gets a name that an older one had, what was left in the older one's box is shown to you. It came into
+  this one's box, or was gone.
+- A chat message whose run failed before Claude had it stands in the chat, with the reason. It was gone.
+- At a shell, no line is typed behind one that still stands at the prompt after you rename the session.
+- A short notice stands above the keyboard and the message box. While you typed it was hidden behind the keyboard, also
+  when it said why a message was not sent.
+- Held sideways, the message box has its full height while you type. The tabs and the settings step aside until the
+  keyboard is gone.
+- A message that waits for the question whether to trust a folder says that a question is open, and one that waits for
+  the transcript view, the agents view or an agent's own view to be closed says which is open.
+
 ## 3.32.1 — 2026-12-31
 
 ### Security

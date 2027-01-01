@@ -9,6 +9,30 @@ appeared only as a side-note on the app releases it happened to ship with. Three
 undocumented, and the notes-cutting matcher could fuse two sections when an app and an appd
 version number collided. Entries below are reconstructed from the shipping commits.
 
+## 3.33.2 — 2027-01-01
+
+### Added
+- API: a chat message can carry a name of the client's own (`mid`), and `GET /v1/chats/<id>?mid=` says whether the chat
+  has had it. One that is said not to be there is not taken afterwards: 409 with `got`.
+
+### Fixed
+- A message goes in as soon as nobody has to answer any more: in auto mode right after an answer, also while the command
+  that was allowed runs, and after news such as a sign-in.
+- A message waits while another view of Claude Code has the keyboard: the transcript view (Ctrl+O), the agents view, an
+  agent's own view, or a panel such as `/config`. It was lost there, or went to that agent or to a new session.
+- A restart that you ask for closes the transcript view first. With that view open it waited ten minutes and was given up.
+- Interrupt, wrapping up, `/compact`, archiving and `/context` are no longer refused while a command runs that was just
+  allowed.
+- A message that waits for a question of auto mode says so.
+- In auto mode, Claude's question about a web page can be answered from the apps, and every question about a page says
+  which page it is.
+- "Wrap up and end" no longer ends a session in which a question has just come up.
+- After a change of the model a session no longer shows the old one for up to a minute.
+- A new session that is read before its Claude has started no longer stands without its conversation for up to a minute.
+- Sonnet 5 is counted at $2/$10 per million tokens on every day. From 1 September on it was shown at $3/$15, a rise that
+  was announced and never came.
+- The note about waiting messages that a Stop has dropped has them whole. It had the first 300 letters of each.
+
 ## 3.33.1 — 2026-12-31
 
 ### Security
