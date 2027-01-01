@@ -1,6 +1,6 @@
 # Huginn changelog
 
-## 3.32.2 — 2027-01-01
+## 3.33.0 — 2027-01-01
 
 ### Fixed
 - Leaving a chat right after Send no longer stops the message, and a photo or file goes with its message when you leave
@@ -29,6 +29,13 @@
   keyboard is gone.
 - A message that waits for the question whether to trust a folder says that a question is open, and one that waits for
   the transcript view, the agents view or an agent's own view to be closed says which is open.
+- In a chat, a finished part of an answer stays on the screen. It vanished for as long as the next tool ran, and the list
+  jumped. After a Stop, and when a run fails, all that was finished is kept.
+- An open chat shows what is asked and answered in it on another device.
+- After the phone has slept in the middle of an answer, the rest of it is there within seconds. Half of it could stand
+  there for up to a minute.
+- In a long chat, what you read further up stays where it is. It moved by a row with everything that came.
+- A message that waits in a chat stands under the answer it waits for, as on the computer. It stood above it.
 
 ## 3.32.1 — 2026-12-31
 

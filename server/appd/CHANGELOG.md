@@ -9,7 +9,7 @@ appeared only as a side-note on the app releases it happened to ship with. Three
 undocumented, and the notes-cutting matcher could fuse two sections when an app and an appd
 version number collided. Entries below are reconstructed from the shipping commits.
 
-## 3.33.2 — 2027-01-01
+## 3.34.0 — 2027-01-01
 
 ### Added
 - API: a chat message can carry a name of the client's own (`mid`), and `GET /v1/chats/<id>?mid=` says whether the chat
@@ -32,6 +32,13 @@ version number collided. Entries below are reconstructed from the shipping commi
 - Sonnet 5 is counted at $2/$10 per million tokens on every day. From 1 September on it was shown at $3/$15, a rise that
   was announced and never came.
 - The note about waiting messages that a Stop has dropped has them whole. It had the first 300 letters of each.
+- What Claude has said in a chat before a long tool call, and the call itself, are there while the tool runs. They were
+  missing until it was done.
+- A message that waits in a chat no longer vanishes for a second or more when its turn comes.
+- When the link to the model breaks in the middle of an answer, the line with which Claude Code tells itself to go on is
+  a note. It stood there as a message of yours.
+- The number on the buddy's sign is right as soon as another session asks or is answered. It could be 25 seconds behind.
+- After many sessions without Claude Code have been started at once, the server answers as quickly as ever.
 
 ## 3.33.1 — 2026-12-31
 

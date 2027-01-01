@@ -1,6 +1,11 @@
 # Huginn Desktop changelog
 
-## 2.25.2
+## 2.26.0
+
+### Changed
+- While you can see all of Huginn's window, whatever its size, the buddy tells you in there and no longer comes over the
+  window. For a question it runs up to you, says which session asks, and that session's row in the list lights up. A
+  press on the buddy opens it. What has finished waits there until you are at that screen.
 
 ### Fixed
 - A message with a file goes with its file when you open something else before the file is up. In a session it went
@@ -34,6 +39,14 @@
 - After choosing a file, Enter sends.
 - A message that waits for the question whether to trust a folder says that a question is open, and one that waits for
   the transcript view, the agents view or an agent's own view to be closed says which is open.
+- In a chat, a finished part of an answer stays on the screen. It vanished for as long as the next tool ran, and the list
+  jumped. After a Stop, and when a run fails, all that was finished is kept.
+- An open chat shows what is asked and answered in it on another device.
+- An answer goes on by itself after the computer has slept, and once the server can be reached again, however long that
+  took. Half of it could stand there until the next message.
+- After a Stop over a connection that had died, half of the answer no longer stands in the chat twice for up to a minute.
+- A chat that is deleted on another device says so, and no longer looks as if it were at work.
+- In a chat with few rows or with long outputs, the rows keep their place when the chat grows.
 
 ## 2.25.1
 
