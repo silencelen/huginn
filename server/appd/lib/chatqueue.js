@@ -17,6 +17,8 @@ const MAX_TEXT = 100_000;
 // How many delivered ids a chat remembers, so a late edit of one is answered
 // `already_delivered` rather than `unknown`.
 const DELIVERED_MAX = 50;
+// And so many names of messages (noteMid): somebody asks for one within seconds of sending it.
+const MIDS_MAX = 50;
 
 function list(meta) {
   return Array.isArray(meta.pending) ? meta.pending : [];
@@ -57,6 +59,27 @@ function noteDelivered(meta, ids) {
 function wasDelivered(meta, id) {
   return Array.isArray(meta.pendingDelivered) && meta.pendingDelivered.includes(id);
 }
+
+/** The name that a sender gave its message (`mid`), or null where that is none. */
+function midOf(mid) { return typeof mid === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(mid) ? mid : null; }
+
+/** Writes down that the chat has the message of this name: begun, or waiting under the id [pid]. Without a name there is nothing to write. */
+function noteMid(meta, mid, pid = null) {
+  if (mid) meta.mids = (Array.isArray(meta.mids) ? meta.mids : []).concat(pid ? `${mid} ${pid}` : mid).slice(-MIDS_MAX);
+}
+
+/** What waited is dropped, and Claude never had it: whoever asks for one of them by its name is told that it is not here. */
+function forgetWaiting(meta) {
+  if (!Array.isArray(meta.mids)) return;
+  const ids = new Set(pendingIds(meta));
+  meta.mids = meta.mids.filter((m) => !ids.has(m.split(' ')[1]));
+}
+
+/**
+ * Has the chat had the message of this name? For a sender whose link broke before the answer, and who would otherwise have to compare words. Null where
+ * nobody can say by this alone: no name is asked for, or nothing was written down here yet, as the message may have come to a daemon that knew of no names.
+ */
+function gotMid(meta, mid) { return mid && Array.isArray(meta.mids) ? meta.mids.some((m) => m.split(' ')[0] === mid) : null; }
 
 /** @returns {{ok: true, position: number, id: string} | {ok: false, code: number, error: string}} */
 function pushPending(meta, text, now) {
@@ -126,6 +149,7 @@ function editPending(meta, id, text, now) {
 /** Cancel means stop: a cancelled run must not immediately respawn from the queue. */
 function clearPending(meta) {
   const had = list(meta).length;
+  forgetWaiting(meta);
   meta.pending = [];
   return had;
 }
@@ -142,6 +166,7 @@ function clearPending(meta) {
  */
 function drainPending(meta) {
   const had = list(meta);
+  forgetWaiting(meta);
   meta.pending = [];
   return had;
 }
@@ -168,6 +193,6 @@ function queuedEvents(meta, baseSeq = 0) {
 
 module.exports = {
   pushPending, takePending, clearPending, drainPending, queuedEvents,
-  removePending, editPending, pendingIds,
-  MAX_PENDING, MAX_TEXT, DELIVERED_MAX,
+  removePending, editPending, pendingIds, midOf, noteMid, gotMid,
+  MAX_PENDING, MAX_TEXT, DELIVERED_MAX, MIDS_MAX,
 };

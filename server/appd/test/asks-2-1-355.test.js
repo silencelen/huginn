@@ -141,8 +141,48 @@ test('a file: the question names it, and its folder is said where that is anothe
 });
 
 test('what only the dialog knows how to say has no answers in a notice', () => {
-  for (const [name, asks] of [['read-outside-80', 'Do you want to proceed?'], ['fetch-80', 'Do you want to allow Claude to fetch this content?']]) {
-    assert.deepEqual(noticed(name), { text: `${asks}\n${UNSAID}`, whole: false, options: [] });
+  assert.deepEqual(noticed('read-outside-80'), { text: `Do you want to proceed?\n${UNSAID}`, whole: false, options: [] });
+});
+
+test('a page of the web: the notice and the row say which one', () => {
+  assert.deepEqual(noticed('fetch-80'), { text: 'Wants to open a web page\n> https://example.net/trees.json', whole: false, options: [] });
+  assert.equal(row('fetch-80'), 'Wants to open a web page: https://example.net/trees.json');
+});
+
+test('a page of the web in auto mode, whose No comes first and has more words: it is a question with two answers', () => {
+  const why = "Auto mode can't check actions in this session, so this one needs your approval";
+  for (const name of [...of('fetch-auto-mode'), ...of('fetch-auto-mode-helper')]) {
+    const lines = drawn(name); const p = read(lines); const who = /helper/.test(name) ? 'A helper wants to' : 'Wants to';
+    assert.deepEqual([p.question, p.unnumbered, p.note, labels(p.options), p.options.map((o) => o.selected)],
+      ['Do you want to allow Claude to fetch this content?', true, why, ['No, and tell Claude what to do differently', 'Yes'], [true, false]], name);
+    assert.ok(permhook.wantsLeave(p) && !permhook.permits(p), name);
+    assert.deepEqual(noticed(name), { text: `${who} open a web page\n> https://example.com/trees\n${why}`, whole: false, options: [] }, name);
+    assert.equal(row(name), `${who} open a web page: https://example.com/trees`, name);
+    // The caret on the other answer, as when somebody chooses: the same question.
+    const other = lines.map((l) => l.replace('❯ No, and', '  No, and').replace(/^ {3}Yes$/, ' ❯ Yes'));
+    assert.deepEqual([detectPrompt(other, { shown: true }).shown, read(other).options[1].selected], [shown(name), true], name);
+  }
+  assert.equal(new Set(of('fetch-auto-mode').map(shown)).size, 1, 'at every width it is the same question');
+});
+
+test('a page whose address fits a row, but not behind its label, and stands in the next one', () => {
+  const why = "Auto mode can't check actions in this session, so this one needs your approval";
+  for (const [name, url] of [['fetch-address-alone-46', 'https://example.net/orchard/trees/all.json'], ['fetch-address-alone-80', `https://example.net/orchard/${'a'.repeat(40)}/all.json`]]) {
+    assert.ok(drawn(name).includes(' url:'), name);
+    assert.deepEqual([noticed(name).text, row(name)], [`Wants to open a web page\n> ${url}\n${why}`, `Wants to open a web page: ${url}`], name);
+  }
+});
+
+test('of a page of the web whose address is not to be made out nothing is said but that', () => {
+  const at = (...block) => { const wide = 60; const lines = ['─'.repeat(wide), ' Fetch', ' Claude wants to fetch content from example.net', '', '╌'.repeat(wide), ...block, '╌'.repeat(wide), '', ' Do you want to allow Claude to fetch this content?',
+    ' ❯ No, and tell Claude what to do differently', '   Yes', '', ' enter to confirm · esc to cancel']; return paneNotice(read(lines), lines).text; };
+  const long = `https://example.net/${'trees/'.repeat(14)}all.json`;
+  assert.equal(at(` url: ${long.slice(0, 53)}`, ` ${long.slice(53)}`, ' prompt: Which trees are there?'), `Wants to open a web page\n> ${long}`, 'an address in two rows is one');
+  assert.equal(at(' url: https://example.net/trees', ' prompt:', ` ${long.slice(0, 50)}`, ' is the old one'), 'Wants to open a web page\n> https://example.net/trees', 'and what is looked for may begin in the next row');
+  assert.match(at(' url: https://alex:plumtree99@example.net/trees', ' prompt: Which trees are there?'), /^Wants to open a web page\n> https:\/\/[^\n]*\n/);
+  assert.doesNotMatch(at(' url: https://alex:plumtree99@example.net/trees', ' prompt: Which trees are there?'), /plumtree99/);
+  for (const block of [[' url: https://example.net/a b', ' prompt: Which?'], [' url: https://example.net/trees'], [' prompt: Which?'], [' url: ', ' prompt: Which?'], [' see: https://example.net', ' prompt: Which?']]) {
+    assert.equal(at(...block), `Do you want to allow Claude to fetch this content?\n${UNSAID}`, block.join('|'));
   }
 });
 

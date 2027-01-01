@@ -1,0 +1,8 @@
+
+  [38;5;248mA different way to work with Claude: hand off a bigger task than you would chat through, and [39m
+  [38;5;248mClaude organizes it in the sections above so you know when it needs you.[39m
+
+[2m────────────────────────────────────────────────────────────────────────────────────────────────────
+[0m[38;5;248m❯[39m [7md[0m[38;5;248mescribe a task for a new session[39m
+[2m────────────────────────────────────────────────────────────────────────────────────────────────────
+[0m  [38;5;248menter to return · space to reply · ctrl+x to remove · ? for shortcuts[39m

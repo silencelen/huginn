@@ -39,7 +39,7 @@
 const fs = require('fs');
 const path = require('path');
 const { askTitle } = require('./pane');
-const { isDrawnAs, withoutEdge, answersFrom, isBareAnswer } = require('./drawn');
+const { isDrawnAs, withoutEdge, answersFrom, bareAnswer } = require('./drawn');
 
 const PERM_DIRNAME = '.perm';
 const ID_RE = /^[0-9]{6,25}-[0-9]{1,10}$/;
@@ -121,7 +121,7 @@ const indentOf = (s) => /^\s*/.exec(String(s))[0].length;
 function optionIndent(rows, first) {
   let min = Infinity;
   for (let i = first; i < rows.length; i++) {
-    if (OPTION_ROW_RE.test(rows[i]) || isBareAnswer(rows[i])) min = Math.min(min, indentOf(rows[i]));
+    if (OPTION_ROW_RE.test(rows[i]) || bareAnswer(rows, i)) min = Math.min(min, indentOf(rows[i]));
   }
   return Number.isFinite(min) ? min : 0;
 }
@@ -188,7 +188,7 @@ function permits(prompt) {
 }
 /** The same for one that is only looked at: the No of a page from the web has more words, and nobody is answered by that here. */
 const wantsLeave = (prompt) => permits(prompt)
-  || (prompt.options[0].label === 'Yes' && prompt.options.some((o) => o.label.startsWith('No, and tell Claude')));
+  || (prompt.options.some((o) => o.label.startsWith('No, and tell Claude')) && (prompt.unnumbered ? prompt.options.some((o) => o.label === 'Yes') : prompt.options[0].label === 'Yes'));
 
 /**
  * Is this request EXACTLY the dialog on screen?

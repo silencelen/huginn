@@ -10,7 +10,7 @@
 // against Claude Code v2.1.258 on a 200x50 pane.
 
 const { randomBytes } = require('node:crypto');
-const { stripAnsi, detectPrompt, detectTrustDialog, detectUnnumberedSelector, accountDialogUp, SPINNER_GLYPHS, boxTopRule } = require('./pane');
+const { stripAnsi, detectPrompt, detectTrustDialog, detectUnnumberedSelector, accountDialogUp, SPINNER_GLYPHS, SPINNER_NOW, boxTopRule } = require('./pane');
 const { overlayUp: sideOverlayUp } = require('./sidequestion');
 
 /**
@@ -656,6 +656,7 @@ const DIALOG_LOOKBACK = 20;
  * recognised the way `detectTrustDialog` recognises it: by its rows and its place.
  *
  *   - the unnumbered 2.1.296 dialog: `detectTrustDialog`'s structural match
+ *     (having no numbers does not make it one: auto mode's questions have none)
  *   - the numbered one: a live selector (`detectPrompt`: one caret, a contiguous
  *     run, nothing of the composer under it) whose rows are the trust rows
  *   - a layout neither reads: the dialog's own footer is the last thing on the
@@ -665,7 +666,6 @@ const DIALOG_LOOKBACK = 20;
  */
 function trustDialogUp(arr, plain, last, prompt) {
   const p = prompt === undefined ? detectPrompt(arr) : prompt;
-  if (p && p.unnumbered) return true;
   if (p && Array.isArray(p.options)) {
     const labels = p.options.map((o) => String(o.label || ''));
     if (labels.some((l) => /^No, exit$/i.test(l))
@@ -854,6 +854,119 @@ function boxDrawn(lines, before = null) {
   if (!box || box.bottom < 0) return false;
   const over = plain.slice(0, box.caret + 1);
   return !was.some((_, up) => over.every((l, i) => l === was[up + i]));
+}
+
+/**
+ * The transcript view (ctrl+o), by its one row under the last rule, and what that says: Claude `works` on under it, or a dialog `waits` there. Its keys may be
+ * shown in place of the row, which say neither; and in a very narrow window the end of its last word is in a row of its own. All above that is text, and may well
+ * be a dialog or a box. Or null.
+ */
+function transcriptView(lines) {
+  const rows = lines.map((l) => stripAnsi(String(l)).trim()).filter(Boolean);
+  const rule = rows.findLastIndex((l) => /^─{3}/.test(l));
+  const [row = '', end = '', ...more] = rule < 0 ? [] : rows.slice(rule + 1);
+  if (/^q\/ctrl\+o to exit\b/.test(row) && /^\? to close\b/.test(end)) return { works: false, waits: false };
+  if (more.length || (end && !(`${row}${end}`.endsWith('verbose') && /^\w{1,6}$/.test(end)))) return null;
+  if (/^dialog waiting\b/.test(row)) return { works: false, waits: true };
+  // As much of it as fits, behind what goes on, if that is said. A status line can say that it shows something, too.
+  const parts = row.split(' · ');
+  const view = parts.slice(0, 2).some((part) => {
+    const [said, cut] = part.split('…').map((t) => t.replace(/[\s·]+$/, ''));
+    return said === 'Showing detailed transcript' || (cut !== undefined && said.length > 3 && 'Showing detailed transcript'.startsWith(said));
+  });
+  return view ? { works: parts[0] === 'working', waits: false } : null;
+}
+
+/** What stands right under the box of the agents view; no row of a session's own says any of these first. */
+const AGENTS_KEYS_RE = /^\s*enter to (?:collapse|create|expand|open|return|save)\b/;
+/**
+ * What of Claude Code's has the keyboard, and is no question, so that a message typed there would not come to the session: the `transcript` view;
+ * a `helper`'s view, whose box writes to that helper; the `agents` view, whose box starts a new session; or another `panel`, with no box, by the key
+ * that closes it. Or null.
+ */
+function viewUp(lines) {
+  if (transcriptView(lines)) return 'transcript';
+  const plain = lines.map((l) => stripAnsi(String(l)).replace(/\s+$/, ''));
+  const last = plain.findLastIndex((l) => l !== '');
+  const box = composerBox(plain, last);
+  if (!box || box.bottom < 0) {
+    const [over = '', keys = ''] = plain.slice(0, last + 1).filter(Boolean).slice(-2);
+    if (/^\s*enter to open · space to /.test(keys)) return 'agents';
+    // In the last row, or begun in the one over it where the window is narrow.
+    const closes = /\besc to (?:cancel|clear|close|exit|go back|quit|return)\b/.exec(`${over} ${keys.trimStart()}`);
+    return closes && closes.index + closes[0].length > over.length ? 'panel' : null;
+  }
+  const under = plain.slice(box.bottom + 1, last + 1);
+  const words = plain[box.caret].replace(/^❯\s*/, '');
+  if (AGENTS_KEYS_RE.test(under.find(Boolean) || '') || words === 'describe a task for a new session') return 'agents';
+  // Its hint is drawn dim. In the list under the box the one that is shown is filled; and where a low window has no room for that, Escape stops a helper that
+  // is at work, and would interrupt the session.
+  const hint = /^Message @\S+…$/.test(words) && stripAnsi(stripGhost(lines[box.caret])).trim() === '❯';
+  return hint || listMark(under) === '◯' || under.some((l) => MODE_RE.test(l) && / · esc to stop\b/.test(l)) ? 'helper' : null;
+}
+
+/** The first row of the list of helpers under the box, which is the session itself. What does not fit is counted. */
+const LIST_RE = /^(?:❯| ) ([◯●⏺]) main(?:\s+[↑↓] \d+ more)?$/;
+/** A helper's row in it, with the time that it has taken; or how many are left out. */
+const HELPER_RE = /^(?:❯| ) [◯●⏺] \S.*\s\d+[dhms]\b|^\s+[↑↓] \d+ more$/;
+/** The row that says the mode, and which of vim's is on before that. */
+const MODE_RE = /^\s*(?:-- [A-Z ]+ -- )?[⏵⏴⏸⏹▶]{1,2}\s/;
+/** What stands over the list where it is not the mode: the keys for it. */
+const LIST_KEYS_RE = /\bto (?:select|stop|view)\b/;
+/**
+ * The mark of the session itself in the list of helpers, filled where its own conversation is the one that is shown; or null where no list is. A status line can
+ * read like a row of it, but the mode stands under that one and not over it. In a low window the helpers do not fit, and that first row is all there is.
+ */
+function listMark(under) {
+  const at = under.findLastIndex((l) => LIST_RE.test(l));
+  if (at < 0) return null;
+  const over = under.slice(0, at).findLast(Boolean) || '';
+  const behind = under.slice(at + 1).filter(Boolean);
+  if (behind.some((l) => MODE_RE.test(l))) return null;
+  return MODE_RE.test(over) || LIST_KEYS_RE.test(over) || (behind.length > 0 && behind.every((l) => HELPER_RE.test(l))) ? LIST_RE.exec(under[at])[1] : null;
+}
+
+/**
+ * Whether the message box stands there, and so nothing that asks in its place. Under it is nothing but rows of its own (promptBackAfterMs): over a
+ * question that nobody here can read may be the box of an earlier frame. And a row that says how to cancel, or two in a narrow window, is a
+ * dialog's: with Tab pressed that is not known for one, and the command it asks about may have a box drawn in it. A helper's box is as good for that;
+ * the one of the agents view says nothing of this session.
+ */
+function boxBack(lines) {
+  const after = promptBackAfterMs(lines);
+  return after !== null && (after === PROMPT_BACK_MS || statusAtEdge(lines)) && ['helper', null].includes(viewUp(lines))
+    && !/\b(?:esc|again) to cancel\b/i.test(underBox(lines).map((l) => l.trim()).filter(Boolean).slice(-6).join(' '));
+}
+
+/** The rows under the box that is read, or all. */
+function underBox(lines) {
+  const plain = lines.map((l) => stripAnsi(String(l)).replace(/\s+$/, ''));
+  const last = plain.findLastIndex((l) => l !== '');
+  const box = composerBox(plain, last);
+  return plain.slice(box && box.bottom >= 0 ? box.bottom + 1 : 0, last + 1);
+}
+
+/** Whether the box on these lines is that of an earlier frame: it is there whole, and what stands under it is not what stands under the live one. A `❯` alone, with no rules, says neither. */
+function boxPast(lines) {
+  const plain = lines.map((l) => stripAnsi(String(l)).replace(/\s+$/, ''));
+  const box = composerBox(plain, plain.findLastIndex((l) => l !== ''));
+  return !!box && box.bottom >= 0 && !boxBack(lines);
+}
+
+/** A rule, as over whatever else is drawn, or a row of the conversation. */
+const NO_STATUS_RE = new RegExp(`^(?:[─━═▔╌┄]{3}|[●⏺❯>${SPINNER_NOW}] )`);
+
+/**
+ * Whether the rows at the edge under a box that is read are its status line's, which can be set to begin there (`"padding": -2`), or the one that is chosen
+ * in the list of helpers, which begins with the session itself.
+ */
+function statusAtEdge(lines) {
+  const plain = lines.map((l) => stripAnsi(String(l)).replace(/\s+$/, ''));
+  const last = plain.findLastIndex((l) => l !== '');
+  const box = composerBox(plain, last);
+  const under = box ? plain.slice(box.bottom + 1, last + 1) : [];
+  const list = listMark(under) !== null;
+  return !!box && !under.some((l) => NO_STATUS_RE.test(l) && !(list && /^❯ [◯●⏺] \S/.test(l)));
 }
 
 /**
@@ -1930,7 +2043,7 @@ function enterRefusal(lines, text, { hadComposer = false, shell = false } = {}) 
   if (paneBlocks(why)) {
     return { blockedBy: why === 'trust' ? 'trust' : 'modal', why: 'a dialog opened before the Enter' };
   }
-  if (hadComposer && c === null) {
+  if (hadComposer && (c === null || viewUp(arr))) {
     return { blockedBy: 'modal', why: 'the composer was replaced by something with no caret' };
   }
   // ⚠ A SHELL ENTRY PRESSES ENTER ONLY ONTO EXACTLY ITS OWN COMMAND (security
@@ -2589,14 +2702,16 @@ const ATTENTION_HOLD_MAX_MS = QUEUE_MAX_WAIT_MS;
  * Held, but not on the state file's word alone. `composerEmpty === true` means
  * the pane has drawn a composer holding nothing — which no live selector does
  * (every committed dialog capture reads `false` or `null`) — and that is proof
- * enough that the question is gone whatever the state file still says. Plus a
- * ceiling, because a hold a person cannot see the end of is the same bug as a
- * message that vanishes.
+ * enough that the question is gone whatever the state file still says. So is
+ * the box itself, whatever it holds (`box`, see boxBack): Claude Code draws a
+ * suggestion or a hint in it while a command runs that was just allowed, and no
+ * hook tells of that answer. Plus a ceiling, because a hold a person cannot see
+ * the end of is the same bug as a message that vanishes.
  */
-function humanAttentionHold({ state, composerEmpty = null, waitedMs = 0,
+function humanAttentionHold({ state, composerEmpty = null, box = false, waitedMs = 0,
   maxMs = ATTENTION_HOLD_MAX_MS } = {}) {
   if (state !== 'hold') return false;
-  if (composerEmpty === true) return false;
+  if (composerEmpty === true || box === true) return false;
   const waited = Number(waitedMs);
   return !(Number.isFinite(waited) && waited >= maxMs);
 }
@@ -2842,6 +2957,9 @@ function intoDraftView(rec, max = 120) {
  * draft, or null. It deliberately outlives the queue struct — that is reaped the
  * moment the queue empties, which is the same moment the notice becomes worth
  * reading — so the caller passes it in separately.
+ *
+ * `view` is there only while the head waits for another view to be closed (viewUp):
+ * a `modal` like any other to whoever does not know it.
  */
 function typingSnapshot(q, nowMs = Date.now(), intoDraft = null) {
   const head = q && Array.isArray(q.entries) && q.entries.length ? q.entries[0] : null;
@@ -2850,6 +2968,7 @@ function typingSnapshot(q, nowMs = Date.now(), intoDraft = null) {
     delivering: !!(q && q.delivering),
     lastError: (q && q.lastError) || null,
     blockedBy: q && q.entries && q.entries.length ? (q.blockedBy || null) : null,
+    ...(head && q.blockedBy === 'modal' && q.inView ? { view: q.inView } : {}),
     waitedMs: head && head.at ? Math.max(0, nowMs - head.at) : 0,
     intoDraft: intoDraftView(intoDraft),
     serverTime: Math.floor(nowMs / 1000),
@@ -2877,7 +2996,7 @@ module.exports = {
   hasHumanUserRecord, kindOf, scanForHuman, scanForTurnStart, DELIVERY_SHOW_MAX_MS, promptSpelling,
   HUMAN_SCAN_MAX_BYTES,
   promptBackAfterMs, PROMPT_BACK_MS, PROMPT_BACK_UNSURE_MS, liveBox, oldBoxOver, rowsUnderOldBox, codeFieldUp,
-  paneReadyForInput, paneBlocks, dialogAsks, composerDrawn, boxDrawn, composerShellMode, unreadShellBox, unreadTop, workingRowShows, shellPrompt, shellPromptRow, atShellPrompt, asEnterLeftItMs, startsClaude,
+  paneReadyForInput, paneBlocks, dialogAsks, composerDrawn, boxDrawn, boxBack, boxPast, transcriptView, viewUp, composerShellMode, unreadShellBox, unreadTop, workingRowShows, shellPrompt, shellPromptRow, atShellPrompt, asEnterLeftItMs, startsClaude,
   startingUp, startingUnmarked, bufferName,
   releaseDecision, dropReason, dropMessage, dropLogLine, typingSnapshot, intoDraftView,
 };

@@ -61,20 +61,16 @@ const partOf = (lines) => crypto.createHash('sha256')
  * one that is not there as a whole; null, nothing.
  */
 function readScreen(lines) {
-  const rows = lines.map((l) => String(l).trim()).filter(Boolean);
-  const last = rows.at(-1) || '';
-  // The transcript view (ctrl+o) says itself what waits behind it. All else in it is text, and may well be a dialog or a box.
-  if (/^dialog waiting\b/.test(last)) return BEHIND;
-  const view = /^(?:([^·]+) · )?Show(?:ing\b|\w*…)/.exec(last);
-  if (view) return view[1] === 'working' ? OVER : null;
+  // The transcript view says itself what waits behind it.
+  const view = typing.transcriptView(lines);
+  if (view) return view.waits ? BEHIND : view.works ? OVER : null;
   let prompt = null;
   try { prompt = detectPrompt(lines, { shown: true }); } catch { /* unreadable */ }
   if (prompt) {
     const { shown = null, line: { place = null, counted = false } = {} } = prompt;
     return permhook.wantsLeave(prompt) ? { shown, place, counted, part: shown ? null : partOf(lines) } : null;
   }
-  // With Tab pressed it is not known for a dialog, and the command that it asks about may have a box drawn in it.
-  return typing.boxDrawn(lines) && !rows.slice(-6).some((l) => /\b(?:esc|again) to cancel\b/i.test(l)) ? OVER : null;
+  return typing.boxBack(lines) ? OVER : null;
 }
 
 const since = (ms) => ({ stateSince: Math.floor(ms / 1000), stateSinceMs: ms });

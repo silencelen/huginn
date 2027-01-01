@@ -1,7 +1,6 @@
 'use strict';
 // Made-up sessions of a chosen size, another instance of lib/sessiongraph (as after
 // a restart), and what of the files it read. For the cold walk and kept map tests.
-const { after } = require('node:test');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -25,7 +24,9 @@ function freshLib(env = {}) {
 const free = freshLib({ HUGINN_APPD_COLDWALK_MIN: 2 ** 40 });
 
 const scratch = [];
-after(() => { for (const d of scratch) fs.rmSync(d, { recursive: true, force: true }); });
+// ⚠ AS THE PROCESS ENDS, and not in an `after` of its own: this file is loaded first, so that ran before the one in which a test stops its server, which still wrote
+// into the folder. Once it could not be emptied, the test's own `after` was left out too, and its server and its file stood until the time ran out.
+process.on('exit', () => { for (const d of scratch) fs.rmSync(d, { recursive: true, force: true }); });
 const tmp = (name) => { const d = fs.mkdtempSync(path.join(os.tmpdir(), `${name}-`)); scratch.push(d); return d; };
 const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
 

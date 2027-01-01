@@ -12,6 +12,8 @@
 const KILL_STABLE_MS = 3000;   // idle must hold this long before we kill
 const ARM_TIMEOUT_MS = 60_000; // phrase never started a run -> give up, untouched
 const TTL_MS = 6 * 60 * 60 * 1000; // absolute backstop
+// Claude Code says that somebody is needed once a question has stood for six seconds: so long, and a little, a screen holds the end up that nobody here can read.
+const UNREAD_MS = 8_000;
 
 /**
  * Fresh pending record, taken the moment a soft end is armed.
@@ -89,6 +91,7 @@ function stepSoftEnd(pending, state, nowMs, who = null) {
     const wasArmed = p.armed;
     p.armed = true;
     p.idleSince = null;
+    p.unreadSince = null;   // what is on its screen next is something else
     return { pending: p, action: wasArmed ? 'wait' : 'arm' };
   }
 
@@ -111,4 +114,14 @@ function stepSoftEnd(pending, state, nowMs, who = null) {
   return { pending: p, action: 'wait' };
 }
 
-module.exports = { createPending, stepSoftEnd, KILL_STABLE_MS, ARM_TIMEOUT_MS, TTL_MS };
+/**
+ * Is [pending], which has settled, not to be ended yet for what its screen [shows]? `asks`: a question, or whatever else has the keyboard there, though
+ * no hook may have said so. `free`: nothing does. Anything else: that cannot be seen.
+ */
+function screenHolds(pending, shows, nowMs) {
+  const unread = shows !== 'asks' && shows !== 'free';
+  pending.unreadSince = unread ? pending.unreadSince ?? nowMs : null;
+  return shows === 'asks' || (unread && nowMs - pending.unreadSince < UNREAD_MS);
+}
+
+module.exports = { createPending, stepSoftEnd, screenHolds, KILL_STABLE_MS, ARM_TIMEOUT_MS, TTL_MS, UNREAD_MS };

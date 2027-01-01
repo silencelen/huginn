@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { book, readScreen } = require('../lib/stillasks');
+const typing = require('../lib/typing');
 
 const RULE = '─'.repeat(60);
 const DASH = '╌'.repeat(60);
@@ -580,4 +581,13 @@ test('in no capture of a dialog is the message box read, and in those without on
   assert.ok(files.length > 60, `${files.length}`);
   // In these there is no dialog but the box, once with a long message in it.
   assert.deepEqual(over.map((f) => f.replace('.txt', '')).sort(), ['ask-preview-80', 'autoupdate-banner-tip-110', 'fast-mode-unavailable-80', 'statusline-background-80', 'statusline-manual-80']);
+});
+
+test('a question without numbers is not taken for the one whether to trust a folder: a message that waits for its answer says so, and what follows it does not wait for a new prompt', () => {
+  const dir = path.join(__dirname, 'fixtures', 'prompts');
+  const why = (f) => typing.paneReadyForInput(fs.readFileSync(path.join(dir, f), 'utf8').replace(/\n$/, '').split('\n')).why;
+  const asks = fs.readdirSync(path.join(dir, 'asks-2.1.355')).filter((f) => /^bash-auto-mode/.test(f));
+  assert.ok(asks.length >= 4, `${asks}`);
+  for (const f of asks) assert.equal(why(path.join('asks-2.1.355', f)), 'modal', f);
+  for (const f of fs.readdirSync(dir).filter((f) => /^trust-dialog/.test(f))) assert.equal(why(f), 'trust', f);
 });

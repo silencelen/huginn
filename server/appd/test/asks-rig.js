@@ -109,7 +109,7 @@ function rig(label, extraEnv = {}) {
     s.draw = (to) => { fs.writeFileSync(`${s.frame}.new`, to.join('\n')); fs.renameSync(`${s.frame}.new`, s.frame); };
     /** Draws [to] and comes back once the pane shows it, all of it and nothing else. */
     s.shows = (to) => {
-      const plain = (rows) => rows.map((l) => l.trimEnd()).join('\n').trim();
+      const plain = (rows) => rows.map((l) => l.replace(/\u001b\[[0-9;]*m/g, '').trimEnd()).join('\n').trim();
       s.draw(to);
       untilDrawn(sock, name, { test: (screen) => plain(screen.split('\n')) === plain(to) });
     };

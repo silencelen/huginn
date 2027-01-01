@@ -107,6 +107,9 @@ const MODEL_CARDS = [
   { card: 'opus-5-5', match: /opus-5-[56](?:[-@]\d{8})?(?:\[1m\])?$/, input: 4.00, output: 20.00, cacheRead: 0.05 },
   // Claude Sonnet 5.5 and 5.6: $2/$10, and cache reads at 5 % ($0.10).
   { card: 'sonnet-5-5', match: /sonnet-5-[56](?:[-@]\d{8})?(?:\[1m\])?$/, input: 2.00, output: 10.00, cacheRead: 0.05 },
+  // Claude Sonnet 5: $2/$10 as at its launch. It was announced to rise to the family's
+  // $3/$15 on 2026-09-01, and did not. It reads cache at the family's tenth.
+  { card: 'sonnet-5', match: /sonnet-5(?:[-@]\d{8})?(?:\[1m\])?$/, input: 2.00, output: 10.00 },
   { card: 'fable-5-1', match: /(?:fable|mythos)-5-1(?:[-@]\d{8})?(?:\[1m\])?$/, input: 10.00, output: 50.00, cacheRead: 0.025 },
   // Claude Fable 5.2 / Mythos 5.2 (2026-11-09): $8/$40, reads cache at 2.5 % ($0.20).
   { card: 'fable-5-2', match: /(?:fable|mythos)-5-2(?:[-@]\d{8})?(?:\[1m\])?$/, input: 8.00, output: 40.00, cacheRead: 0.025 },
@@ -123,14 +126,14 @@ function cardFor(modelId) {
 }
 
 /**
- * Windows in which ONE model billed at something other than its family's card.
+ * Windows in which ONE model billed at something other than it does now.
  *
- * Claude Sonnet 5 launched on an introductory rate — $2/$10 per MTok against the
- * $3/$15 sticker — through 2026-08-31. Every token spent while that was open was
- * spent at it, so this is not a patch that expires when the window does: a
- * session from August, priced next March, still bills what August cost.
+ * None at present. When a price changes, the card takes the new one and the old one
+ * is entered here: `{ era, match, endsBefore, input, output }`. Every token spent
+ * while that was open was spent at it, so this is not a patch that expires when the
+ * window does: a session from August, priced next March, still bills what August cost.
  *
- * `endsBefore` is the first instant at the sticker rate, in UTC — "through
+ * `endsBefore` is the first instant at the new rate, in UTC — "through
  * 2026-08-31" is a date, and a date ends where the next one begins. ⚠ UTC IS AN
  * ASSUMPTION: a transcript timestamp is an absolute instant, but the published
  * window is a calendar date with no zone attached, so the boundary is placed at
@@ -146,15 +149,7 @@ function cardFor(modelId) {
  * family card, which is the same thing that happens to any id this file has not
  * been taught — and, like the table above, it goes stale silently.
  */
-const RATE_ERAS = [
-  {
-    era: 'sonnet-5-intro',
-    match: /sonnet-5(?:[-@]\d{8})?$/,
-    endsBefore: Date.parse('2026-09-01T00:00:00Z') / 1000,
-    input: 2.00,
-    output: 10.00,
-  },
-];
+const RATE_ERAS = [];
 
 /** era id -> its rate card, derived exactly as a family's is. */
 const ERA_RATES = Object.fromEntries(RATE_ERAS.map((e) => [e.era, rateCard(e.input, e.output)]));
@@ -331,6 +326,6 @@ function priceTokens(byModel) {
 
 module.exports = {
   matchFamily, priceTokens, bucketKey, ofPrompt, splitKey, cardFor,
-  RATES, ERA_RATES, RATE_ERAS, MODEL_CARDS, CARD_RATES,
+  rateCard, RATES, ERA_RATES, RATE_ERAS, MODEL_CARDS, CARD_RATES,
   CACHE_READ, CACHE_WRITE_5M, CACHE_WRITE_1H,
 };

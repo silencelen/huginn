@@ -88,9 +88,13 @@ before(async () => {
   await start();
 });
 
+/** A time zone in which it is noon now. Its buddy would sleep by night, and be glad while there are fireworks, whatever else there is. */
+const noon = () => { const ahead = 12 - new Date().getUTCHours(); return `Etc/GMT${ahead ? `${ahead > 0 ? '-' : '+'}${Math.abs(ahead)}` : ''}`; };
+
 const launch = () => spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], {
   env: {
     ...process.env,
+    TZ: noon(),
     HUGINN_APPD_PORT: String(PORT),
     HUGINN_APPD_BIND: '127.0.0.1',
     HUGINN_APPD_CLAUDE_DIR: path.join(tmp, 'claude'),

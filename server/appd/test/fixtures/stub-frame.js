@@ -2,7 +2,8 @@
 // A pane that draws the rows of the file FRAME, again whenever that changes. Where they have a prompt box (`❯ ` alone on its
 // row, under a rule) it takes text as Claude Code's does: what is typed or pasted stands in the box, Enter lets go of it, and each
 // message that went this way is one line of JSON in the file KEYS. Where they have none, what is typed is swallowed, as a dialog
-// does, and written to `KEYS.other`: a sign-in would take it for its code, and a shell would run it.
+// does, and written to `KEYS.other`: a sign-in would take it for its code, and a shell would run it. A box may have a suggestion in it, drawn dim
+// (`❯ \u001b[2m…\u001b[22m`), as Claude Code's has: that goes with the first letter.
 //
 // Knobs (env): TITLE       what the process is called (`claude`, `ssh`)
 //              TRANSCRIPT  a file: each message that went is written down there, as Claude Code does it
@@ -16,10 +17,10 @@ let rows = [];
 let box = '';
 let was = null;
 // Where a shell's prompt is under the box, that one is an old picture, and the shell has the cursor.
-const boxRow = () => (/^\S.*[$~] $|^ +~ % $/.test(rows.at(-1)) ? -1 : rows.findIndex((r, i) => /^❯ ?$/.test(r) && /^─/.test(rows[i - 1] || '')));
+const boxRow = () => (/^\S.*[$~] $|^ +~ % $/.test(rows.at(-1)) ? -1 : rows.findIndex((r, i) => /^❯ ?(?:\u001b\[2m[^\u001b]*\u001b\[22m)?$/.test(r) && /^─/.test(rows[i - 1] || '')));
 function draw() {
   const at = boxRow();
-  const shown = rows.map((r, i) => (i === at ? `❯ ${box.replace(/\n/g, '\r\n  ')}` : r));
+  const shown = rows.map((r, i) => (i === at && (box || !r.includes('\u001b')) ? `❯ ${box.replace(/\n/g, '\r\n  ')}` : r));
   const up = at < 0 ? '' : `\u001b[${rows.length - 1 - at}A\r\u001b[${2 + (box.split('\n').pop() || '').length}C`;
   process.stdout.write(`\u001b[?2004h\u001b[H\u001b[2J${shown.join('\r\n')}${up}`);
 }

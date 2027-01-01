@@ -7,7 +7,7 @@ const { familyOf } = require('./models');
 
 /** The letters of the fingerprint an answer is bound to, and of what goes into it. */
 const PRINT = 32;
-const { columnsOf, sentenceOf, titleOf, answersFrom, isBareAnswer } = require('./drawn');
+const { columnsOf, sentenceOf, titleOf, answersFrom, bareAnswer } = require('./drawn');
 const { hidesAcross, HIDDEN } = require('./secrets');
 
 /**
@@ -74,6 +74,8 @@ const STATUS_RE = /^\s*\[[^\]]+\]\s+\S/;                // '[andrev] Opus 5 · m
 // is built from it, and so are lib/typing's working-row patterns.
 const SPINNER_GLYPHS = '✢✦✧✳✴✶✷✸✹✺✻✼✽◴◵◶◷·∙∗*+';
 const SPINNER_RE = new RegExp(`^\\s*[${SPINNER_GLYPHS}]\\s`);
+/** Those of them that Claude Code 2.1 turns through. The others are older, and a status line of somebody's own may begin with one (`◷ 12:45`). */
+const SPINNER_NOW = '✢✳✶✻✽·∗*';
 // A terminal ANSWERING a query, typed into the composer because nothing was
 // reading the tty when the answer arrived. Captured live on 2026-08-26 from
 // /v1/sessions?preview=1, where a session's headline was:
@@ -825,8 +827,11 @@ function detectBarePermission(lines, { body = false, shown = false } = {}) {
   while (i >= 0 && !plain[i].trim()) i--;
   if (i < 0 || !/^\s.*\besc to cancel$/i.test(plain[i])) return null;
   const first = answersFrom(plain.slice(0, i));
-  if (first < 0 || !isBareAnswer(plain[first]) || plain.slice(first + 2, i).some((r) => r.trim() && !ABOVE_RE.test(r))) return null;
-  const rows = [first, first + 1];
+  const one = first < 0 ? null : bareAnswer(plain, first);
+  if (!one) return null;
+  const rows = [first, first + one.high];
+  const two = bareAnswer(plain, rows[1]);
+  if (plain.slice(rows[1] + two.high, i).some((r) => r.trim() && !ABOVE_RE.test(r))) return null;
   const shows = dialogBody(plain, first, rows);
   const over = shows.whole ? dialogTop(plain, first, Math.min(...rows.map((k) => indentOf(plain[k])))) : plain.slice(0, first).findLastIndex((r) => /^╌{10,}$/.test(r));
   if (over < 0) return null;
@@ -835,7 +840,10 @@ function detectBarePermission(lines, { body = false, shown = false } = {}) {
   const asked = { rows: plain.slice(from, first), text: sentenceOf(plain.slice(from, first), plain[over].trim().length - 2) };
   const question = asked.text;
   if (!BARE_ASKS_RE.test(question)) return null;
-  const options = rows.map((k, n) => ({ number: n + 1, label: plain[k].replace('❯', ' ').trim(), selected: plain[k].includes('❯') }));
+  const options = [one, two].map(({ row }, n) => ({ number: n + 1, label: row.replace('❯', ' ').trim(), selected: row.includes('❯') }));
+  // A page of the web is asked about with more words behind the No, and another last row. Over any other last row those words mean that
+  // Tab was pressed: somebody writes there.
+  if (options.some((o) => o.label !== 'Yes' && o.label !== 'No') && !/^\s*enter to confirm · esc to cancel$/i.test(plain[i])) return null;
   const bodyDigest = bodyDigestOf(shows.rows);
   return {
     question: question.slice(0, QUESTION_MAX), options, multiSelect: false, unnumbered: true, bodyDigest,
@@ -1848,7 +1856,7 @@ module.exports = {
   consentRecommended,
   sameConsent,
   parseModelPicker, modelPickerShown,
-  parseSpinner, parseStatusExtras, spinnerIsCompacting, SPINNER_RE, SPINNER_GLYPHS,
+  parseSpinner, parseStatusExtras, spinnerIsCompacting, SPINNER_RE, SPINNER_GLYPHS, SPINNER_NOW,
   extractLoginUrl, parseStatusLine, fastModeUnavailable, loginPaneState,
   parseBackgroundHint, exitDialog,
 };

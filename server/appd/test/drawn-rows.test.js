@@ -6,7 +6,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { columnsOf, rowsOf, sentenceOf, textOf, isDrawnAs, titleOf, answersFrom, isBareAnswer } = require('../lib/drawn');
+const { columnsOf, rowsOf, sentenceOf, textOf, isDrawnAs, titleOf, answersFrom, bareAnswer } = require('../lib/drawn');
 const { hideSecrets, HIDDEN } = require('../lib/secrets');
 
 const DRAWN = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'drawn-commands-2.1.355.json'), 'utf8'));
@@ -151,7 +151,14 @@ test('where the answers begin', () => {
   assert.equal(answersFrom([' Do you want to proceed?', ' ❯ No', '   Yes', '', ' tab to amend']), 1);
   assert.equal(answersFrom([' 1. one', ' ❯ No', ' ❯ Yes']), 0, 'two carets are no pair of answers');
   assert.equal(answersFrom(['nothing', 'here']), -1);
-  assert.deepEqual([' ❯ No', '   Yes', '❯ No', '   Yes, and more'].map(isBareAnswer), [true, true, false, false]);
+  const high = (...rows) => (bareAnswer(rows, 0) || {}).high || 0;
+  assert.deepEqual([' ❯ No', '   Yes', '❯ No', '   Yes, and more'].map((r) => high(r)), [1, 1, 0, 0]);
+  // The longer No, as a window of 34 to 45 columns breaks it: with a blank at the end of its first row.
+  const no = [' ❯ No, and tell Claude what to do ', '   differently'];
+  assert.deepEqual(bareAnswer(no, 0), { row: ' ❯ No, and tell Claude what to do differently', high: 2 });
+  assert.equal(answersFrom([' Do you want to allow Claude to fetch this', ' content?', ...no, '   Yes', '', ' enter to confirm']), 2);
+  assert.equal(answersFrom([' content?', '   No, and tell Claude what to do', '   differently', ' ❯ Yes']), 1);
+  for (const rows of [[no[0], ' differently'], [no[0], '   otherwise'], [no[0]], [' ❯ No,', '   Yes'], ['   differently', '   Yes']]) assert.equal(high(...rows), 0, rows.join('|'));
 });
 
 test('a password in the row after a backslash is one', () => {

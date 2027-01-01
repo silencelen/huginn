@@ -554,10 +554,13 @@ function paneNotice(prompt, lines, requests = []) {
   // The command itself, where one of those that wait is the very one that stands there; or else what can be read of it.
   const known = requests.map((r) => ({ ...r, tool: r.tool || r.toolName, toolName: r.toolName || r.tool })).filter((r) => permhook.matchesPrompt(r, prompt, region, { sure: true }));
   const same = known.length > 0 && known.every((r) => r.input.command === known[0].input.command);
-  const said = same ? askwords.notice({ ...known[0], agentId: (askwords.dialogOf(region) || {}).helper }, prompt)
-    : askwords.dialogNotice(region, permhook.dialogCommandBlock(region), prompt);
+  const block = permhook.dialogCommandBlock(region);
+  const said = same ? askwords.notice({ ...known[0], agentId: (askwords.dialogOf(region) || {}).helper }, prompt) : askwords.dialogNotice(region, block, prompt);
   // There is more to a command than its dialog draws, or it is drawn in another order than it is in.
   if (said && said.whole && !same && prompt.bodyCut) return cutShort(said.text);
+  // Which page it is, and no answers: that is decided in the app, where what is looked for there can be read.
+  const page = askwords.dialogPage(region, block);
+  if (page) return { text: askwords.notice(page, prompt).text, whole: false, options: [] };
   const it = said || askwords.dialogFile(region, prompt);
   if (it) return it.whole && !yesAndNo(options) ? cutShort(it.text) : { ...it, options: it.whole ? options : [] };
   const asks = askwords.row((askwords.dialogOf(region) || prompt).asks || prompt.question || '');
@@ -568,8 +571,11 @@ function paneLine(prompt, lines) {
   if (isPlanPrompt(prompt)) return PLAN_READY;
   const region = permhook.dialogRegion(lines);
   if ((prompt.asks || permhook.drawsAskRows(prompt)) && askwords.asksWithSecret(region)) return askwords.SECRET;
+  const block = permhook.dialogCommandBlock(region);
+  const page = askwords.dialogPage(region, block);
+  if (page) return askwords.line(page);
   const file = askwords.dialogFile(region) && askwords.dialogOf(region).asks;
-  return askwords.dialogLine(region, permhook.dialogCommandBlock(region), prompt) || askwords.row(file || prompt.question);
+  return askwords.dialogLine(region, block, prompt) || askwords.row(file || prompt.question);
 }
 
 /** What noticeOf says, in one line. */

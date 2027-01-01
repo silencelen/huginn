@@ -1,0 +1,40 @@
+
+[38;5;174m ▐[48;5;16m▛███▛█[39m[49m   [1mClaude Code[0m [38;5;248mv2.1.355[39m
+[38;5;174m▝▜[48;5;16m█████[49m█▀[39m  [38;5;248mOpus 5.6 · API Usage Billing[39m
+[38;5;174m ▝▝   ▝▝ [39m  [38;5;248m/srv/orchard[39m
+
+
+[38;5;248m[48;5;236m❯ [38;5;231mGO-ON please[39m
+
+[38;5;231m[49m●[39m Done.
+
+[38;5;248m✻[39m [38;5;248mCrunched for 0s · done 9:25 PM[39m
+
+[38;5;248m[48;5;236m❯[39m [38;5;231m/plugin[39m
+
+[38;5;248m❯[39m [38;5;231m/add-dir[39m
+[38;5;248m[49m  ⎿  [39mDid not add a working directory.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  [1mExport conversation[0m
+
+  [38;5;153m❯[39m [38;5;153mCopy to clipboard[39m  [38;5;248mCopy the conversation to your system clipboard[39m
+    Save to file       [38;5;248mSave the conversation to a file in the current directory[39m
+
+  [38;5;248m↑/↓ to navigate · enter to select · esc to cancel[39m

@@ -1,0 +1,42 @@
+[38;5;248m[49m●[39m [1mFetch[0m(https://example.com/trees)
+
+[38;5;220m∷[39m [3m[38;5;248mAuto mode can't check actions in [0m
+  [3m[38;5;248mthis session. Its safety check runs[0m
+  [3m[38;5;248mon the server, and your requests [0m
+  [3m[38;5;248mgo through 127.0.0.1:41925, which [0m
+  [3m[38;5;248mdoesn't pass it through. Actions [0m
+  [3m[38;5;248mthat need the check now ask for [0m
+  [3m[38;5;248myour approval. To work without [0m
+  [3m[38;5;248mthese prompts, use another [0m
+  [3m[38;5;248mpermission mode (shift+tab to [0m
+  [3m[38;5;248mswitch). To use auto mode, use a [0m
+  [3m[38;5;248mClaude model and ask whoever runs [0m
+  [3m[38;5;248m127.0.0.1:41925 to pass Claude [0m
+  [3m[38;5;248mCode's server-side safety check [0m
+  [3m[38;5;248mthrough: https://code.claude.com/do[0m
+  [3m[38;5;248mcs/en/llm-gateway-protocol#feature-[0m
+  [3m[38;5;248mpass-through[0m
+
+
+
+[38;5;153m─────────────────────────────────────────────
+[39m [1m[38;5;153mFetch[0m
+ [38;5;248mClaude wants to fetch content from [39m
+ [38;5;248mexample.com[39m
+
+[38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+[39m url: https://example.com/trees
+ prompt: What trees stand there?
+[38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+[39m
+ [2m│[0m Auto mode can't check actions in this
+ [2m│[0m session, so this one needs your
+ [2m│[0m approval
+
+ Do you want to allow Claude to fetch this
+ content?
+ [38;5;153m❯[39m [38;5;153mNo, and tell Claude what to do [39m
+   [38;5;153mdifferently[39m
+   Yes
+
+ [38;5;248menter to confirm · esc to cancel[39m

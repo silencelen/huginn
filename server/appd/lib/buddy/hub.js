@@ -94,7 +94,7 @@ const LOOK_MAX_MS = 20_000;
 const LOOK_GAP_MS = F.FRESH_MS['work.running'];
 /** Looks of one kind of client closer together than this are one visit, which is told again this often while it lasts. */
 const VISIT_EVERY_MS = 5 * MINUTE;
-/** A new work is waited for on disk this long before its treat is called done. */
+/** What has to be on the disk first is waited for this long: before a call goes out, and before a treat is called done. */
 const SAVE_WAIT_MS = 5_000;
 /** Whoever has been there for so long at night stays, and it gets up for them. */
 const STAYS_MS = 5 * MINUTE;
@@ -239,10 +239,10 @@ function mendWorks(raw, spare, repairs) {
  * whole file of the two. And it waits until the file is saved: after a stop in between, a copy that is ahead looks as if the file had lost
  * something. If the file cannot be saved, the copy is written all the same: it is all there is then.
  */
-const besideIt = (file) => ({
+const besideIt = (file, saveWaitMs) => ({
   writeFile: (f, data, o) => fs.promises.writeFile(f, data, { ...o, flush: true }),
   rename: async (from, to) => {
-    await file.flush(SAVE_WAIT_MS);
+    await file.flush(saveWaitMs);
     await fs.promises.rename(from, to);
   },
 });
@@ -284,13 +284,14 @@ function withBuddy(d, field, called = []) {
  * @param o.town          town.js createTown(): which towns there are, and the weather in one; without it none can be set by its name
  * @param o.enabled       false: routes answer 404, nothing runs
  * @param o.serverZone    the zone this server is in, for a person whose client gave none
+ * @param o.saveWaitMs    how long what has to be on the disk first is waited for
  * @param o.uptime        ms that only ever go forward, for how long something lasted: a clock that is set
  *                        right after the start (a server without one of its own) is not a person coming back
  */
 function createHub({
   dataDir, talker, log = () => { }, now = Date.now, uptime = now,
   readPlan = () => null, planReady = () => true, planLooked = () => true, apiStatus = () => null, budgetsOver = () => 0, projectsDone = () => null, listSessions = null, readHost = null, readWork = null, town = null, enabled = true,
-  serverZone = Intl.DateTimeFormat().resolvedOptions().timeZone, lookMaxMs = LOOK_MAX_MS,
+  serverZone = Intl.DateTimeFormat().resolvedOptions().timeZone, lookMaxMs = LOOK_MAX_MS, saveWaitMs = SAVE_WAIT_MS,
 } = {}) {
   const root = path.join(dataDir, 'buddy');
   const feed = O.createBuffer({ log, uptime });
@@ -447,11 +448,11 @@ function createHub({
       return s;
     };
     works = open('works', made.value);
-    if (renew.works) worksCopy = open('works.backup', made.value, { fsp: besideIt(works) });
+    if (renew.works) worksCopy = open('works.backup', made.value, { fsp: besideIt(works, saveWaitMs) });
     diary = open('diary', written.value);
-    if (renew.diary) diaryCopy = open('diary.backup', written.value, { fsp: besideIt(diary) });
+    if (renew.diary) diaryCopy = open('diary.backup', written.value, { fsp: besideIt(diary, saveWaitMs) });
     store = open('state', state.value, { pretty: 1 });
-    if (renew.state) copy = open('state.backup', state.value, { pretty: 1, fsp: besideIt(store) });
+    if (renew.state) copy = open('state.backup', state.value, { pretty: 1, fsp: besideIt(store, saveWaitMs) });
     copied = copyKey(now());
     refresh();
     const m = S.living(get());
@@ -1466,7 +1467,7 @@ function createHub({
       set(S.tried(get(), mom.name, mom.key, tries + 1));
       goesOut = true;
       let saved = false;
-      try { saved = await store.savedThrough(store.generation(), SAVE_WAIT_MS); } finally { goesOut = false; }
+      try { saved = await store.savedThrough(store.generation(), saveWaitMs); } finally { goesOut = false; }
       if (!saved) stamp('unsaved');
       // Its egg hatched meanwhile, it was hushed, or something else is to pay for it now: nothing goes out.
       const st = get();
@@ -1530,7 +1531,7 @@ function createHub({
     const call = { ...callFor(st0, ctx, 'day', { day: factsFor(st0, day, now()) }), route: 'plan' };
     set(S.think(st0, day, null, now()));
     keepCopy(now());
-    const saved = await store.savedThrough(store.generation(), SAVE_WAIT_MS);
+    const saved = await store.savedThrough(store.generation(), saveWaitMs);
     // Its egg has hatched meanwhile: that day is over for both of them.
     if (saved && S.living(get()).generation !== generation) return;
     const r = saved ? await talker.say(call) : { ok: false, error: 'not saved' };
@@ -1597,7 +1598,7 @@ function createHub({
     // Until its call is out nobody else speaks.
     goesOut = true;
     let saved = false;
-    try { saved = await store.savedThrough(store.generation(), SAVE_WAIT_MS); } finally { goesOut = false; }
+    try { saved = await store.savedThrough(store.generation(), saveWaitMs); } finally { goesOut = false; }
     // Its egg has hatched meanwhile: there are other things to think of.
     const r = !saved ? { ok: false, error: 'not saved' } : S.living(get()).generation !== generation ? { ok: false, error: 'it has changed' } : await talker.say(call);
     const t = now();
@@ -1770,7 +1771,7 @@ function createHub({
     stamp('made');
     keepCopy(t);
     refresh(t);
-    const saved = await store.savedThrough(store.generation(), SAVE_WAIT_MS);
+    const saved = await store.savedThrough(store.generation(), saveWaitMs);
     // Not when its egg has hatched meanwhile, or it is no longer where it was to make that.
     const there = !out || (get().outing && get().outing.to === out && OUT.isOut(get().outing));
     if (saved && there && S.living(get()).generation === treat.generation && await cook(treat, ctx) !== NOT_OUT) return;
@@ -1824,7 +1825,7 @@ function createHub({
       setBoth(works, worksCopy, { ...w, seq: w.seq + 1, works: [...w.works, rec] });
       // On disk before its treat is called done: after a stop in between, the next start finds
       // the work and ends the treat with it (state.js endTreat), and nobody is told it failed.
-      await works.savedThrough(works.generation(), SAVE_WAIT_MS);
+      await works.savedThrough(works.generation(), saveWaitMs);
     } finally { saving = null; }
     // All of it is its maker's, also when the egg has hatched since: the child made nothing.
     const end = now();

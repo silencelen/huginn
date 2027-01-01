@@ -74,6 +74,8 @@ async function setup({ talker = fakeTalker(), dataDir = scratch(), start = T0, d
   const logs = [];
   const hub = createHub({
     dataDir, talker, now: () => clock, log: (l) => logs.push(l), serverZone: 'UTC',
+    // Longer than in the daemon: on a disk that stands still for a while it would leave out what these tests are about.
+    saveWaitMs: SLOW_DISK_MS,
     listSessions: async () => { looks.push(clock); return []; },
     ...more,
   });

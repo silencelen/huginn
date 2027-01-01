@@ -1,0 +1,34 @@
+
+[1mClaude Code[0m [38;5;248mv2.1.355[39m
+[38;5;248mNew sessions: Opus 5.6 · medium effort[39m
+[38;5;248m/srv/orchard[39m
+[38;5;248m1 awaiting input[39m
+
+  [38;5;248mYour session moved to the background · enter to [39m
+  [38;5;248mopen · esc to return · ctrl+c twice to exit and [39m
+  [38;5;248mkeep it running[39m
+
+  [1mNeeds input[0m
+  [38;5;248mSessions that have a question or need your [39m
+  [38;5;248mdecision land here[39m
+[38;5;153m❯[39m [38;5;220m✻[38;5;153m [1mGO-ON please[0m  [38;5;248mDone.[39m                           [38;5;248m5s
+
+[39m  [1mWorking[0m
+  [38;5;248mSessions at work, even after you exit. New ones [39m
+  [38;5;248mdefault to a git worktree[39m
+
+
+  [38;5;248mA different way to work with Claude: hand off a [39m
+  [38;5;248mbigger task than you would chat through, and [39m
+  [38;5;248mClaude organizes it in the sections above so you [39m
+  [38;5;248mknow when it needs you.[39m
+
+[2m────────────────────────────────────────────────────
+[0m[38;5;248m❯[39m [7md[0m[38;5;248mescribe a task for a new session[39m
+[2m────────────────────────────────────────────────────
+[0m  [38;5;248mctrl+r to rename[39m          [38;5;248mctrl+t to pin to top[39m
+  [38;5;248mctrl+f to find[39m            [38;5;248malt+1 to open[39m
+  [38;5;248malt+↑/↓ to jump groups[39m    [38;5;248mctrl+x to stop[39m
+  [38;5;248mctrl+s to switch views[39m    [38;5;248mesc to quit[39m
+  [38;5;248mctrl+j to add a line[39m      [38;5;248m? to close[39m
+  [38;5;248m@ to mention[39m

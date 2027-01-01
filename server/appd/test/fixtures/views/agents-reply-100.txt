@@ -1,0 +1,40 @@
+
+[38;5;174m ▐[48;5;16m▛███▛█[39m[49m   [1mClaude Code[0m [38;5;248mv2.1.355[39m
+[38;5;174m▝▜[48;5;16m█████[49m█▀[39m  [38;5;248mNew sessions: Opus 5.6 · medium effort · /srv/orchard[39m
+[38;5;174m ▝▝   ▝▝ [39m  [38;5;248m1 awaiting input[39m
+
+  [38;5;248mYour session moved to the background · enter to open · esc to return · ctrl+c twice to exit and [39m
+  [38;5;248mkeep it running[39m
+
+  [1mNeeds input[0m
+  [38;5;248mSessions that have a question or need your decision land here[39m
+[38;5;153m❯[39m [38;5;220m✻[38;5;153m [1mGO-ON please[0m  [38;5;248mDone.[39m                                                                           [38;5;248m2s
+
+[39m  [1mWorking[0m
+  [38;5;248mSessions at work, even after you exit. New ones default to a git worktree[39m
+
+  [1mCompleted[0m
+  [38;5;248mFinished sessions wait here for you to review[39m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+[2m╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
+│[0m [38;5;248msend a prompt to start[39m                                                                           [2m│
+│[0m   [38;5;220mwaiting 0s[39m                                                                                     [2m│
+│[0m                                                                                                  [2m│
+│[0m [38;5;248m❯[39m [7mr[0m[38;5;248meply[39m                                                                                          [2m│
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+[0m  [38;5;248menter to open · space to close · ctrl+x to remove[39m

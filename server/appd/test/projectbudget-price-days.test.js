@@ -13,7 +13,7 @@
 // transcript again, does use). Spend that did not happen (a rise), or hidden
 // spend (a cut), for the rest of the week.
 //
-// The table before the change is simulated by taking the real sonnet-5 era out
+// The table before the change is simulated by taking the era of a made-up model out
 // of RATE_ERAS for one look, then putting it back (the upgraded daemon). Real
 // files in a scratch folder; no daemon, no network.
 
@@ -28,7 +28,7 @@ const b = require('../lib/projectbudget');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'appd-checks3fix3-'));
 after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
-const MODEL = 'claude-sonnet-5';
+const { MODEL, ERA } = require('./fixtures/price-that-changed');
 let n = 0;
 function rec(at, output) {
   return `${JSON.stringify({
@@ -52,14 +52,14 @@ test('a price change the daemon learns mid-week prices the week\'s earlier token
   fs.mkdirSync(dir, { recursive: true });
   const c = { key: 'sid-price', file: path.join(dir, 'sid-price.jsonl') };
   const W0 = Date.parse('2026-08-28T00:00:00Z');
-  const spent = Date.parse('2026-08-30T12:00:00Z');   // before the sonnet-5 change of 2026-09-01
+  const spent = Date.parse('2026-08-30T12:00:00Z');   // before the change of 2026-09-01
   fs.writeFileSync(c.file, '');
   let s = await lookAt(null, c, W0);
   fs.appendFileSync(c.file, rec(spent, 1_000_000));
 
-  // The daemon before the change was in its table: no era for sonnet-5.
-  const at = pricing.RATE_ERAS.findIndex((e) => e.era === 'sonnet-5-intro');
-  assert.ok(at >= 0, 'the real era is in the table');
+  // The daemon before the change was in its table: no era for this model.
+  const at = pricing.RATE_ERAS.findIndex((e) => e.era === ERA);
+  assert.ok(at >= 0, 'the era is in the table');
   const [era] = pricing.RATE_ERAS.splice(at, 1);
   try {
     s = await lookAt(s.ledger, c, spent + 3600_000);
@@ -70,7 +70,7 @@ test('a price change the daemon learns mid-week prices the week\'s earlier token
 
   // What the table in force says those tokens cost (the dashboard's own keying).
   const want = pricing.priceTokens({ [pricing.bucketKey(MODEL, Math.floor(spent / 1000))]: { output: 1_000_000 } }).usd;
-  assert.equal(want, 10, 'sonnet-5 output before 2026-09-01 is $10 per million');
+  assert.equal(want, 10, 'its output before 2026-09-01 is $10 per million');
   assert.equal(s.spentUsd, want, 'the week\'s spend at the current table');
 });
 
@@ -104,12 +104,12 @@ test('an era taken out of the table after the read is not kept by the ledger: th
   fs.appendFileSync(c.file, call(spent, 1_000_000));
   s = await lookAt(s.ledger, c, spent + 3600_000);   // read with the era in the table
   assert.equal(s.spentUsd, 10);
-  const at = pricing.RATE_ERAS.findIndex((e) => e.era === 'sonnet-5-intro');
+  const at = pricing.RATE_ERAS.findIndex((e) => e.era === ERA);
   const [era] = pricing.RATE_ERAS.splice(at, 1);
   try {
     s = await lookAt(s.ledger, c, spent + 7200_000);
     const want = pricing.priceTokens({ [pricing.bucketKey(MODEL, Math.floor(spent / 1000))]: { output: 1_000_000 } }).usd;
-    assert.equal(want, 15, 'with no era, sonnet-5 output is the card\'s $15 per million');
+    assert.equal(want, 15, 'with no era, its output is the card\'s $15 per million');
     assert.equal(s.spentUsd, want);
   } finally {
     pricing.RATE_ERAS.splice(at, 0, era);

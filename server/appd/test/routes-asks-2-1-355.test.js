@@ -38,6 +38,23 @@ test('an answer given the moment the question is there reaches it, by number and
   }
 });
 
+test('a page of the web in auto mode: its session says which one, and it is answered by the caret', async () => {
+  const PAGE = ['No, and tell Claude what to do differently', 'Yes'];
+  const rows = [RULE, ' Fetch', ' Claude wants to fetch content from example.net', '', DASH, ' url: https://example.net/trees.json', ' prompt: Which trees are there?', DASH, '', ` ${WHY}`, '',
+    ' Do you want to allow Claude to fetch this content?'];
+  for (const option of [1, 2]) {
+    const s = await R.session([], { asks: [{ rows, options: PAGE, numbers: false, foot: ' enter to confirm · esc to cancel' }] });
+    const p = await comes(s);
+    assert.deepEqual([p.question, p.options.map((o) => o.label), p.unnumbered, p.note], ['Do you want to allow Claude to fetch this content?', PAGE, true, WHY]);
+    const row = async () => (await R.api('/v1/sessions?preview=1')).body.sessions.find((x) => x.name === s.name);
+    assert.equal((await R.until('its row', async () => { const it = await row(); return it && it.asks && it; })).asks.text, 'Wants to open a web page: https://example.net/trees.json');
+    const r = await answer(s, p, option);
+    assert.deepEqual([r.status, r.body.via], [200, 'arrows'], r.text);
+    await R.until('the answer', () => s.typed().length);
+    assert.deepEqual(s.typed(), [[0, PAGE[option - 1]]]);
+  }
+});
+
 test('the same command asked for twice, one behind the other: the second is another question, and gets an answer of its own at once', async () => {
   const s = await R.session([], { asks: [
     { rows: over('touch probe.txt', { count: '1 of 2' }), options: YES }, { rows: over('touch probe.txt', { count: '2 of 3' }), options: YES }] });

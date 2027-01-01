@@ -26,7 +26,7 @@
 //
 // ⚠ EVERY TIMESTAMP HERE IS MILLISECONDS, WITHOUT EXCEPTION — `now`,
 // `lastSwitchAt`, `lastLadderAt`, `lastResumeAt`, `ladder.at`, `headsUpAt`,
-// `nativeSwitch.seenAt`, `humanSetModelAt`, `readAt`, the reset events (`at` AND
+// `nativeSwitch.seenAt`, `humanSetModelAt`, `movedAt`, `readAt`, the reset events (`at` AND
 // `seenAt`), the sentinels' `since`, the held rows' `since`, and `serverTime` on
 // `/v1/headroom`. `headroom.json` stores them the same way. The daemon's other
 // stores use epoch SECONDS and mixing the two silently turns a 30-minute

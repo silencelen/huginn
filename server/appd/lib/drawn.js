@@ -192,16 +192,27 @@ function titleOf(rows) {
 }
 
 const FIRST_RE = /^\s*(?:❯\s*)?1\.\s/;
-const BARE_RE = /^\s+(?:❯ )?(?:Yes|No)$/;
-/** Is this an answer of a permission that has no numbers (lib/pane.js detectBarePermission)? */
-const isBareAnswer = (row) => BARE_RE.test(String(row));
+const BARE_RE = /^\s+(?:❯ )?(?:Yes|No(?:, and tell Claude what to do differently)?)$/;
+/**
+ * The answer of a permission without numbers (lib/pane.js detectBarePermission) that begins in `rows[at]`, as one row, and how many rows it takes; null where
+ * none does. The No of a page of the web has more words, which a narrow window breaks.
+ */
+function bareAnswer(rows, at) {
+  const row = String(rows[at]).trimEnd();
+  if (BARE_RE.test(row)) return { row, high: 1 };
+  const rest = /^ {3}(\S.*)$/.exec(String(rows[at + 1] ?? '').trimEnd());
+  const both = rest && `${row} ${rest[1]}`;
+  return both && BARE_RE.test(both) ? { row: both, high: 2 } : null;
+}
 /** Where the answers of the lowest dialog in `rows` begin: at its `1.`, or at the upper of the two that have no numbers; -1 where there is none. */
 function answersFrom(rows) {
   for (let i = rows.length - 1; i >= 0; i--) {
     if (FIRST_RE.test(rows[i])) return i;
-    if (i > 0 && isBareAnswer(rows[i]) && isBareAnswer(rows[i - 1]) && `${rows[i - 1]}${rows[i]}`.split('❯').length === 2) return i - 1;
+    const one = bareAnswer(rows, i);
+    const two = one && bareAnswer(rows, i + one.high);
+    if (two && `${one.row}${two.row}`.split('❯').length === 2) return i;
   }
   return -1;
 }
 
-module.exports = { columnsOf, rowsOf, sentenceOf, withoutEdge, textOf, isDrawnAs, titleOf, answersFrom, isBareAnswer };
+module.exports = { columnsOf, rowsOf, sentenceOf, withoutEdge, textOf, isDrawnAs, titleOf, answersFrom, bareAnswer };

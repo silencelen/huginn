@@ -196,6 +196,19 @@ function dialogNotice(region, block, { removes = false, waitsUntil, note } = {})
   return { text: [wants(read, { removes }), noteRow(note, removes).row, SECRET, waits(waitsUntil)].filter(Boolean).join('\n'), whole: false };
 }
 
+/**
+ * A dialog about a page of the web as the request it is for, from the `block` between its rules: its address, which has no blank and so is one word
+ * up to the row that says what is looked for there. `url:` stands alone where the address fits a row, but not behind that. Null where it is about
+ * something else, or that is not to be made out.
+ */
+function dialogPage(region, block) {
+  const d = dialogOf(region);
+  if (!d || d.title !== 'Fetch' || block == null) return null;
+  const rows = block.split('\n').map((r) => r.trim());
+  const url = /^url: ?(\S+)$/.exec(rows.slice(0, Math.max(0, rows.findIndex((r) => /^prompt:(?: |$)/.test(r)))).join(''));
+  return url && { toolName: 'WebFetch', input: { url: url[1] }, agentId: d.helper ? 'helper' : null };
+}
+
 /** The questions of Claude Code's that say by themselves what they are for: a file. Of any other that stands over it in the dialog. */
 const NAMES_IT_RE = /^Do you want to (?:make this edit to|insert this cell into|delete this cell from|create|overwrite) (\S.*)\?$/;
 /** Of a dialog about a file: its question, and the path or whatever else the dialog says of it where that is more than the name. Null where it is about something else. */
@@ -255,4 +268,4 @@ function bodyWords(prompt, { command = null } = {}) {
   return { body: rows.join('\n') };
 }
 
-module.exports = { wants, notice, noteInApp, line, dialogOf, dialogLine, dialogNotice, dialogFile, asksWithSecret, row, bodyWords, endsWith, clock, TOO_LONG, SECRET, NOTE_SECRET, UNSAID };
+module.exports = { wants, notice, noteInApp, line, dialogOf, dialogLine, dialogNotice, dialogPage, dialogFile, asksWithSecret, row, bodyWords, endsWith, clock, TOO_LONG, SECRET, NOTE_SECRET, UNSAID };

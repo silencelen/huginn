@@ -1,0 +1,34 @@
+
+[38;5;174m ▐[48;5;16m▛███▛█[39m[49m   [1mClaude Code[0m [38;5;248mv2.1.355[39m
+[38;5;174m▝▜[48;5;16m█████[49m█▀[39m  [38;5;248mOpus 5.6 · API Usage Billing[39m
+[38;5;174m ▝▝   ▝▝ [39m  [38;5;248m/…/e2e/2083915-capshortcuts/orchard[39m
+
+
+[38;5;248m[48;5;236m❯ [38;5;231mGO-ON please[39m
+
+[38;5;231m[49m●[39m Done.
+
+[38;5;248m✻[39m [38;5;248mWorked for 0s · done 9:25 PM[39m
+
+
+
+
+                                [38;5;248m◐ medium · /effort[39m
+[38;5;244m────────────────────────────────────────────────────
+[39m❯ [7m [0m
+[38;5;244m────────────────────────────────────────────────────
+[39m  [38;5;248m! for shell [39m  [38;5;248mesc twice to clear[39m  [38;5;248mctrl+shift+_ [39m
+  [38;5;248mmode[39m          [38;5;248minput[39m               [38;5;248mto undo[39m
+  [38;5;248m/ for [39m        [38;5;248mshift+tab to cycle[39m  [38;5;248mctrl+z to [39m
+  [38;5;248mcommands[39m      [38;5;248mmodes[39m               [38;5;248msuspend[39m
+  [38;5;248m@ for file [39m   [38;5;248mctrl+o to see full[39m  [38;5;248mctrl+v to [39m
+  [38;5;248mpaths[39m         [38;5;248mtranscript[39m          [38;5;248mpaste images[39m
+  [38;5;248m/btw for [39m     [38;5;248mctrl+t to toggle [39m   [38;5;248malt+p to [39m
+  [38;5;248mside [39m         [38;5;248mtasks[39m               [38;5;248mswitch model[39m
+  [38;5;248mquestion[39m      [38;5;248mbackslash (\) then[39m  [38;5;248mctrl+s to [39m
+  [38;5;248mshift+← to [39m   [38;5;248menter to add a [39m     [38;5;248mstash prompt[39m
+  [38;5;248mselect text[39m   [38;5;248mline[39m                [38;5;248mctrl+g to edit[39m
+  [38;5;248mctrl+] to [39m                        [38;5;248min $EDITOR[39m
+  [38;5;248mopen the [39m                         [38;5;248m/keybindings [39m
+  [38;5;248mlink at the [39m                      [38;5;248mto customize[39m
+  [38;5;248mcursor[39m

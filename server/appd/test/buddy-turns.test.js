@@ -12,7 +12,7 @@ const MIND = require('../lib/buddy/mind');
 const N = require('../lib/buddy/nature');
 const S = require('../lib/buddy/state');
 const { looksOut, sitsIn, partsOf } = require('../lib/buddy/rooms');
-const { MIN, DAY, USAGE, file, plan, timed } = require('./fixtures/buddy-rig');
+const { MIN, DAY, USAGE, SLOW_DISK_MS, file, plan, timed } = require('./fixtures/buddy-rig');
 const { TEN, DAY_1, says, RAINS, WHITE, inOslo } = require('./fixtures/buddy-oslo');
 
 const PAINTS = { does: 'painting', spot: null, house: 'library', says: 'Rain would blur my colours.' };
@@ -165,6 +165,21 @@ for (const [how, spoil] of Object.entries({ 'is damaged': () => '{', 'is the one
     try { assert.deepStrictEqual(next.hub.state().mind.turns.map(({ why }) => why), ['rain', 'done']); } finally { await next.close(); }
   }));
 }
+
+test('what is not on the disk in time is not asked, and does not count', its({ saveWaitMs: 100 }, async (w) => {
+  w.talker.turn = PAINTS;
+  await w.hub.flush(SLOW_DISK_MS);
+  const { rename } = fs.promises;
+  let open; const slow = new Promise((ok) => { open = ok; });
+  fs.promises.rename = async (from, to) => { if (to.endsWith('state.json')) await slow; return rename.call(fs.promises, from, to); };
+  try {
+    await w.turns(RAINS); await w.later(15);
+    assert.deepStrictEqual([whys(w), w.st().mind.turns], [[], []]);
+  } finally { open(); fs.promises.rename = rename; }
+  await w.hub.flush(SLOW_DISK_MS);
+  await w.turns({}); await w.later(15);
+  assert.deepStrictEqual(whys(w), ['dry'], 'there is no gap to wait for');
+}));
 
 test('when a storm of the server is over it knows that, and does not call the sky clear while it rains in its town', async () => {
   let host = { load: 'strained', space: 'plenty' };

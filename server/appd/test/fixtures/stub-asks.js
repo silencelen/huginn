@@ -1,7 +1,8 @@
 'use strict';
 // A pane that asks as Claude Code 2.1.355 does: the dialogs of the JSON file ASKS one after another, and then its prompt box. A dialog is
-// `{rows, options, numbers?, after?, wide?, deaf?}`: the rows over its answers, the answers, whether those have numbers, how many ms it takes to
-// come up (without that nothing else is drawn before it), the rows for a pane of 80 columns and more, and how many answers it loses. A digit
+// `{rows, options, numbers?, after?, wide?, deaf?, foot?}`: the rows over its answers, the answers, whether those have numbers, how many ms it
+// takes to come up (without that nothing else is drawn before it), the rows for a pane of 80 columns and more, how many answers it loses, and
+// its last row. A digit
 // answers one with numbers at once; Enter answers with the row the caret is on, and the arrows move that. ctrl+o shows the conversation in its
 // place, until the next one. What was chosen is a line of JSON in the file TOOK: which dialog, and the answer. TOOK.pid: this process.
 //
@@ -21,7 +22,7 @@ let up = false;
 let away = false;
 function draw() {
   const d = asks[n];
-  const rows = away ? ['● Said before', '', RULE, '  Showing detailed transcript · ctrl+o to toggle'] : up ? [...((process.stdout.columns >= 80 && d.wide) || d.rows), ...d.options.map((o, i) => ` ${i === caret ? '❯' : ' '} ${d.numbers === false ? '' : `${i + 1}. `}${o}`), '', ' tab to amend · esc to cancel'] : BOX;
+  const rows = away ? ['● Said before', '', RULE, '  Showing detailed transcript · ctrl+o to toggle'] : up ? [...((process.stdout.columns >= 80 && d.wide) || d.rows), ...d.options.map((o, i) => ` ${i === caret ? '❯' : ' '} ${d.numbers === false ? '' : `${i + 1}. `}${o}`), '', d.foot || ' tab to amend · esc to cancel'] : BOX;
   process.stdout.write(`\u001b[H\u001b[2J${rows.join('\r\n')}`);
 }
 function next() {

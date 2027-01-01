@@ -1,0 +1,40 @@
+
+[38;5;174m ▐[48;5;16m▛███▛█[39m[49m   [1mClaude Code[0m [38;5;248mv2.1.355[39m
+[38;5;174m▝▜[48;5;16m█████[49m█▀[39m  [38;5;248mOpus 5.6 · API Usage Billing[39m
+[38;5;174m ▝▝   ▝▝ [39m  [38;5;248m/srv/orchard[39m
+
+
+[38;5;248m›[39m [38;5;248mFrom main[39m
+[38;5;248m[48;5;236m❯ [38;5;231mHELPER-GO please[39m
+
+[49m  [38;5;248mNo result recorded for [1m1[0m[38;5;248m call[39m
+[38;5;248m  ⎿  $ sleep 20[39m
+[38;5;248m  ⎿  Interrupted · What should Claude do instead?[39m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  [38;5;248mtmux focus-events off · add 'set -g focus-events on' to ~/.tmux.conf and reattach for focus tra…[39m
+[38;5;37m────────────────────────────────────────────────────────────────────────────────[38;5;16m[48;5;37m Look at the trees [38;5;37m[49m─
+[39m❯ [7mM[0;2message @general-purpose…[0m
+[38;5;37m────────────────────────────────────────────────────────────────────────────────────────────────────
+[39m  [38;5;248m⏸ manual mode on · ? for shortcuts · ↓ to manage[39m
+
+  [38;5;248m◯ main[39m
+  [1m[38;5;211m● [39mgeneral-purpose[0m  [1mLook at the trees[0m                                 [1mstopped · 11s · ↓ 15 tokens[0m
