@@ -69,6 +69,7 @@ import com.silencelen.huginn.data.RouteHealth
 import com.silencelen.huginn.data.RouteResolver
 import com.silencelen.huginn.data.UriByteStream
 import com.silencelen.huginn.data.Watchers
+import com.silencelen.huginn.data.Written
 import com.silencelen.huginn.notify.SessionWatchWorker
 import com.silencelen.huginn.data.PaneLease
 import com.silencelen.huginn.ui.LiveInput
@@ -5460,6 +5461,10 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
     private val _streamingText = MutableStateFlow<String?>(null)
     val streamingText: StateFlow<String?> = _streamingText.asStateFlow()
 
+    private val _written = MutableStateFlow(Written())
+    /** What is finished of the open chat's answer, and not in its page yet. */
+    val written: StateFlow<Written> = _written.asStateFlow()
+
     private val _activeTool = MutableStateFlow<String?>(null)
     val activeTool: StateFlow<String?> = _activeTool.asStateFlow()
 
@@ -5565,18 +5570,29 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         _chatQuestions.value = emptyList()
         _chatQuestionNote.value = null
         _streamingText.value = null
+        _written.value = Written()
         _activeTool.value = null
         _chatError.value = null
         _chatGone.value = false
         _chatRecord.value = null
         // The model menu must reflect which machines serve RIGHT NOW.
         refreshModels()
-        // The meta and the history TOGETHER, shown meta first: see openChatReads.
+        readChat(id)
+    }
+
+    /**
+     * The meta and the history TOGETHER, shown meta first: see openChatReads.
+     *
+     * @param unread it is open already, and its meta cannot be read just now: what is known of it stays
+     */
+    private fun readChat(id: String, unread: (() -> Unit)? = null) {
         chatPollJob?.cancel()
+        var asked = _written.value
         chatPollJob = viewModelScope.openChatReads(
             client = client,
             id = id,
-            applyMeta = { meta ->
+            applyMeta = read@{ meta ->
+                if (meta == null && unread != null) return@read unread()
                 if (openChatId == id) _chatRecord.value = meta
                 cameOf(id, meta)
                 // Another one may be on the screen by now, and this is not its mode, its name or its run.
@@ -5589,11 +5605,16 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                     _chatTitle.value = meta?.title
                     _chatSealed.value = meta?.closed == true
                     _chatQuestions.value = meta?.questions.orEmpty()
+                    // It may have been given up while the link was gone.
+                    reattachPlan(meta)?.let { plan ->
+                        _written.value = _written.value.again("", plan.seed, next = Written.nextBegan(_chatPage.value?.events.orEmpty(), meta?.messages.orEmpty()))
+                        asked = _written.value
+                    }
                     attachIfRunning(id, meta)
                 }
             },
             // A chat that has never run has no transcript yet; that is not an error.
-            applyPage = { landChatPage(it) },
+            applyPage = { landChatPage(it, asked) },
         )
     }
 
@@ -5603,6 +5624,44 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun ensureChatOpen(id: String) {
         if (chatOpenWanted(id, openChatId)) openChat(id)
+    }
+
+    /**
+     * Looks every few seconds, and at once, whether the chat [id] has gone on on another device: nothing else tells of that. It asks only for what came after its page.
+     * For as long as it can be seen: whoever starts this ends it.
+     */
+    fun looksAfterChat(id: String): Job = viewModelScope.launch {
+        // Somebody is back: the connection may have died while the phone slept, and that is found out only after a minute.
+        followAfresh(id)
+        var read: Pair<TranscriptPage, Any>? = null
+        var unread = false
+        var over: Job? = null
+        while (true) {
+            val page = _chatPage.value
+            if (page != null && openChatId == id) {
+                fun followed() = _sending.value || streamJob?.isActive == true
+                val now = runCatching { client.chatTranscript(id, offset = page.nextOffset) }.getOrNull()
+                // The same where it is found to be over a second time, and what follows it has not said so.
+                over = streamJob?.takeIf { now?.running == false && it.isActive }.also { if (it != null && it === over) followAfresh(id) }
+                // What was read or sent in the meantime is newer than that.
+                if (now != null && openChatId == id && _chatPage.value === page && (unread || ChatWentOn.since(page, now, followed()))) {
+                    val why = Triple(now.nextOffset, now.running, ChatWentOn.waiting(now.events))
+                    // It was read for that already, and there is nothing more to it.
+                    if (unread || read?.let { (of, what) -> of !== page && what == why } != true) {
+                        read = page to why; unread = false
+                        if (followed()) loadChatTranscript(id) else readChat(id) { unread = true }
+                    }
+                }
+            }
+            delay(CHAT_LOOK_MS)
+        }
+    }
+
+    /** Follows the run of the chat [id] over another connection, where it is followed. What carries a message goes on. */
+    private fun followAfresh(id: String) {
+        val job = streamJob?.takeIf { openChatId == id && it.isActive && underWay[id]?.job !== it } ?: return
+        job.cancel()
+        streamJob = viewModelScope.launch { resumeIfStillRunning(id) }
     }
 
     /** Follows an in-flight run, seeding the bubble with what it has already said. */
@@ -5617,7 +5676,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
     private fun loadChatTranscript(id: String) {
         if (id != openChatId) return
         chatPollJob?.cancel()
-        chatPollJob = viewModelScope.launch { landChatPage(runCatching { client.chatTranscript(id) }) }
+        chatPollJob = viewModelScope.launch { val asked = _written.value; landChatPage(runCatching { client.chatTranscript(id) }, asked) }
     }
 
     /** What was sent last, until the chat's page has it. */
@@ -5639,6 +5698,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         _sending.value = false
         _chatWaking.value = false
         _streamingText.value = null
+        _written.value = Written()
         _activeTool.value = null
     }
 
@@ -5662,10 +5722,12 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         _chatSending.value?.let { if (it.chatId == id && ChatStops.over(meta?.messages.orEmpty(), it.text)) _chatSending.value = null }
     }
 
-    /** A history read's outcome, onto the open chat: the page, or what its absence means. */
-    private fun landChatPage(read: Result<TranscriptPage>) {
+    /** A history read's outcome, onto the open chat: the page, or what its absence means. @param asked what was finished of the answer as it was asked for */
+    private fun landChatPage(read: Result<TranscriptPage>, asked: Written = Written()) {
         read.onSuccess { page ->
-            _chatGone.value = false; _chatPage.value = page; _chatError.value = null
+            // The list keeps its place by the rows' numbers, and a page begins with 1 wherever its first row stands in the chat.
+            _chatGone.value = false; _chatPage.value = page.copy(events = PageNumbers.goOn(_chatPage.value?.events.orEmpty(), page.events)); _chatError.value = null
+            _written.value = _written.value.landed(page.events, asked)
             sentIs(page)
         }
             .onFailure { e ->
@@ -6036,7 +6098,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                 // It is there. Its chat may be open again, with another run of it followed: the page has the message.
                 if (sawStream && !followed()) { loadChatTranscript(id); refreshChats(); return@collect }
                 when (ev) {
-                    is ChatEvent.Started -> Unit
+                    is ChatEvent.Started -> _written.value = _written.value.ended()
                     // It waits in the chat, and the run it waits for is picked up below. The page has it from now on, and it is shown as being on its way until that is read.
                     ChatEvent.Queued -> { _chatWaking.value = false; loadChatTranscript(id) }
                     is ChatEvent.Delta -> {
@@ -6044,8 +6106,9 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                         _streamingText.value = (_streamingText.value ?: "") + ev.text
                     }
                     is ChatEvent.Assistant -> {
-                        // The block is complete and now in the transcript, which is
-                        // the richer source: reload rather than keeping a second copy.
+                        // The block is complete, and the transcript is the richer source:
+                        // reload, and keep this until that has it (see [Written]).
+                        if (!_streamingText.value.isNullOrBlank()) _written.value += ev.text.ifBlank { _streamingText.value.orEmpty() }
                         _streamingText.value = ""
                         _activeTool.value = null
                         loadChatTranscript(id)
@@ -6057,6 +6120,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     is ChatEvent.Questions -> _chatQuestions.value = ev.questions
                     is ChatEvent.Result -> {
+                        _written.value += _streamingText.value.orEmpty()
                         _streamingText.value = null
                         loadChatTranscript(id)
                     }
@@ -6071,7 +6135,8 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                         }
                         if (id !in deletedChats) _toast.value = saidOf(id, if (has) HuginnClient.ARRIVED else ev.text, back = !has && !sawStream && sentText != null)
                         if (followed()) {
-                            _streamingText.value = null
+                            // What was written of it stands there until the chat's record is read, below.
+                            if (!sawStream || _streamingText.value.isNullOrBlank()) _streamingText.value = null
                             // The tool is not running for US any more, whatever it is
                             // doing on huginn. Left set, `streaming` stayed true and the
                             // view showed a spinner for a tool that had long finished.
@@ -6099,7 +6164,8 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                     ChatEvent.Done -> {
                         _chatWaking.value = false
                         _sending.value = false
-                        _streamingText.value = null
+                        // Of one that was stopped the chat's record has what was written, and it stands there until that is read, below.
+                        if (_streamingText.value.isNullOrBlank()) _streamingText.value = null
                         _activeTool.value = null
                         loadChatTranscript(id)
                         refreshChats()
@@ -6145,21 +6211,40 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                 return@repeat
             }
             if (openChatId == id) _chatRecord.value = meta
+            if (openChatId == id) _chatQuestions.value = meta.questions
             cameOf(id, meta)
             if (meta.running != true) {
+                wroteAll()
                 _sending.value = false
                 loadChatTranscript(id)
                 return
             }
+            // This one goes on, or the next one has begun already. What was finished while nobody followed is in the page, and nothing more is told of it.
+            _activeTool.value = null
+            _written.value = _written.value.again(_streamingText.value.orEmpty(), reattachPlan(meta)?.seed.orEmpty(),
+                next = !_sending.value || Written.nextBegan(_chatPage.value?.events.orEmpty(), meta.messages))
+            loadChatTranscript(id)
             attachIfRunning(id, meta)      // replaces streamJob; this coroutine ends
             return
         }
+        wroteAll(givenUp = true)
         _sending.value = false
+    }
+
+    /** The run is over. Half of a part, where the link went away in the middle of it, stands there until the page has the whole. */
+    private fun wroteAll(givenUp: Boolean = false) {
+        val half = _streamingText.value.orEmpty()
+        _written.value = if (givenUp) _written.value.givenUp(half) else (_written.value + half).ended()
+        _streamingText.value = null
+        _activeTool.value = null
     }
 
     companion object {
         /** Newest events kept in memory for one session view. Shared with the desktop. */
         private const val MAX_EVENTS = MAX_TRANSCRIPT_EVENTS
+
+        /** How often an open chat is looked at, for what is done in it on another device. */
+        private const val CHAT_LOOK_MS = 5_000L
 
         /** Reattach attempts after a chat stream drops with the run still going. */
         private const val CHAT_REATTACH_TRIES = 4

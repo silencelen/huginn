@@ -82,6 +82,8 @@ fun ChatScreen(
     /** What the server has written down of the chat itself: where somebody stopped it, and what became of a first message. See [ChatStops]. */
     record: com.silencelen.huginn.data.ChatDetail? = null,
     onRetry: () -> Unit,
+    /** What is finished of the answer, until [page] has it. */
+    finished: com.silencelen.huginn.data.Written = com.silencelen.huginn.data.Written(),
     streamingText: String?,
     activeTool: String?,
     sending: Boolean,
@@ -169,8 +171,12 @@ fun ChatScreen(
     val events = remember(page, record, messagesGone, onItsWay) { ChatStops.conversation(page, record, messagesGone, onItsWay) }
     val rows = remember(events, page?.cut) { TranscriptGroups.group(events, page?.cut == true) }
     val rowKeys = remember(rows) { TranscriptGroups.keys(rows) }
+    // What waits stands at the end, under the answer that it waits for, as on the computer. The server has it at the end of the page already.
+    val waiting = remember(rows) { rows.size - rows.takeLastWhile { (it as? TranscriptGroups.Row.Single)?.event?.queued == true }.size }
     val streaming = streamingText != null || activeTool != null
-    val itemCount = rows.size + (if (onItsWay != null) 1 else 0) + if (streaming) 1 else 0
+    val written = remember(finished, events) { finished.without(events) }
+    val atWork = (if (onItsWay != null) 1 else 0) + written.parts.size + (if (streaming) 1 else 0)
+    val itemCount = rows.size + atWork
 
     // streamingText.length is what makes a live answer follow: the item count does
     // not change while tokens arrive into the same block.
@@ -194,11 +200,13 @@ fun ChatScreen(
         listState = listState,
         reading = reading,
         itemCount = itemCount,
-        revision = tailRevision(page?.nextOffset, events.size, streamingText?.length, onItsWay, activeTool, pendingEdits.says),
+        revision = tailRevision(page?.nextOffset, events.size, written, streamingText?.length, onItsWay, activeTool, pendingEdits.says),
         key = chatId,
         scrollbar = drags,
         writing = pendingEdits.writing(rows, rowKeys),
         stays = stays,
+        // An answer that is being written stands over what waits for its end.
+        above = atWork,
     )
     LaunchedEffect(follow.following) { readingUp = !follow.following }
 
@@ -257,7 +265,7 @@ fun ChatScreen(
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(strokeWidth = 2.dp)
             }
-        } else if (events.isEmpty() && !streaming) {
+        } else if (events.isEmpty() && written.parts.isEmpty() && !streaming) {
             // ⚠ TWO DIFFERENT NOTHINGS. A chat that has never run introduces its
             // mode; a chat whose messages the host has swept says THAT, because
             // the list row the reader just came from still quotes its last answer.
@@ -308,12 +316,18 @@ fun ChatScreen(
                       ),
                       verticalArrangement = Arrangement.spacedBy(9.dp),
                   ) {
-                      items(rows.size, key = { rowKeys[it] }) { i -> TranscriptRowItem(rows[i], onCopy) }
+                      fun said(from: Int, to: Int) = items(to - from, key = { rowKeys[from + it] }) { i -> TranscriptRowItem(rows[from + i], onCopy) }
+                      said(0, waiting)
                       onItsWay?.let { text -> item(key = "sending") { TranscriptEventItem(TranscriptEvent(seq = -1, kind = "user", text = text), onCopy = onCopy) } }
-                      item(key = "queued-notes") { QueuedEditNotes(pendingEdits, onCopy) }
-                      if (streaming) {
-                          item { StreamingItem(streamingText, activeTool, waking, onCopy) }
+                      // As the conversation draws them, which has them in a moment.
+                      items(written.parts.size, key = { "written ${written.gone + it}" }) { i ->
+                          TranscriptEventItem(TranscriptEvent(seq = -3 - i, kind = "assistant", text = written.parts[i]), onCopy = onCopy)
                       }
+                      if (streaming) {
+                          item(key = "streaming") { StreamingItem(streamingText, activeTool, waking, onCopy) }
+                      }
+                      said(waiting, rows.size)
+                      item(key = "queued-notes") { QueuedEditNotes(pendingEdits, onCopy) }
                   }
                 }
               }

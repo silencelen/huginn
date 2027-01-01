@@ -1299,6 +1299,7 @@ internal fun HuginnApp(
     val chatMode by vm.chatMode.collectAsState()
     val chatTitle by vm.chatTitle.collectAsState()
     val streamingText by vm.streamingText.collectAsState()
+    val finished by vm.written.collectAsState()
     val activeTool by vm.activeTool.collectAsState()
     val sending by vm.sending.collectAsState()
     // Kept as a state too: the conversation reads its polled queue from it
@@ -1910,6 +1911,7 @@ internal fun HuginnApp(
             // the default mode and model and with a running answer never
             // reattached. A no-op when the tap already opened it.
             LaunchedEffect(id) { vm.ensureChatOpen(id) }
+            LifecycleStartEffect(id) { val looks = vm.looksAfterChat(id); onStopOrDispose { looks.cancel() } }
             DisposableEffect(id) {
                 onDispose {
                     vm.detachStream(id); vm.clearSuggestions()
@@ -1951,6 +1953,7 @@ internal fun HuginnApp(
                 messagesGone = chatGone,
                 record = chatRecord,
                 onRetry = { vm.retryChatTranscript(id) },
+                finished = finished,
                 streamingText = streamingText,
                 activeTool = activeTool,
                 sending = sending,
