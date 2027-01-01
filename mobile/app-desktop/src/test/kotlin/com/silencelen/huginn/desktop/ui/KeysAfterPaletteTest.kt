@@ -1,10 +1,14 @@
 package com.silencelen.huginn.desktop.ui
 
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.isFocused
 import com.silencelen.huginn.desktop.View
 import java.awt.event.KeyEvent as AwtKeyEvent
@@ -45,6 +49,23 @@ class KeysAfterPaletteTest {
         test.runOnUiThread { store.openSession("orchard") }; frames(30)
         fast("water "); frames(6); at.finds(this, "mea"); fast(Key.Escape); fast("the pears"); frames(20)
         assertEquals("water the pears", field()); assertEquals(mapOf("sess:orchard" to "water the pears"), store.drafts.drafts.value)
+    }
+
+    /** As where the server's answer opens a page, which has what waits done first: that is in the middle of a round of Compose's. */
+    @Test
+    fun `and all of it is done where somebody asks for it in the middle of a round`() {
+        var asks: () -> Unit = {}
+        at.chooser = { LaunchedEffect(Unit) { while (true) { withFrameNanos { }; asks() } } }
+        at.open {
+            test.runOnUiThread { store.openSession("orchard") }; frames(30)
+            at.presses(this, hasContentDescription("Attach files")); at.presses(this, hasSetTextAction()); asks = { store.keyboard.drawn.settles() }
+            fun after(keys: () -> Unit) { at.finds(this, "mea"); fast(Key.Escape); keys(); frames(20) }
+            repeat(3) { after { fast("pears ") } }; assertEquals("pears ".repeat(3), field())
+            after { fast(Key.MoveHome); fast("red ") }; assertEquals("red " + "pears ".repeat(3), field())
+            after { repeat(6) { fast(Key.Backspace) }; fast("s") }; assertEquals("s" + "pears ".repeat(3), field())
+            after { fast(Key.Enter) }; assertEquals("", field()); assertEquals(1, at.did(this).count { "/keys" in it })
+            after { fast(Key.One, '1', ctrl = true) }; assertEquals(View.CHATS, store.view.value)
+        }
     }
 
     @Test

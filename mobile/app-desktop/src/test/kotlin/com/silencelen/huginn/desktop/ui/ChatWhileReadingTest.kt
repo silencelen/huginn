@@ -2,7 +2,6 @@ package com.silencelen.huginn.desktop.ui
 
 import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -27,7 +26,6 @@ import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 
 /** A chat that goes on while somebody reads further up in it, and one with many messages waiting. */
@@ -46,18 +44,14 @@ class ChatWhileReadingTest {
 
     private class Server(@Volatile var events: String, @Volatile var partial: String = "The answer begins") {
         val stream = ByteChannel()
-        /** The conversation, and then what the run has written: each is let through between two frames, see [chat]. */
-        val page = CompletableDeferred<Unit>()
-        val run = CompletableDeferred<Unit>()
         val reads = AtomicInteger()
-        val followed = AtomicInteger()
         val client = HuginnClient(baseUrlProvider = { "http://appd.test" }, tokenProvider = { "t" }, transport = mockTransport { request ->
             val path = request.url.encodedPath
             val json = headersOf("Content-Type", listOf("application/json"))
             when {
-                path.endsWith("/transcript") -> { page.await(); respond("""{"events":[$events],"nextOffset":${40 + reads.incrementAndGet()},"windowStart":0}""", HttpStatusCode.OK, json) }
-                path.endsWith("/stream") -> { followed.incrementAndGet(); respond(stream, HttpStatusCode.OK, headersOf("Content-Type", listOf("text/event-stream"))) }
-                path == "/v1/chats/c1" -> { run.await(); respond("""{"id":"c1","mode":"act","turns":1,"title":"t","running":true,"partialText":"$partial","seq":3}""", HttpStatusCode.OK, json) }
+                path.endsWith("/transcript") -> respond("""{"events":[$events],"nextOffset":${40 + reads.incrementAndGet()},"windowStart":0}""", HttpStatusCode.OK, json)
+                path.endsWith("/stream") -> respond(stream, HttpStatusCode.OK, headersOf("Content-Type", listOf("text/event-stream")))
+                path == "/v1/chats/c1" -> respond("""{"id":"c1","mode":"act","turns":1,"title":"t","running":true,"partialText":"$partial","seq":3}""", HttpStatusCode.OK, json)
                 else -> respond("""{"models":[]}""", HttpStatusCode.OK, json)
             }
         })
@@ -67,26 +61,7 @@ class ChatWhileReadingTest {
 
     private fun chat(server: Server, height: Float = 760f, test: WindowRig.() -> Unit) = inWindow(Size(1000f, height), content = { app ->
         CompositionLocalProvider(LocalTranscriptMetrics provides TranscriptMetrics(userBubbleFraction = 1f, userBubbleMaxWidth = 640.dp, rowSpacing = 6.dp, rowPadding = 4.dp)) { ChatView(server.client, "c1", app) }
-    }) {
-        // Nothing is drawn meanwhile, so what another thread writes is the conversation that has come.
-        val written = AtomicInteger()
-        val writes = Snapshot.registerGlobalWriteObserver { if (!java.awt.EventQueue.isDispatchThread()) written.incrementAndGet() }
-        try { lands("the conversation", server.page) { written.get() > 0 } } finally { writes.dispose() }
-        // It is followed as soon as what it has written so far is known.
-        lands("the run", server.run) { server.followed.get() > 0 }
-        test()
-    }
-
-    /**
-     * ⚠ Lets one answer through while no frame is drawn, and waits for it to arrive. In a real window an answer waits for the window's own thread;
-     * here it comes on its own one, and in the middle of a frame it left the list at its beginning, or broke Compose, one opening in four.
-     */
-    private fun WindowRig.lands(what: String, gate: CompletableDeferred<Unit>, there: () -> Boolean) {
-        gate.complete(Unit)
-        val end = System.nanoTime() + 20_000_000_000
-        while (!there()) { check(System.nanoTime() < end) { "never: $what" }; Thread.sleep(1) }
-        frames(5)
-    }
+    }, test = test)
 
     private fun row(seq: Int, i: Int) = when (i % 3) {
         0 -> """{"seq":$seq,"kind":"user","ts":$i,"text":"question $i"}"""

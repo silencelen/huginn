@@ -151,7 +151,8 @@ fun WindowSurround(store: AppStore, content: @Composable () -> Unit) {
                     // ⚠ It hears of a click before the window does, or a dialog or a menu in that, which the box below knows nothing of.
                     val hears = AWTEventListener { when (it.id) {
                         InputMethodEvent.INPUT_METHOD_TEXT_CHANGED -> keyboard.drawn.writes()
-                        MouseEvent.MOUSE_PRESSED, MouseEvent.MOUSE_RELEASED, FocusEvent.FOCUS_LOST -> keyboard.drawn.settles()
+                        MouseEvent.MOUSE_PRESSED, MouseEvent.MOUSE_RELEASED -> keyboard.drawn.clicks()
+                        FocusEvent.FOCUS_LOST -> keyboard.drawn.settles()
                     } }
                     val kit = runCatching { Toolkit.getDefaultToolkit().apply { addAWTEventListener(hears, AWTEvent.INPUT_METHOD_EVENT_MASK or AWTEvent.MOUSE_EVENT_MASK or AWTEvent.FOCUS_EVENT_MASK) } }.getOrNull()
                     onDispose { kit?.removeAWTEventListener(hears) }
@@ -164,7 +165,7 @@ fun WindowSurround(store: AppStore, content: @Composable () -> Unit) {
                         // Whoever clicks means what is there from then on, and what they have pressed before that comes first.
                         awaitPointerEventScope { while (true) {
                             val does = awaitPointerEvent(PointerEventPass.Initial).type
-                            if (does == PointerEventType.Press || does == PointerEventType.Release) keyboard.drawn.settles()
+                            if (does == PointerEventType.Press || does == PointerEventType.Release) keyboard.drawn.clicks()
                             if (does == PointerEventType.Press) keyboard.ahead.clicks()
                         } }
                     },

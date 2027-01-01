@@ -14,12 +14,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draganddrop.DragAndDropEvent
@@ -27,14 +27,12 @@ import androidx.compose.ui.draganddrop.DragAndDropTarget
 import androidx.compose.ui.draganddrop.awtTransferable
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.AwtWindow
-import com.silencelen.huginn.data.HuginnClient
 import com.silencelen.huginn.data.Scratchpad
 import com.silencelen.huginn.desktop.Composer
 import com.silencelen.huginn.ui.AttachChooser
 import com.silencelen.huginn.ui.attachChooserItems
 import com.silencelen.huginn.ui.AttachRow
 import com.silencelen.huginn.ui.scratchpadPickerItems
-import kotlinx.coroutines.CoroutineScope
 import java.awt.FileDialog
 import java.awt.Frame
 import java.io.File
@@ -48,18 +46,6 @@ import java.io.File
  * into two different-looking answers to the same question, which is exactly what
  * happened between the phone and the Electron client for a year.
  */
-
-/** One [AttachmentController] per composer, cancelled when the composer goes away. */
-@Composable
-fun rememberAttachmentController(
-    client: HuginnClient,
-    scope: CoroutineScope,
-    key: Any?,
-): AttachmentController {
-    val controller = remember(key) { AttachmentController(client, scope) }
-    DisposableEffect(controller) { onDispose { controller.close() } }
-    return controller
-}
 
 /**
  * The clip button, and the choice behind it: ONE icon button, drawn INSIDE the
@@ -147,7 +133,14 @@ fun AttachButton(
  */
 @Composable
 fun AttachFilePicker(visible: Boolean, onResult: (List<File>) -> Unit) {
-    if (!visible) return
+    if (visible) LocalFileChooser.current(onResult)
+}
+
+/** What asks somebody for files. No test can answer the system's own window. */
+internal val LocalFileChooser = staticCompositionLocalOf<@Composable ((List<File>) -> Unit) -> Unit> { { SystemFileChooser(it) } }
+
+@Composable
+private fun SystemFileChooser(onResult: (List<File>) -> Unit) {
     val callback by rememberUpdatedState(onResult)
     AwtWindow(
         create = {

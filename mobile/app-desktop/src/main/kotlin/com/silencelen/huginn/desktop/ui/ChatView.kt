@@ -116,7 +116,6 @@ import com.silencelen.huginn.desktop.attach.AwtTransfer
 import com.silencelen.huginn.desktop.attach.appendDropped
 import com.silencelen.huginn.desktop.attach.attachmentDropTarget
 import com.silencelen.huginn.desktop.attach.chip
-import com.silencelen.huginn.desktop.attach.rememberAttachmentController
 import com.silencelen.huginn.ui.AttachChipRow
 import com.silencelen.huginn.ui.composeMessage
 import com.silencelen.huginn.desktop.ui.chat.ChatTopBar
@@ -139,11 +138,12 @@ import com.silencelen.huginn.ui.TranscriptGroups
 import com.silencelen.huginn.ui.TranscriptRowItem
 import com.silencelen.huginn.ui.scrollToNewest
 import com.silencelen.huginn.ui.tailRevision
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import com.silencelen.huginn.ui.theme.LocalHuginnColors
+import com.silencelen.huginn.desktop.Desk
 import com.silencelen.huginn.desktop.KeyboardWish
+import com.silencelen.huginn.desktop.UnderWay
 import androidx.compose.runtime.SideEffect
 
 /**
@@ -174,30 +174,37 @@ fun ChatView(
     store: AppStore? = AppStore.current,
 ) {
     val scope = rememberCoroutineScope()
-    // The message box, for a message that comes back, while there is one.
-    val back = remember(chatId) { arrayOfNulls<(String) -> Unit>(1) }
+    val drafts = store?.drafts
+    val draftKey = DraftBook.chatKey(chatId)
+    // The draft's place where there is no app's book: this view stays usable when it is built without a store (nothing in the app does that, but
+    // a composable that silently stops accepting typing is not a good failure).
+    val fallback = remember { MutableStateFlow(emptyMap<String, String>()) }
+    // What is sent from here goes on without this view, see [UnderWay]. Keyed on the chat: switching chats must not carry a half-uploaded screenshot
+    // into somebody else's conversation, and an upload that nobody has sent is cancelled with it.
+    val underWay = store?.underWay ?: remember { UnderWay() }
+    val desk = remember(chatId) {
+        underWay.desk(draftKey) { ended ->
+            Desk(chatId, draftKey, client, scope.coroutineContext, says = { store?.noteAction(it) }, ended = ended, toDraft = { key, puts ->
+                if (drafts != null) drafts.set(key, puts(drafts[key])) else fallback.value = fallback.value + (key to puts(fallback.value[key].orEmpty()))
+            })
+        }
+    }
     val controller = remember(chatId) {
-        ChatController(client, chatId, scope, questionDraftBook = store?.questionDrafts ?: com.silencelen.huginn.ui.QuestionDraftBook(),
-            onSessionStarted = { store?.let { st -> scope.launch { st.refreshSessions() } } },
-            onRefusedSend = { text ->
+        desk.chat ?: ChatController(client, chatId, desk.scope, questionDraftBook = store?.questionDrafts ?: com.silencelen.huginn.ui.QuestionDraftBook(),
+            onSessionStarted = { store?.let { st -> desk.scope.launch { st.refreshSessions() } } },
             // A refused send costs nothing typed: the message returns to the
             // composer it was cleared from a moment earlier, in front of what
             // has been typed since.
-            val key = DraftBook.chatKey(chatId)
-            back[0]?.invoke(text) ?: store?.drafts?.let { it.set(key, BoxText.cameBack(text, it[key])) }
-        })
+            onRefusedSend = desk::back,
+            saysAway = desk::saysAway,
+        ).also { desk.chat = it }
     }
-    // Keyed on the chat: switching chats must not carry a half-uploaded screenshot
-    // into somebody else's conversation, and the old controller's upload is
-    // cancelled with it.
-    val attachments = rememberAttachmentController(client, scope, chatId)
-    val drafts = store?.drafts
-    val draftKey = DraftBook.chatKey(chatId)
 
     DisposableEffect(chatId) {
+        desk.opens()
         controller.start()
         onDispose {
-            controller.close()
+            desk.leaves()
             // Leaving the chat is exactly when a debounced write is still in the
             // air, and the composition scope that would have run it is being
             // cancelled. The book belongs to the app for this reason.
@@ -225,7 +232,8 @@ fun ChatView(
     // orphan is paid for on every keystroke in every other chat, forever.
     LaunchedEffect(deleted) {
         if (deleted) {
-            drafts?.clear(DraftBook.chatKey(chatId))
+            underWay.deleted(draftKey)
+            drafts?.clear(draftKey)
             // The refresh runs on the APP's scope, not this effect's. Closing the
             // view is the same frame that cancels the effect, so a refresh
             // launched here dies at its first suspension point — and the store's
@@ -239,10 +247,7 @@ fun ChatView(
         }
     }
 
-    // The draft, from the app's book when there is one. The fallback keeps this
-    // view usable when it is built without a store (nothing in the app does, but
-    // a composable that silently stops accepting typing is not a good failure).
-    val fallback = remember { MutableStateFlow(emptyMap<String, String>()) }
+    // The draft, from the app's book when there is one.
     val draftMap by (drafts?.drafts ?: fallback).collectAsState()
     val draft = draftMap[draftKey].orEmpty()
     val setDraft: (String) -> Unit = { text ->
@@ -256,21 +261,6 @@ fun ChatView(
     val historyMap by (store?.sentHistory?.entries ?: remember { MutableStateFlow(emptyMap<String, List<String>>()) })
         .collectAsState()
     val history = historyMap[draftKey].orEmpty()
-    // A send that never went out must not take the typing with it. The composer
-    // is emptied the instant Send is pressed — a box that stays full for the
-    // length of a 128 MB upload gets pressed a second time — so a send that is
-    // cancelled before it posts has to put the text back. Folded in rather than
-    // assigned: the composer stayed live and may have taken more typing since.
-    // Never for a chat that was deleted out from under the send, though: the
-    // delete path clears this draft on purpose, and a key whose chat can never be
-    // opened again is rewritten on every keystroke in every other chat, forever.
-    val restoreDraft: (String) -> Unit = { text ->
-        if (!controller.deleted.value) {
-            val typedSince = drafts?.get(draftKey) ?: fallback.value[draftKey].orEmpty()
-            setDraft(BoxText.cameBack(text, typedSince))
-        }
-    }
-
     // The host's quick-action wording, and the verbs bound to THIS chat's
     // composer. Null wording is the 3.0.x probe: the menu narrows to Quote.
     val status by (store?.status ?: remember { MutableStateFlow<Status?>(null) }).collectAsState()
@@ -490,7 +480,7 @@ fun ChatView(
                                         QueuedEditNotes(pendingEdits, rememberCopy())
                                         if (unsent.isNotEmpty()) UnsentAfterStop(
                                             unsent.size,
-                                            onBack = { restoreDraft(unsent.joinToString("\n\n")); controller.dismissUnsent(); store?.keyboard?.asks(draftKey) },
+                                            onBack = { desk.back(unsent.joinToString("\n\n")); controller.dismissUnsent(); store?.keyboard?.asks(draftKey) },
                                             onDismiss = { controller.dismissUnsent() },
                                         )
                                     }
@@ -569,24 +559,28 @@ fun ChatView(
             },
             draft = draft,
             onDraft = setDraft,
-            onSent = clearDraft,
-            onRestore = restoreDraft,
-            back = back,
+            onSent = {
+                clearDraft()
+                // The reference rides ONE message, like a staged photo, and the next one may be chosen before it has gone.
+                store?.setPadRef(padRefKey, null)
+            },
+            desk = desk,
             wish = store?.keyboard,
             wishKey = draftKey,
             history = history,
             onRecord = { store?.sentHistory?.record(draftKey, it) },
-            attachments = attachments,
-            scope = scope,
             running = running,
             onStop = { controller.cancel() },
             pads = if (padsAvailable == true) pads else emptyList(),
             padRefId = padRefs[padRefKey],
             onPadRef = { store?.setPadRef(padRefKey, it); store?.keyboard?.asks(draftKey) },
             onSend = { text, padId ->
-                controller.send(text, scratchpadId = padId)
-                // The reference rides ONE message, like a staged photo.
-                store?.setPadRef(padRefKey, null)
+                if (!controller.send(text, scratchpadId = padId).await()) {
+                    // Not sent, its page is in the box again as well, unless there is a newer one.
+                    if (padId != null && store?.padRefs?.value?.get(padRefKey) == null) store?.setPadRef(padRefKey, padId)
+                    // The next message does not wait for this look.
+                    store?.let { it.scope.launch { it.cameBackTo(desk) } }
+                }
             },
         )
         }
@@ -614,9 +608,9 @@ fun ChatView(
  * lands afterwards carrying the text that was just sent and the message
  * reappears as a draft. That is a bug the Electron client actually shipped.
  *
- * [onRestore] is the other half of that: clearing first is only safe when the
- * work cannot be cancelled, and this work waits on an upload inside a scope that
- * dies with the view.
+ * The box is emptied the instant Send is pressed — one that stays full for the
+ * length of a 128 MB upload gets pressed a second time. What did not go comes
+ * back into it, by its [desk], in front of what has been typed since.
  */
 @Composable
 private fun Composer(
@@ -626,13 +620,10 @@ private fun Composer(
     draft: String,
     onDraft: (String) -> Unit,
     onSent: () -> Unit,
-    onRestore: (String) -> Unit,
-    /** Where this box says how a message comes back to it. */
-    back: Array<((String) -> Unit)?>,
+    /** Its files, and what goes from it: also when this box has gone. */
+    desk: Desk,
     history: List<String>,
     onRecord: (String) -> Unit,
-    attachments: AttachmentController,
-    scope: kotlinx.coroutines.CoroutineScope,
     running: Boolean,
     onStop: () -> Unit,
     pads: List<com.silencelen.huginn.data.Scratchpad> = emptyList(),
@@ -641,13 +632,14 @@ private fun Composer(
     /** Whose message box is to have the keyboard, and by which key this one is known there. */
     wish: KeyboardWish? = null,
     wishKey: String = "",
-    /** The message, and the page riding with it — the daemon composes the frame. */
-    onSend: (String, String?) -> Unit,
+    /** The message, and the page riding with it — the daemon composes the frame. It comes back when the server has it, or this box. */
+    onSend: suspend (String, String?) -> Unit,
 ) {
     if (sealedRun) {
         SealedNote(Modifier.padding(vertical = 8.dp).conversationColumn().clip(RoundedCornerShape(10.dp)), onContinue = onContinueRound)
         return
     }
+    val attachments = desk.files
     val pending by attachments.items.collectAsState()
     val failure by attachments.failure.collectAsState()
     var picking by remember { mutableStateOf(false) }
@@ -662,7 +654,8 @@ private fun Composer(
     // per-item: four uploads and one refusal still have three things to say.
     // A page goes alone as well.
     val chosenPad = pads.firstOrNull { it.id == padRefId }
-    val canSend = draft.isNotBlank() || pending.any { it.status != AttachStatus.FAILED } || chosenPad != null
+    val withFiles = pending.any { !it.sent && it.status != AttachStatus.FAILED }
+    val canSend = draft.isNotBlank() || withFiles || chosenPad != null
 
     // Up/Down recalls previously sent messages, like a shell. The reducer is in
     // :core (HistoryWalk); the active walk is kept for each conversation.
@@ -675,47 +668,33 @@ private fun Composer(
     val copy = remember { FieldsCopy(field) }
     SideEffect { copy.drawn(field) }
 
-    val restores: (String) -> Unit = { body ->
-        onRestore(body)
-        // Here as well, or the next letter comes before the box is drawn and writes over it.
-        field = BoxText.follows(field, BoxText.cameBack(body, field.text))
+    DisposableEffect(desk) {
+        desk.box = { puts -> field = BoxText.follows(field, puts(field.text)) }
+        onDispose { desk.box = null }
     }
-    SideEffect { back[0] = restores }
-    DisposableEffect(back) { onDispose { back[0] = null } }
 
     val submit: () -> Unit = {
         val body = field.text
-        if (body.isNotBlank() || pending.any { it.status != AttachStatus.FAILED } || chosenPad != null) {
+        if (body.isNotBlank() || withFiles || chosenPad != null) {
             field = TextFieldValue("")
             if (body.isNotBlank()) onRecord(body)      // recorded BEFORE the send can fail
             recall.value = null
             onSent()
-            var posted = false
-            scope.launch {
-                try {
-                    val taken = attachments.take()
-                    val full = composeMessage(body, taken.markers).ifEmpty { if (chosenPad != null) ScratchpadRules.PAGE_ALONE else "" }
-                    // Cancellation is cooperative, so a scope killed while take()
-                    // was returning would otherwise let this through to a launch
-                    // that never runs, and count as sent.
-                    ensureActive()
-                    if (full.isNotEmpty()) onSend(full, padRefId)
-                    posted = true
-                } finally {
-                    // take() parks for the whole upload — up to 20s — on a scope
-                    // that dies with this view, so switching chats or closing the
-                    // chat mid-upload cancels the send. The draft is already
-                    // cleared by then: without this the message is simply gone,
-                    // with no error and nothing left to retry from.
-                    if (!posted) restores(body)
-                }
+            desk.sends(body) {
+                it.words = composeMessage(body, it.taken.markers).ifEmpty { if (chosenPad != null) ScratchpadRules.PAGE_ALONE else "" }
+                if (it.words.isNotEmpty()) onSend(it.words, padRefId)
             }
         }
     }
 
     AttachFilePicker(picking) { files ->
-        picking = false
-        if (files.isNotEmpty()) attachments.attachFiles(files)
+        // Not where this box has gone: the window for choosing closes with it, and says so afterwards. What is typed then is for what is open instead.
+        if (desk.box != null) {
+            picking = false
+            if (files.isNotEmpty()) attachments.attachFiles(files)
+            // The clip had the keyboard, where Enter opens this once more.
+            wish?.asks(wishKey)
+        }
     }
 
     Column(
@@ -787,7 +766,8 @@ private fun Composer(
             puts = { text -> field = TextFieldValue(text, TextRange(text.length)); onDraft(text) },
             onPaste = { AwtTransfer.consumeClipboard(attachments) },
             value = field,
-            onValueChange = { said -> copy.after(said, field).let { field = it; onDraft(it.text); exitRecallIfDiverged(recall, it.text) } },
+            // ⚠ Only what has changed. As its view goes the field says once more what it holds, and the draft may be another name's by then, or nobody's.
+            onValueChange = { said -> val had = field.text; copy.after(said, field).let { field = it; if (it.text != had) onDraft(it.text); exitRecallIfDiverged(recall, it.text) } },
             placeholder = { layout ->
                 if (running) {
                     SENT_LATER.first()

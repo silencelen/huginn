@@ -134,11 +134,17 @@ fun ComposerFrame(
             if (wish.elsewhere) { wish.done(wishKey); return@LaunchedEffect }
             while (runCatching { focus.requestFocus() }.isFailure) withFrameNanos { }
             // Keys go to the field only once it has been drawn with all of them: the next one would write over what it does not show yet. And
-            // what has been sent may be drawn once more before it goes, so twice in a row. Not for ever: a message can come back. And not by
-            // the drawings alone: a computer that has stood still makes sixty of them in no time.
+            // what has been sent may be drawn once more before it goes, so twice in a row. Not for ever, and not by the drawings alone: a
+            // computer that has stood still makes sixty of them in no time. Where a message comes back meanwhile, the box holds something
+            // else from then on, and is drawn with it again and again. What has just been sent is not.
             suspend fun shows(text: String) {
-                val end = System.nanoTime() + SHOWS_MS * 1_000_000; var n = 0; var calm = 0
-                while (n++ < 60 || System.nanoTime() < end) { withFrameNanos { }; calm = if (now.text == text) calm + 1 else 0; if (calm == 2) return }
+                val end = System.nanoTime() + SHOWS_MS * 1_000_000; var n = 0; var calm = 0; var other = 0
+                while (n++ < 60 || System.nanoTime() < end) {
+                    withFrameNanos { }
+                    calm = if (now.text == text) calm + 1 else 0
+                    other = if (calm == 0 && now.text == holds()) other + 1 else 0
+                    if (calm == 2 || other == OTHER) return
+                }
             }
             // What was in it before has not been seen by whoever pressed Enter then: it is not sent along.
             val before = holds().isNotEmpty(); var line = false
@@ -179,6 +185,8 @@ fun ComposerFrame(
 
 /** So long at least a box is given to show what it holds. */
 private const val SHOWS_MS = 1_000L
+/** So many drawings in a row with something else than was put there: that is what it holds now. */
+private const val OTHER = 10
 
 @Composable
 private fun ComposerBox(

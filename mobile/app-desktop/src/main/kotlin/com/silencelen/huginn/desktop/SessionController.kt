@@ -16,6 +16,7 @@ import com.silencelen.huginn.data.SessionMap
 import com.silencelen.huginn.data.SessionMetaSaver
 import com.silencelen.huginn.data.IntoDraft
 import com.silencelen.huginn.data.SendKeysResult
+import com.silencelen.huginn.data.SentTo
 // The shared send-queue vocabulary. This file has its own `SendQueue` (the
 // desktop's sentences, which are not the phone's), so the ONE thing that must
 // not exist twice — the word a duplicate is carried under and the sentence it
@@ -1417,24 +1418,37 @@ class SessionController(
          * Null for one sent elsewhere. A page and a `!` command are for Claude, wherever they are sent.
          */
         seen: Screen? = null,
+        /** The session that it is for: that may have got another name while this waited for its files. */
+        to: SentTo = SentTo(name, null),
+        /** Whether it had to wait before it came here. */
+        waited: Boolean = false,
+        /** How the lines before it stood as Send was pressed, where it had to wait since then: see [HuginnClient.linesNow]. */
+        pressed: HuginnClient.LinesThen? = null,
+        /** Is given why it did not go, before anything is said of that here, and answers whether it has said that itself, with the words. */
+        failed: suspend (Throwable) -> Boolean = { false },
     ): Boolean {
         _echo.value = LocalEcho.otherKey(_echo.value)
         return runCatching {
-            if (seen != null && thenEnter && scratchpadId == null && !shell) client.sendLine(name, text, seen)
-            else client.sendKeys(
-                name,
-                text = text,
-                keys = if (thenEnter) listOf("Enter") else emptyList(),
-                scratchpadId = scratchpadId,
-                shell = shell,
-            )
+            to.sends(client, waited) { to, since ->
+                if (seen != null && thenEnter && scratchpadId == null && !shell) client.sendLine(to, text, seen, since, pressed)
+                else client.sendKeys(
+                    to,
+                    text = text,
+                    keys = if (thenEnter) listOf("Enter") else emptyList(),
+                    scratchpadId = scratchpadId,
+                    shell = shell,
+                    createdAt = since,
+                )
+            }
         }
             .onSuccess { noteSend(it, text) }
             .fold(
                 onSuccess = { true },
                 onFailure = {
+                    // Its words are said then, with the session that they were for: this one may be the next with its name.
+                    if (it !is HuginnClient.LeftAtPromptException && failed(it)) return false
                     // Whoever has gone on to something else took it for sent. (One that was given up with this session's view has no answer to tell.)
-                    if (closed && it !is kotlinx.coroutines.CancellationException) saysAway("“$name”: " + if (it is HuginnClient.LeftAtPromptException) SharedQueue.leftAtPrompt(it.how, text, it.message) else HuginnClient.notSent(it))
+                    if (closed && it !is kotlinx.coroutines.CancellationException) saysAway("“${to.name}”: " + if (it is HuginnClient.LeftAtPromptException) SharedQueue.leftAtPrompt(it.how, text, it.message) else HuginnClient.notSent(it))
                     // The text is in the pane already, or may be, so the box must not get it back. The line over the box says
                     // so, and stays: the next frame of the pane takes [screenError] away.
                     if (it is HuginnClient.LeftAtPromptException) _draftNotice.value = SharedQueue.leftAtPrompt(it.how, text, it.message)
@@ -1561,6 +1575,7 @@ class SessionController(
             queued = result.queued,
             delivering = false,
             blockedBy = result.blockedBy,
+            view = result.view,
         )
         watchQueue()
     }
@@ -1728,7 +1743,8 @@ object SendQueue {
         return when (state.blockedBy) {
             // A question in the pane blocks the queue as surely as a turn does,
             // and it is the one the reader can DO something about.
-            "modal" -> "Queued · waiting on a question in the pane ($waiting)"
+            // `trust`: whether to trust a folder, which is one of them.
+            "modal", "trust" -> "Queued · ${SharedQueue.openView(state.view)?.let { "$it in the pane" } ?: "waiting on a question in the pane"} ($waiting)"
             // A just-created session whose Claude has not drawn its composer yet
             // (appd 3.0.7). Clears itself in about two seconds; a turn has not begun.
             "starting" -> "Queued · waiting for Claude to start ($waiting)"

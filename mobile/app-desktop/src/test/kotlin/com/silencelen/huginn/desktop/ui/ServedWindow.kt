@@ -2,7 +2,9 @@ package com.silencelen.huginn.desktop.ui
 
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.key.Key
@@ -22,6 +24,7 @@ import androidx.compose.ui.test.isPopup
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performMouseInput
 import com.silencelen.huginn.desktop.View
+import com.silencelen.huginn.desktop.attach.LocalFileChooser
 import com.silencelen.huginn.desktop.core.CoreBoot
 import com.silencelen.huginn.desktop.core.CoreGate
 import com.sun.net.httpserver.HttpServer
@@ -59,6 +62,14 @@ internal class ServedWindow {
     @Volatile var no: String? = null
     /** How long it takes for the answer to a message, in ms. It has the message by then. */
     @Volatile var late = 0L
+    /** What somebody chooses when they are asked for files, what each waits for before it is up, and what the server says to it when it does not want it. */
+    @Volatile var chosen = listOf<java.io.File>()
+    @Volatile var fileHeld: java.util.concurrent.CountDownLatch? = null
+    @Volatile var noFile: String? = null
+    /** What asks for files here, where a test needs its own. */
+    @Volatile var chooser: @Composable ((List<java.io.File>) -> Unit) -> Unit = { done -> LaunchedEffect(Unit) { done(chosen) } }
+    /** What it answers before all else, or null: to the method and the path, the query and the body. */
+    @Volatile var answers: (String, String, String) -> Pair<Int, String>? = { _, _, _ -> null }
     /** What else it answers, by the method and the path. What it changes under a test it changes from another thread. */
     val more: MutableMap<String, String> = java.util.concurrent.ConcurrentHashMap()
     /** What every session's pane shows, where a test needs one. */
@@ -75,10 +86,12 @@ internal class ServedWindow {
             val body = x.requestBody.readBytes().decodeToString(); val path = x.requestURI.path.removePrefix("/appd"); val what = "${x.requestMethod} $path"
             if (x.requestMethod != "GET") asked += "$what${x.requestURI.query?.let { "?$it" }.orEmpty()} $body".trim()
             if (late > 0 && x.requestMethod == "POST" && (path.endsWith("/keys") || path.endsWith("/messages"))) Thread.sleep(late)
+            val file = what == "POST /v1/uploads"; if (file) fileHeld?.await()
             val now = sessions
-            val refused = no?.takeIf { x.requestMethod != "GET" && "/v1/sessions/" in what }
+            val refused = if (file) noFile else no?.takeIf { x.requestMethod != "GET" && "/v1/sessions/" in what }
             val held = when {
                 what in more -> more[what]
+                file -> """{"ok":true,"path":"/up/${x.requestURI.query.orEmpty().substringAfter("name=")}","bytes":${body.length},"readable":true}"""
                 what == "GET /v1/chats" -> chats
                 what == "GET /v1/archive" -> archives
                 what == "GET /v1/projects" -> projects
@@ -90,14 +103,14 @@ internal class ServedWindow {
                 now.any { what.startsWith("POST /v1/sessions/${it.name}/") } -> """{"ok":true}"""
                 else -> null
             }
-            val (code, answer) = if (refused != null) 409 to refused else if (held != null) 200 to held else 404 to """{"error":"no such session"}"""
+            val (code, answer) = answers(what, x.requestURI.query.orEmpty(), body) ?: if (refused != null) 409 to refused else if (held != null) 200 to held else 404 to """{"error":"no such session"}"""
             runCatching { val out = answer.toByteArray(); x.responseHeaders.add("Content-Type", "application/json"); x.sendResponseHeaders(code, out.size.toLong()); x.responseBody.use { it.write(out) } }
         }
         server.start()
         val dir = Files.createTempDirectory("core"); val core = asCore(dir.resolve("s"), server.address.port, hands)
         try {
             inWindow(size, settings = """{"setupDone":true,"localOfferSeen":true}""", link = CoreBoot.Outcome.ViaCore(dir.resolve("s"), "9.9.9", "http://127.0.0.1"), content = { store ->
-                CompositionLocalProvider(LocalDensity provides Density(1f, text)) { AppWindow(store, androidx.compose.runtime.remember {
+                CompositionLocalProvider(LocalDensity provides Density(1f, text), LocalFileChooser provides chooser) { AppWindow(store, androidx.compose.runtime.remember {
                     fun of(field: String) = store.coreDevice.javaClass.getDeclaredField(field).apply { isAccessible = true }
                     of("job").set(store.coreDevice, Job())
                     @Suppress("UNCHECKED_CAST")

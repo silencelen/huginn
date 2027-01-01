@@ -51,6 +51,8 @@ data class ComposerAttachment(
     val detail: String? = null,
     /** Source size at intake, stored size once the daemon has answered. */
     val bytes: Long? = null,
+    /** It goes with a message that has been sent and waits for it ([AttachmentController.claim]): not with the next one. */
+    val sent: Boolean = false,
 )
 
 /** The chip's view of it — the shared row in `:ui` draws both shells from this. */
@@ -93,7 +95,7 @@ interface AttachSink {
  * → marker, and a batch where some uploads fail still sends the ones that landed.
  *
  * Created per composer and [close]d with it, so leaving a chat cancels uploads
- * nobody is waiting for any more.
+ * nobody is waiting for any more. What a sent message waits for stays.
  */
 class AttachmentController(
     private val client: HuginnClient,
@@ -145,9 +147,9 @@ class AttachmentController(
         _items.value = emptyList()
     }
 
+    /** Their box goes. ⚠ Not what a sent message waits for: that was given up as soon as somebody had opened another session, and the words went without their files. */
     fun close() {
-        jobs.values.forEach { it.cancel() }
-        jobs.clear()
+        _items.value.filterNot { it.sent }.forEach { remove(it.id) }
     }
 
     // ------------------------------------------------------------- intake
@@ -168,8 +170,8 @@ class AttachmentController(
             if (files.isNotEmpty()) fail("that is not a file")
             return
         }
-        val taking = AttachBatch.accept(_items.value.size, real)
-        AttachBatch.refusedNote(_items.value.size, real.size)?.let { _failure.value = it }
+        val taking = AttachBatch.accept(chosen(), real)
+        AttachBatch.refusedNote(chosen(), real.size)?.let { _failure.value = it }
         taking.forEach { attachOne(it) }
     }
 
@@ -218,12 +220,22 @@ class AttachmentController(
     }
 
     private fun hasRoom(): Boolean {
-        if (AttachBatch.room(_items.value.size) > 0) return true
-        _failure.value = AttachBatch.refusedNote(_items.value.size, 1)
+        if (AttachBatch.room(chosen()) > 0) return true
+        _failure.value = AttachBatch.refusedNote(chosen(), 1)
         return false
     }
 
+    /** How many there are for the next message. */
+    private fun chosen(): Int = _items.value.count { !it.sent }
+
     // -------------------------------------------------------------- send
+
+    /** What is there now goes with the message that is being sent, and with no other: what [take] is to be given for it. */
+    fun claim(): Set<String> {
+        val its = _items.value.filterNot { it.sent }.mapTo(LinkedHashSet()) { it.id }
+        _items.update { list -> list.map { if (it.id in its) it.copy(sent = true) else it } }
+        return its
+    }
 
     /**
      * The markers to append to the message being sent, waiting out uploads still
@@ -243,9 +255,11 @@ class AttachmentController(
      * because one file failed, and it never silently drops one. What went wrong is
      * also left in [failure], because a silently un-attached file is the version
      * of this bug that takes a week to notice.
+     *
+     * Of [its] alone: what has been chosen since is for the message after it.
      */
-    suspend fun take(): TakeResult {
-        val running = jobs.values.toList()
+    suspend fun take(its: Set<String> = claim()): TakeResult {
+        val running = its.mapNotNull { jobs[it] }
         if (running.any { it.isActive }) {
             val settled = settleAll(running, SETTLE_TIMEOUT_MS)
             if (!settled) {
@@ -262,8 +276,8 @@ class AttachmentController(
         // Read and clear in ONE step: a plain read-then-clear drops an item
         // attached between the two, which is the send that loses an attachment
         // and never says so.
-        val all = _items.getAndUpdate { emptyList() }
-        jobs.clear()
+        val all = _items.getAndUpdate { list -> list.filterNot { it.id in its } }.filter { it.id in its }
+        its.forEach(jobs::remove)
         // BOTH lists come off the one ordered list, so both are in ATTACH order —
         // the failure line reads as "these attachments", and a line whose names
         // are in whatever order the uploads happened to give up in reads as a

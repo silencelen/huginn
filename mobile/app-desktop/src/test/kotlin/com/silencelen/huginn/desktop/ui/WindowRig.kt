@@ -10,8 +10,9 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.platform.ClipboardManager
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.InternalTestApi
 import androidx.compose.ui.test.SkikoComposeUiTest
-import androidx.compose.ui.test.runSkikoComposeUiTest
+import androidx.compose.ui.test.runInternalSkikoComposeUiTest
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.Density
 import com.silencelen.huginn.desktop.core.CoreBoot
@@ -21,10 +22,14 @@ import com.silencelen.huginn.desktop.Presence
 import com.silencelen.huginn.desktop.look.AppLook
 import java.io.File
 import java.nio.file.Files
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.test.StandardTestDispatcher
 import java.awt.event.KeyEvent as AwtKeyEvent
 
 /** The clipboard, which belongs to another program: that one says when it answers, and remembers who asked. */
@@ -77,7 +82,7 @@ internal class WindowRig(val test: SkikoComposeUiTest, val store: AppStore) {
     private val nowhere = java.awt.Canvas()
 }
 
-@OptIn(ExperimentalTestApi::class)
+@OptIn(ExperimentalTestApi::class, InternalTestApi::class, InternalComposeUiApi::class, ExperimentalCoroutinesApi::class)
 internal fun inWindow(size: Size = Size(900f, 700f), clipboard: SomebodysClipboard = SomebodysClipboard(), settings: String? = null, link: CoreBoot.Outcome = CoreBoot.Outcome.Direct("a test"), scale: Float = 1f, content: @Composable (AppStore) -> Unit, test: WindowRig.() -> Unit) {
     val dir = Files.createTempDirectory("huginn-window").toFile()
     if (settings != null) File(dir, "settings.json").writeText(settings)
@@ -86,8 +91,14 @@ internal fun inWindow(size: Size = Size(900f, 700f), clipboard: SomebodysClipboa
         val store = AppStore(DesktopSettings(File(dir, "settings.json")), Presence(), scope, link)
         // The look is the whole app's: without this it is as the test before has left it.
         AppLook.remember(store.settings)
-        runSkikoComposeUiTest(Size(size.width * scale, size.height * scale), Density(scale)) {
+        // As in the real window, what an effect starts runs after the drawing that has started it. In the middle of one, which is what the library does of
+        // itself, a list that is scrolled finds its rows half made, and that is an error of Compose's own.
+        val turns = StandardTestDispatcher()
+        runInternalSkikoComposeUiTest((size.width * scale).roundToInt(), (size.height * scale).roundToInt(), Density(scale), coroutineDispatcher = turns) {
             mainClock.autoAdvance = false
+            // ⚠ So does what asks for a turn of its own, before the next drawing. In the middle of Compose's round of tasks keys begin another one within it: that ends the app, or it stands still for ever.
+            val next: (() -> Unit) -> Unit = { does -> turns.dispatch(EmptyCoroutineContext) { does() } }
+            store.keyboard.ahead.turn = next; store.keyboard.drawn.soon = next
             // The window that is drawn between two drawings of the test is drawn at the test's own time.
             store.keyboard.drawn.time = { mainClock.currentTime * 1_000_000 }
             setContent { CompositionLocalProvider(LocalClipboardManager provides clipboard) { WindowSurround(store) { content(store) } } }

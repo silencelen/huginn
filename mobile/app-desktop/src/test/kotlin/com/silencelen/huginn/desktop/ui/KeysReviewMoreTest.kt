@@ -42,6 +42,7 @@ import com.silencelen.huginn.desktop.ui.common.Selection
 import com.silencelen.huginn.desktop.ui.common.SessionVerbs
 import com.silencelen.huginn.ui.system.TextButton
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.random.Random
 import org.junit.Test
 import kotlin.test.assertEquals
@@ -182,8 +183,10 @@ class KeysReviewMoreTest {
     /** With every processor busy, and a clipboard that answers now at once, now late, now too late. */
     @Test(timeout = 180_000)
     fun `two hundred times Paste from the menu, on a machine that has other things to do`() {
-        val clipboard = SomebodysClipboard("x"); var mine by mutableStateOf(""); var busy = true; val by = Random(5)
-        val others = (1..Runtime.getRuntime().availableProcessors() * 2).map { Thread { var n = 0L; while (busy) n += System.nanoTime() % 3; if (n < 0) println(n) }.apply { isDaemon = true; start() } }
+        val clipboard = SomebodysClipboard("x"); var mine by mutableStateOf(""); val by = Random(5)
+        // ⚠ No plain variable: whoever goes round in such a loop never sees it change, and all tests after this one have a busy machine.
+        val busy = AtomicBoolean(true)
+        val others = (1..Runtime.getRuntime().availableProcessors() * 2).map { Thread { var n = 0L; while (busy.get()) n += System.nanoTime() % 3; if (n < 0) println(n) }.apply { isDaemon = true; start() } }
         try {
             inWindow(clipboard = clipboard, content = { OutlinedTextField(mine, { mine = it }, Modifier.testTag("field")) }) {
                 var pasted = 0
@@ -201,6 +204,7 @@ class KeysReviewMoreTest {
                 }
                 assertTrue(pasted > 100, "$pasted of 200 had Paste")
             }
-        } finally { busy = false; others.forEach { it.join(1000) } }
+        } finally { busy.set(false); others.forEach { it.join(1000) } }
+        assertEquals(0, others.count { it.isAlive }, "still at it")
     }
 }

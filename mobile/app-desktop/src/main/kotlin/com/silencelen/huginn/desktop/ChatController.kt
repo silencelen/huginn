@@ -22,6 +22,7 @@ import com.silencelen.huginn.data.TranscriptPage
 import com.silencelen.huginn.ui.SuggestionCue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -48,6 +49,7 @@ import kotlinx.coroutines.launch
  *
  * Created per open chat and cancelled when it closes, which is the whole reason
  * it is not part of [AppStore] — a run has a lifecycle and the store does not.
+ * It closes later than its view where a message of it is still under way ([UnderWay]).
  */
 class ChatController(
     private val client: HuginnClient,
@@ -66,8 +68,9 @@ class ChatController(
      */
     private val onSessionStarted: (name: String?) -> Unit = {},
     private val questionDraftBook: QuestionDraftBook = QuestionDraftBook(),
+    /** Is told why a message was not sent, for where this chat's own lines are not seen. */
+    private val saysAway: (String) -> Unit = {},
 ) {
-
     /**
      * What this chat's Claude is asking (appd 3.17): only `session` requests —
      * a chat run draws no dialogs. Seeded from the chat's record at open, kept
@@ -214,8 +217,6 @@ class ChatController(
     /** What [pendingSend] says, with how often those words were there before: that one is not this one. */
     private var onItsWay: SendingMessage? = null
 
-    /** How often the text of [_pendingSend] stood in this chat before it was sent ([ChatArrival]). */
-    private var pendingBefore = 0
     val pendingSend: StateFlow<String?> = _pendingSend.asStateFlow()
 
     /** Suggested next messages. The rule for when to ask lives in `:core`. */
@@ -224,6 +225,20 @@ class ChatController(
 
     private var streamJob: Job? = null
     private var loadJob: Job? = null
+
+    /** What [send] has answered for the message that [streamJob] carries. */
+    private var there: CompletableDeferred<Boolean>? = null
+
+    /**
+     * That message: its [words], the name [mid] that it went with, and how often the words stood in this chat [before] it was sent ([ChatArrival]). ⚠ [pendingSend] only
+     * shows it, and shows it no more where the page seems to have it: that is no answer of the server's.
+     */
+    private class Carried(val words: String, val mid: String, val before: Int?)
+    private var carried: Carried? = null
+
+    /** How often [words] stand here now. Null: nobody knows, for the conversation has not been read, and the chat's record does not say that there is none. */
+    private fun timesBefore(words: String): Int? =
+        ChatArrival.before(_page.value, words, new = _detail.value?.let { it.turns == 0 && it.claudeSessionId == null && it.messages.isEmpty() } == true)
 
     /** Guards the reattach loop from becoming an unbounded retry against a dead route. */
     private var reattempts = 0
@@ -255,31 +270,38 @@ class ChatController(
      */
     private val recordRead = CompletableDeferred<Unit>()
 
+    private var started = false
+
+    /** Its view is there. One that has gone with a message under way comes back to the same one, and what the chat is by now is read again. */
     fun start() {
         scope.launch {
             loadTranscript()
-            refresh()
+            val read = refresh()
             recordRead.complete(Unit)
-            attachIfRunning()
+            if (read) attachIfRunning()
         }
+        if (started) return
+        started = true
         scope.launch {
             runCatching { client.models() }.onSuccess { _models.value = it }
         }
     }
 
-    /** The metadata: running, mode, model, effort, and where a live run has got to. */
-    suspend fun refresh(before: () -> Unit = {}) {
+    /** The metadata: running, mode, model, effort, and where a live run has got to. Says whether it could be read. */
+    suspend fun refresh(quiet: Boolean = false, before: () -> Unit = {}): Boolean {
         val read = runCatching { client.chat(chatId) }
         before()
         read
             .onSuccess {
                 _detail.value = it
                 _questions.value = it.questions
-                _running.value = it.running
-                // The record says what became of it, and shows it from here on: see [ChatStops].
-                if (_pendingSend.value?.let { sent -> ChatStops.over(it.messages, sent) } == true) _pendingSend.value = null
+                // What this chat is being sent is not there yet, and will be.
+                _running.value = it.running || there?.isActive == true
+                // The record says what became of it, and shows it from here on: see [ChatStops]. While the server has not answered, the same words in there are of an earlier one.
+                if (there?.isActive != true && _pendingSend.value?.let { sent -> ChatStops.over(it.messages, sent) } == true) _pendingSend.value = null
             }
-            .onFailure { _notice.value = LinkWords.of(it, "This chat could not be loaded.") }
+            .onFailure { if (!quiet) _notice.value = LinkWords.of(it, "This chat could not be loaded.") }
+        return read.isSuccess
     }
 
     /**
@@ -367,6 +389,9 @@ class ChatController(
      * the answer twice, which is the exact bug this contract exists to prevent.
      */
     private fun attachIfRunning() {
+        // ⚠ What carries a message is not cut off for this, or that is nowhere. It leads to the run by itself, as what follows it already does.
+        if (streamJob?.isActive == true) return
+        reattempts = 0
         consume(reattachFlow() ?: return)
     }
 
@@ -398,29 +423,37 @@ class ChatController(
      * transcript then carries it as a user message tagged `queued` — in place,
      * where it was typed, rather than as a banner about a message that is not
      * shown.
+     *
+     * What this gives back says whether the server has the message, once that is known. One that it has not got went to [onRefusedSend].
      */
-    fun send(text: String, scratchpadId: String? = null) {
+    fun send(text: String, scratchpadId: String? = null): Deferred<Boolean> {
+        val there = CompletableDeferred<Boolean>()
         val body = text.trim()
-        if (body.isEmpty()) return
+        if (body.isEmpty()) return there.apply { complete(true) }
         cue.clear()
         _unsent.value = emptyList()
+        val mid = ChatArrival.newId()
         scope.launch {
             if (_running.value) {
                 // The daemon composes the reference AT RECEIPT and stores the
                 // composed text, so a queued message quotes the page as it read
                 // when Send was pressed rather than when the queue drains.
-                val before = ChatArrival.times(_page.value, body)
-                runCatching { client.queueMessage(chatId, body, scratchpadId = scratchpadId) }
-                    .onSuccess { loadTranscript() }
+                val before = timesBefore(body)
+                runCatching { client.queueMessage(chatId, body, scratchpadId = scratchpadId, mid = mid) }
+                    .onSuccess {
+                        loadTranscript(); there.complete(true)
+                        // Its run may have ended in between, and this one has begun another.
+                        if (streamJob?.isActive != true && refresh()) attachIfRunning()
+                    }
                     .onFailure {
                         if (it is CancellationException) throw it
-                        if (HuginnClient.arrivalUnknown(it) && ChatArrival.look(client, chatId, body, wasRunning = true, before)) {
+                        if (HuginnClient.arrivalUnknown(it) && ChatArrival.look(client, chatId, body, wasRunning = true, before, mid)) {
                             _notice.value = HuginnClient.ARRIVED
                             loadTranscript()
+                            there.complete(true)
                         } else {
                             // The box was cleared at Send, and this text stands nowhere else.
-                            onRefusedSend(body)
-                            _notice.value = HuginnClient.notSent(it)
+                            notSent(body, HuginnClient.notSent(it), there)
                         }
                     }
                 return@launch
@@ -428,7 +461,6 @@ class ChatController(
             _partial.value = ""
             _notice.value = null
             _pendingSend.value = body
-            pendingBefore = ChatArrival.times(_page.value, body)
             onItsWay = SendingMessage.of(chatId, body, _page.value)
             _running.value = true
             // The silence between send and first token on a LOCAL chat is the
@@ -438,8 +470,29 @@ class ChatController(
                 _activity.value = WAKING
             }
             reattempts = 0
-            consume(client.sendMessage(chatId, body, scratchpadId = scratchpadId))
+            consume(client.sendMessage(chatId, body, scratchpadId = scratchpadId, mid = mid), Carried(body, mid, timesBefore(body)), there)
         }
+        return there
+    }
+
+    /**
+     * Nobody knows whether a message is there, and whoever is told so looks here for it. So the conversation is read again once the link is back, and its run is
+     * followed where there is one.
+     */
+    private fun looksAgain() {
+        scope.launch {
+            repeat(LOOKS) { n ->
+                if (refresh(quiet = true)) { loadTranscript(); attachIfRunning(); return@launch }
+                delay(LOOK_STEP_MS * (n + 1))
+            }
+        }
+    }
+
+    private fun notSent(words: String, why: String, there: CompletableDeferred<Boolean>?) {
+        onRefusedSend(words)
+        _notice.value = why
+        saysAway(HuginnClient.notSent(why))
+        there?.complete(false)
     }
 
     fun cancel() {
@@ -510,13 +563,17 @@ class ChatController(
      * its own dying body. It happened to work, and it is exactly the kind of thing
      * that stops working after an unrelated change.
      */
-    private fun consume(initial: Flow<ChatEvent>) {
+    private fun consume(initial: Flow<ChatEvent>, message: Carried? = null, sent: CompletableDeferred<Boolean>? = null) {
         streamJob?.cancel()
+        there = sent
+        carried = message
         streamJob = scope.launch {
-            var flow = initial
+            var flow: Flow<ChatEvent>? = initial
             while (true) {
                 sawStream = false
-                flow.collect { ev -> apply(ev) }
+                flow?.collect { ev -> apply(ev) }
+                // It ended without a refusal: the server took what it carried.
+                sent?.complete(true)
                 // Completing without `done` means the socket went away mid-run.
                 // The run is almost certainly still going on the host, so reattach
                 // rather than leaving a frozen half-answer on screen — that is
@@ -524,8 +581,15 @@ class ChatController(
                 if (!_running.value || reattempts >= MAX_REATTACH) break
                 reattempts++
                 delay(REATTACH_STEP_MS * reattempts)
-                refresh()
-                flow = reattachFlow() ?: break
+                // Not read, its record says nothing, and is asked again. ⚠ Never the first flow a second time: that would send the message twice.
+                val read = refresh()
+                flow = if (read) reattachFlow() else null
+                if (read && flow == null) {
+                    // It is over by now, and the conversation has what it said: half of that stood here as if more were to come.
+                    _partial.value = ""; _activity.value = null; _pendingSend.value = null
+                    loadTranscript()
+                    break
+                }
             }
             // Out of tries with the run still marked live: release the composer so
             // the reader can act, and read whatever did land.
@@ -537,10 +601,12 @@ class ChatController(
                 loadTranscript()
             }
         }
+        // Whatever else ends it, before a word has come: the message is in its box.
+        if (sent != null && message != null) streamJob?.invokeOnCompletion { if (sent.complete(false)) onRefusedSend(message.words) }
     }
 
     private suspend fun apply(ev: ChatEvent) {
-        if (ev !is ChatEvent.Failure) sawStream = true
+        if (ev !is ChatEvent.Failure) { sawStream = true; there?.complete(true) }
         when (ev) {
             // The daemon persists the user's message BEFORE it starts the run, so
             // this is the first moment the transcript can carry it — and the
@@ -550,6 +616,9 @@ class ChatController(
                 _activity.value = "thinking"
                 loadTranscript()
             }
+            // The chat is at work: another device has started that. The message waits there, and the loop that follows the stream asks for the run. The page has it from now
+            // on, and it is shown as being on its way until that is read.
+            ChatEvent.Queued -> { _running.value = true; _activity.value = null; loadTranscript() }
             is ChatEvent.Delta -> { _partial.value += ev.text; _activity.value = null }
             is ChatEvent.Assistant -> {
                 // The block is complete and now in the transcript, which is the
@@ -568,30 +637,33 @@ class ChatController(
                 _activity.value = null
             } else {
                 _activity.value = null
-                val sent = _pendingSend.value
+                val sent = carried?.takeIf { !sawStream && there?.isActive == true }
                 // Its link broke before a word came back. Whether huginn has the message is looked up: called refused, it would stand
                 // in the box again while its run is at work.
-                if (!sawStream && sent != null && ev.sent != ChatEvent.Sent.NO) {
-                    if (ev.sent == ChatEvent.Sent.YES || ChatArrival.look(client, chatId, sent, wasRunning = false, pendingBefore)) {
+                if (sent != null && ev.sent != ChatEvent.Sent.NO) {
+                    if (ev.sent == ChatEvent.Sent.YES || ChatArrival.look(client, chatId, sent.words, wasRunning = false, sent.before, sent.mid)) {
                         _notice.value = HuginnClient.ARRIVED
                         _pendingSend.value = null
+                        there?.complete(true)
                         loadTranscript()
                         // `running` stays: the loop that follows the stream asks for the run, or finds it over.
                         return
                     }
                 }
-                _notice.value = ev.text
-                if (!sawStream) {
+                if (sent != null) {
                     // Nothing streamed before this: the daemon REFUSED the send
                     // (a 4xx at the door — machine offline, mode not allowed).
                     // No run exists, so a reattach would only re-ask; the typed
                     // message goes back to the composer instead of sitting on
                     // screen as a delivered bubble with the spinner latched.
-                    _pendingSend.value?.let(onRefusedSend)
+                    notSent(sent.words, ev.text, there)
                     _pendingSend.value = null
-                    _running.value = false
+                    // Unless another one is there, which is followed then.
+                    _running.value = _detail.value?.running == true
+                    if (!_running.value && HuginnClient.arrivalUnknown(ev.text)) looksAgain()
                 } else {
-                    // Mid-run failure: `running` is NOT cleared — a failure
+                    _notice.value = ev.text
+                    // Mid-run failure, or the run could not be followed again just now: `running` is NOT cleared — a failure
                     // frame may precede a reattach, and blanking it would stop
                     // the reattach happening.
                 }
@@ -616,5 +688,9 @@ class ChatController(
 
         /** Linear, not exponential: five tries reach 15s, which is the right shape for a socket that may simply have blinked. */
         const val REATTACH_STEP_MS = 1_000L
+
+        /** More than a minute, for a link that comes back. */
+        const val LOOKS = 8
+        const val LOOK_STEP_MS = 2_000L
     }
 }

@@ -13,6 +13,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -145,6 +146,24 @@ class KeysWaitTest {
     @Test
     fun `a click into the same box`() = assertEquals(typed, goes(p) { clicks(hasSetTextAction() and isFocused()) })
 
+    /** Wherever it falls, and whether anything waits or not: Compose gives a field back the text that it has drawn, and what was typed since then is not in that. */
+    @Test
+    fun `a click among the letters, and the last of them is not drawn yet`() {
+        val keys = listOf(listOf(home) + p to "pears", lastWords("s") to "earss", listOf(LastPress(Key.Backspace)) to "ear", listOf(LastPress(Key.MoveEnd)) + lastWords("th") to "earsth")
+        val places = listOf(2f, 12f, 20f, 60f)
+        val got = mutableListOf<String>()
+        at.sessions = listOf(ServedWindow.Row("orchard", 7), ServedWindow.Row("meadow", 8))
+        at.open {
+            test.runOnUiThread { store.openSession("orchard") }; frames(40)
+            for ((typed, _) in keys) for (x in places) {
+                test.runOnUiThread { store.drafts.set("sess:orchard", "ears") }; frames(20); fast(listOf(LastPress(Key.MoveEnd))); frames(20)
+                fast(typed); test.onAllNodes(hasSetTextAction() and isFocused()).onFirst().performMouseInput { click(Offset(x, centerY)) }; frames(20)
+                got += store.drafts["sess:orchard"]
+            }
+        }
+        assertEquals(keys.flatMap { (_, holds) -> places.map { holds } }, got)
+    }
+
     @Test
     fun `the session ends`() {
         var card = ""
@@ -169,7 +188,7 @@ class KeysWaitTest {
                 if (up) AlertDialog({ up = false }, { TextButton({ yes++; up = false }, Modifier.takesKeyboard()) { Text("Yes") } }, title = { Text("Delete it?") })
             }) {
                 fun fast(ps: List<LastPress>) = test.runOnUiThread { ps.forEach { p -> eventsOf(p).forEach { e -> if (!hears.first(e) && !test.scene.sendKeyEvent(e)) hears.then(e) } } }
-                frames(40); fast(lastWords("ears")); frames(20); if (soon) store.keyboard.drawn.soon = { SwingUtilities.invokeLater(it) }
+                frames(40); fast(lastWords("ears")); frames(20); store.keyboard.drawn.soon = if (soon) ({ SwingUtilities.invokeLater(it) }) else null
                 fast(listOf(home) + p + enter); test.runOnUiThread { up = true }; frames(40)
                 got = "$yes $up ${store.drafts["sess:orchard"].let { if ("p" in it) "whole" else it }}"
             }

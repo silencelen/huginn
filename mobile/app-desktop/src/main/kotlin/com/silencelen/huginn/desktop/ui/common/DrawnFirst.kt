@@ -120,6 +120,12 @@ class DrawnFirst(private val front: () -> Any?, private val field: () -> Any?) {
         while (true) { if (kept()) continue; if (waits.isEmpty() || !shows()) return; send() }
     }
 
+    /**
+     * Somebody clicks. What waits is done before that, and what has been typed is drawn: ⚠ where a click moves the caret, Compose gives back the text of the
+     * field as it was drawn last, and a letter since then was gone.
+     */
+    fun clicks() { settles(); if (since != Since.NOTHING) shows() }
+
     /** Has the window drawn there and then. ⚠ Not in the middle of Compose's own round of tasks: it would begin that once more, and end the app. */
     internal fun shows(): Boolean {
         if (WALKS.walk { all -> all.anyMatch { it.className == ROUND || it.className == SCENE && it.methodName == "render" } }) return false

@@ -202,7 +202,10 @@ class WindowKeys(private val store: AppStore, internal val scope: CoroutineScope
         // the shell underneath it is a palette you cannot type in.
         // The same for a dialog or a menu: what it does not take itself is
         // for nobody. Ctrl+N opened a new chat behind an open dialog.
-        val overlay = palette.value || cheats.value || store.open.inFront
+        // ⚠ And it is there this very moment: that one has gone is heard of only
+        // after the drawing, and a key that waited for Ctrl K to go comes before
+        // that. Ctrl+2 right after Escape did nothing.
+        val overlay = palette.value || cheats.value || store.open.inFront && store.open.front() != null
         // `typing` is left at its default: this shell has no focus signal
         // to give it — Compose puts the whole window in ONE AWT component,
         // so nothing out here can see which composable has the caret, and

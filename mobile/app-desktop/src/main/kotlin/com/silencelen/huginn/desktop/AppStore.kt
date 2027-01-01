@@ -49,6 +49,7 @@ import com.silencelen.huginn.desktop.update.BuildInfo
 import com.silencelen.huginn.data.DraftBook
 import com.silencelen.huginn.data.cleanupApi
 import com.silencelen.huginn.data.SentHistory
+import com.silencelen.huginn.data.SentTo
 import com.silencelen.huginn.ui.AttachmentImageLoader
 import com.silencelen.huginn.ui.SkiaImageBytesDecoder
 import com.silencelen.huginn.ui.SoundLevels
@@ -78,8 +79,10 @@ import com.silencelen.huginn.data.WatchEvent
 import com.silencelen.huginn.desktop.update.DesktopUpdater
 import com.silencelen.huginn.data.OkHttpDaemonTransport
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -102,9 +105,11 @@ import java.io.File
 import java.time.LocalTime
 import com.silencelen.huginn.desktop.update.parkedThrough
 import kotlinx.coroutines.flow.runningFold
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -450,6 +455,9 @@ class AppStore(
      */
     val drafts = DraftBook(settings, scope)
 
+    /** What has been sent from here and is not with the server yet, whatever is open by then. */
+    val underWay = UnderWay { _sessions.value.takeIf { _sessionsLoaded.value } }
+
     /** The conversation that was opened last has the keyboard in its message box, once that is there. */
     val keyboard = KeyboardWish()
 
@@ -536,7 +544,10 @@ class AppStore(
     fun openBuddySettings() = openSetting(BUDDY_ROW)
 
     /** ⚠ Before something else is opened: keys that wait are for what is open now. A notification opens a session, too, and is no click in the window. */
-    private fun keysFirst() { if (java.awt.EventQueue.isDispatchThread()) keyboard.drawn.settles() }
+    fun keysFirst() { if (java.awt.EventQueue.isDispatchThread()) keyboard.drawn.settles() }
+
+    /** Does [what] on the window's thread, in a turn of its own. ⚠ In the middle of Compose's round of tasks, where a coroutine of a view is, no key can be done first. */
+    suspend fun inTurn(what: () -> Unit) = suspendCancellableCoroutine<Unit> { done -> keyboard.ahead.turn { done.resumeWith(runCatching(what)) } }
 
     fun openView(v: View) {
         keysFirst()
@@ -607,12 +618,16 @@ class AppStore(
 
     private val refused = java.util.concurrent.ConcurrentHashMap<String, String>()
 
+    /** What was written for something that is not there any more, until somebody has read that. */
+    val notSent get() = drafts.notSent
+
     /** Words that found no message box: at the end of the draft of what they were typed for. */
     private fun leaves(key: String, words: String, goesOn: Boolean = false) {
         if (key.startsWith(ENDED)) {
             val name = key.removePrefix(ENDED); val card = _sessionEnded.value
-            if (card?.name == name) _sessionEnded.value = card.copy(typed = card.typed + words)
-            else noteAction("“$name” has ended. What you typed for it was not sent: “$words”")
+            // ⚠ Only while somebody can see it: it goes with the next thing that is opened there, and nobody had read the words.
+            if (card?.name == name && _view.value == View.SESSIONS && _sessionName.value == null) _sessionEnded.value = card.copy(typed = card.typed + words)
+            else saysEnded(name, words)
             return
         }
         val had = drafts[key]
@@ -635,6 +650,76 @@ class AppStore(
         return {
             if (words.isNotBlank()) leaves(ENDED + name, words)
             if (typing) keyboard.ahead.run { lingers(begins(), ENDED + name) }
+        }
+    }
+
+    /** [words] were for the session [name], which is over. They are said until somebody has read them. */
+    fun saysEnded(name: String, words: String) = notSent.says("“$name” has ended. What you typed for it was not sent:", words)
+
+    /**
+     * [words] were sent from [desk] to the session [to], and did not go, for the reason [why]. They are in its box again, or in its draft. Where there is no such session any more nobody would
+     * see them there, and where the next one has its name they are not for that: they are said instead.
+     *
+     * @return whether its box has them
+     */
+    suspend fun cameBack(desk: Desk, words: String, to: SentTo, why: Throwable): Boolean {
+        if (desk.deleted) return false
+        // The list decides. But not before the words are in the box that somebody is looking at, where nothing says that it is not there any more.
+        if (desk.open && to.name == desk.name && !SentTo.notThere(why) && !to.nameTaken(_sessions.value)) { desk.back(words); return true }
+        var list: List<Session>? = null
+        refreshSessions { client.sessions(preview = true).also { list = it } }
+        // Where it is known that the next one has its name, that one has the words only if it is seen to be the same after all.
+        val next = desk.past || SentTo.replaced(why)
+        val now = if (next && (to.born == null || list == null)) null else to.nameIn(list ?: _sessions.value)
+        if (now == desk.name) { desk.back(words); return true }
+        if (now == null) saysEnded(desk.name, words) else notSent.says("“${desk.name}” is called “$now” now. What you typed for it was not sent:", words)
+        return false
+    }
+
+    /** The names that this app gives just now, by the old one: true once the server has given it and everything has gone along, false where it has not. */
+    private val renames = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
+
+    /** Does [what], which gives the session [name] another name and has what belongs to it go along. */
+    suspend fun renames(name: String, what: suspend () -> Unit) {
+        val done = CompletableDeferred<Boolean>().also { renames[name] = it }
+        try { what(); done.complete(true) } finally { renames.remove(name, done); done.complete(false) }
+    }
+
+    /**
+     * The server knows no session [name] any more, which is open here. ⚠ THAT DOES NOT SAY THAT [it] IS OVER: this app may have given it another name just now, and hear that it has it only
+     * after this, or another device may have. Then it is open under that one, and what somebody has written there is in its box. Somebody may open another one while the server is asked: then
+     * that stays open, and what was written for this one goes along all the same, or is said.
+     *
+     * @return false where it is over
+     */
+    suspend fun goesOn(name: String, it: SentTo?): Boolean {
+        if (renames[name]?.await() == true) return true
+        // Nobody gives a project's own sessions another name.
+        if (it?.born == null || _sessionName.value != name || _projectMember.value == name) return false
+        val had = drafts.drafts.value
+        // ⚠ Not in the scope of its view, which ends with that.
+        return scope.async {
+            val now = runCatching { client.sessions(preview = true) }.getOrNull()?.let(it::nameIn)?.takeIf { it != name }
+            inTurn {
+                if (now == null) { if (_sessionName.value != name) keepsWords(name)(); return@inTurn }
+                // As when it is renamed here (Shell.kt). What stood under that name before is of an older one.
+                keysFirst(); underWay.renamed(name, now)
+                val from = DraftBook.sessionKey(name); val to = DraftBook.sessionKey(now)
+                drafts.move(from, to, old = had[to].orEmpty()); sentHistory.move(from, to); queuedDrafts.move(name, now); calls(name, now)
+                if (_sessionName.value == name) openSession(now)
+            }
+            now != null
+        }.await()
+    }
+
+    /** The same for a chat, whose draft has them by then: where it was deleted on another device meanwhile, nobody can open that. */
+    suspend fun cameBackTo(desk: Desk) {
+        fun seen() = desk.open || desk.deleted
+        if (seen() || (runCatching { client.chat(desk.name) }.exceptionOrNull() as? HuginnClient.HuginnException)?.code != 404) return
+        // ⚠ On the desk's thread: the next message may come back there just now, and would go with a draft that was read before it.
+        withContext(desk.thread) {
+            val words = if (seen()) "" else drafts[desk.key].also { drafts.clear(desk.key) }
+            if (words.isNotBlank()) notSent.says("“${desk.title}” has been deleted. What you typed for it was not sent:", words)
         }
     }
 
@@ -664,6 +749,8 @@ class AppStore(
         _chatId.value = id
         keyboard.asks(id?.let(DraftBook::chatKey))
         if (leaving == null || leaving == id) return
+        // Its first message waits for a file, or has not got there yet: it is not empty, and would be deleted under that.
+        if (DraftBook.chatKey(leaving) in underWay) return
         val row = _chats.value.firstOrNull { it.id == leaving }
         if (!com.silencelen.huginn.ui.ChatRules.leftEmpty(row, drafts[DraftBook.chatKey(leaving)])) return
         scope.launch {
@@ -2653,6 +2740,9 @@ class AppStore(
             .onFailure { note(Faults.CHATS, it); refreshRounds() }
     }
 
+    /** The session [from] is called [to] from now on, also before the next list says so: what is open over it goes by its row. Where the list has it already, [from] is the next one with that name. */
+    fun calls(from: String, to: String) = _sessions.update { all -> if (all.any { it.name == to }) all else all.map { if (it.name == from) it.copy(name = to) else it } }
+
     suspend fun refreshSessions(fetch: suspend () -> List<Session> = { client.sessions(preview = true) }) {
         // preview=1: the list rows show what each session is doing, which is the
         // only thing that makes the list worth reading at a glance.
@@ -2808,6 +2898,7 @@ class AppStore(
         for (n in names) {
             runCatching { kill(n) }
                 .onSuccess {
+                    underWay.deleted(DraftBook.sessionKey(n))
                     drafts.clear(DraftBook.sessionKey(n))
                     sentHistory.clear(DraftBook.sessionKey(n))
                     queuedDrafts.drop(n)
@@ -3158,6 +3249,15 @@ class AppStore(
      */
     fun flushLanding() {
         settings.setLanding(_view.value, _chatId.value, _sessionName.value)
+    }
+
+    /**
+     * The same for what somebody has written. What was sent and still waits for its files does not go any more, and is in its box when the app is there again: it was in
+     * none, and nobody would have said that it did not go.
+     */
+    fun flushWords() {
+        underWay.drops()
+        kotlinx.coroutines.runBlocking { drafts.land() }
     }
 
     /**

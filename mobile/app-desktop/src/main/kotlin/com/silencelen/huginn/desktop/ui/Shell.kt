@@ -97,6 +97,7 @@ import com.silencelen.huginn.data.App
 import com.silencelen.huginn.data.ProjectRow
 import com.silencelen.huginn.ui.ProjectRules
 import com.silencelen.huginn.data.DraftBook
+import com.silencelen.huginn.data.NotSentWords
 import com.silencelen.huginn.data.Device
 import com.silencelen.huginn.data.Round
 import com.silencelen.huginn.data.Scratchpad
@@ -270,6 +271,7 @@ fun Shell(store: AppStore) {
     val sessionEnded by store.sessionEnded.collectAsState()
     val watchConnected by store.watchConnected.collectAsState()
     val error by store.error.collectAsState()
+    val notSent by store.notSent.all.collectAsState()
     val route by store.route.collectAsState()
     val routeBook by store.routeBook.collectAsState()
     val status by store.status.collectAsState()
@@ -336,11 +338,9 @@ fun Shell(store: AppStore) {
         runCatching { block() }.onFailure { store.noteError(it) }
     }
 
-    fun copy(text: String) {
-        runCatching {
-            Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(text), null)
-        }
-    }
+    /** Whether the clipboard has it: another program can have that open. */
+    fun copy(text: String): Boolean =
+        runCatching { Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(text), null) }.isSuccess
 
     val verbs = rememberRowVerbs(store, store.scope)
     val chatVerbs = verbs.chats
@@ -782,6 +782,9 @@ fun Shell(store: AppStore) {
                     onDismissError = { store.clearError() },
                     onOpenSession = { store.openSession(it) },
                     onClearSelection = { if (view == View.SESSIONS) sessionSel = Selection() else chatSel = Selection() },
+                    notSent = notSent.firstOrNull(),
+                    onCopyWords = { store.notSent.read(it, ::copy) },
+                    onReadWords = { store.notSent.read(it) },
                 )
             }
             BuddyOutside(store)
@@ -842,26 +845,39 @@ fun Shell(store: AppStore) {
                                 store.refreshChats()
                             }
                             is RenameTarget.OfSession -> if (store.toldStillThere(listOf(target.id), target.since).isNotEmpty()) act {
-                                store.client.renameSession(target.id, next, target.since[target.id])
-                                // MOVED, not dropped. A session's draft is keyed by
-                                // name, so a rename orphans it under a key nothing
-                                // will ever read again — and half a typed instruction
-                                // is worth keeping across a rename. The phone has done
-                                // this since sessions became renameable.
-                                store.drafts.move(
-                                    DraftBook.sessionKey(target.id),
-                                    DraftBook.sessionKey(next),
-                                )
-                                store.sentHistory.move(
-                                    DraftBook.sessionKey(target.id),
-                                    DraftBook.sessionKey(next),
-                                )
-                                store.queuedDrafts.move(target.id, next)
+                                // What stands in the new name's box already was for another one, which is over.
+                                val old = store.drafts[DraftBook.sessionKey(next)]
+                                store.renames(target.id) {
+                                    store.client.renameSession(target.id, next, target.since[target.id])
+                                    // At one go, and on the window's thread: a letter that is typed
+                                    // in between, or a message that comes back, would be in the draft
+                                    // of a name that nothing reads any more.
+                                    store.inTurn {
+                                        store.keysFirst()
+                                        store.underWay.renamed(target.id, next)
+                                        // MOVED, not dropped. A session's draft is keyed by
+                                        // name, so a rename orphans it under a key nothing
+                                        // will ever read again — and half a typed instruction
+                                        // is worth keeping across a rename. The phone has done
+                                        // this since sessions became renameable.
+                                        store.drafts.move(
+                                            DraftBook.sessionKey(target.id),
+                                            DraftBook.sessionKey(next),
+                                            old,
+                                        )
+                                        store.sentHistory.move(
+                                            DraftBook.sessionKey(target.id),
+                                            DraftBook.sessionKey(next),
+                                        )
+                                        store.queuedDrafts.move(target.id, next)
+                                        store.calls(target.id, next)
+                                        // The open session is addressed by name, so a rename
+                                        // that did not follow leaves the detail pane polling a
+                                        // session that no longer exists.
+                                        if (store.sessionName.value == target.id) store.openSession(next)
+                                    }
+                                }
                                 store.refreshSessions()
-                                // The open session is addressed by name, so a rename
-                                // that did not follow leaves the detail pane polling a
-                                // session that no longer exists.
-                                if (store.sessionName.value == target.id) store.openSession(next)
                             }
                         }
                     },
@@ -905,6 +921,7 @@ fun Shell(store: AppStore) {
                                 target.ids.forEach { id ->
                                     runCatching { store.client.deleteChat(id) }
                                         .onSuccess {
+                                            store.underWay.deleted(DraftBook.chatKey(id))
                                             store.drafts.clear(DraftBook.chatKey(id))
                                             store.sentHistory.clear(DraftBook.chatKey(id))
                                             if (store.chatId.value == id) store.openChat(null)
@@ -1515,6 +1532,10 @@ internal fun StatusLine(
     onDismissError: () -> Unit,
     onOpenSession: (String) -> Unit,
     onClearSelection: () -> Unit,
+    /** Words that no box has any more. They stand before everything else here until somebody has read them: a click beside the one that is meant would lose them. */
+    notSent: NotSentWords.One? = null,
+    onCopyWords: (NotSentWords.One) -> Unit = {},
+    onReadWords: (NotSentWords.One) -> Unit = {},
 ) {
     val scheme = MaterialTheme.colorScheme
     // Those that ask something first, as in the tray's menu: a click opens the first of them.
@@ -1524,12 +1545,21 @@ internal fun StatusLine(
     HorizontalDivider(color = LocalHuginnColors.current.outlineHairline)
     Row(
         Modifier.fillMaxWidth().height(Frame.statusHeight.forText)
-            .background(if (error != null) scheme.error.copy(alpha = 0.12f) else scheme.surfaceVariant)
+            .background(if (error != null || notSent != null) scheme.error.copy(alpha = 0.12f) else scheme.surfaceVariant)
             .padding(horizontal = Space.wide),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Space.wide),
     ) {
-        if (error != null) {
+        if (notSent != null) {
+            Tip(notSent.line, Modifier.weight(1f)) {
+                Text(notSent.line, style = DeskType.status, color = scheme.error, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            }
+            for ((what, does) in listOf("Copy" to onCopyWords, "Dismiss" to onReadWords)) Text(
+                what, style = DeskType.status, color = scheme.primary,
+                modifier = Modifier.pointerHoverIcon(PointerIcon(Cursor(Cursor.HAND_CURSOR)))
+                    .focusMark(inset = ROUND_WORDS).clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, role = Role.Button) { does(notSent) },
+            )
+        } else if (error != null) {
             Tip(
                 "${LinkWords.causeOf(error) ?: error}\n\nClick to dismiss. Huginn goes on trying by itself.",
                 Modifier.weight(1f),

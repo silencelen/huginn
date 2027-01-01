@@ -124,6 +124,7 @@ import com.silencelen.huginn.data.DraftBook
 import com.silencelen.huginn.data.HuginnClient
 import com.silencelen.huginn.data.QuickActions
 import com.silencelen.huginn.desktop.Composer
+import com.silencelen.huginn.desktop.Desk
 import com.silencelen.huginn.desktop.SendQueue
 import com.silencelen.huginn.desktop.AppStore
 import com.silencelen.huginn.desktop.SessionController
@@ -136,7 +137,6 @@ import com.silencelen.huginn.desktop.attach.AwtTransfer
 import com.silencelen.huginn.desktop.attach.chip
 import com.silencelen.huginn.desktop.attach.appendDropped
 import com.silencelen.huginn.desktop.attach.attachmentDropTarget
-import com.silencelen.huginn.desktop.attach.rememberAttachmentController
 import com.silencelen.huginn.ui.AttachChipRow
 import com.silencelen.huginn.ui.PANE_SEPARATOR
 import com.silencelen.huginn.ui.composeMessage
@@ -159,13 +159,11 @@ import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import kotlinx.coroutines.currentCoroutineContext
 import kotlin.coroutines.cancellation.CancellationException
 import com.silencelen.huginn.desktop.ui.session.rememberModels
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import com.silencelen.huginn.data.ModelChoice
 import com.silencelen.huginn.data.SessionHeadroom
+import com.silencelen.huginn.data.SentTo
 import com.silencelen.huginn.data.StatusHeadroom
 import com.silencelen.huginn.ui.AutoResumeChip
 import com.silencelen.huginn.ui.CompactingChip
@@ -320,12 +318,15 @@ fun SessionView(
     // snapshot the composition already has is the last honest copy of it.
     val row = sessions.firstOrNull { it.name == name }
     val which = whichSession(name, row?.createdAt ?: 0)
+    // Which one it is, also once the list has it under another name or not at all.
+    val whom = remember(name) { arrayOfNulls<SentTo>(1) }
+    if (row != null) SideEffect { whom[0] = SentTo.of(name, sessions) }
 
     // The session ended under the viewer. Nothing here can be true any more, so
     // leave rather than showing a pane that no longer exists. Its draft is on the
     // card that says so (AppStore.noteSessionEnded).
     LaunchedEffect(gone) {
-        if (gone) {
+        if (gone && !store.goesOn(name, whom[0])) {
             // ⚠ SAID, NOT JUST CLOSED. `openSession(null)` alone dropped the pane
             // to the generic "No session open" state on top of a transcript
             // somebody was reading, with nothing to say what had happened — and a
@@ -741,9 +742,17 @@ fun SessionView(
         }) {
         // ⚠ ITS OWN BOX: Ctrl Z, a message fetched back and the caret are of what somebody wrote here, and took the draft of the next one away.
         key(draftKey) {
+        // What is sent from here goes on without this view, see [com.silencelen.huginn.desktop.UnderWay].
+        val desk = remember {
+            store.underWay.desk(draftKey, row?.createdAt?.takeIf { it > 0 }) { ended ->
+                Desk(name, draftKey, store.client, viewScope.coroutineContext, says = store::noteAction, ended = ended, toDraft = { key, puts -> store.drafts.set(key, puts(store.drafts[key])) }, lost = store::saysEnded)
+            }
+        }
+        // The next one can have its name while this view is open.
+        SideEffect { row?.createdAt?.takeIf { it > 0 }?.let { desk.since = it } }
         Composer(
             controller = controller,
-            client = store.client,
+            desk = desk,
             draft = draft,
             onDraft = setDraft,
             // Separate from `onDraft("")` on purpose: emptying the box is a
@@ -752,8 +761,8 @@ fun SessionView(
             // afterwards and put the message back in the composer as a draft. That
             // is a bug the Electron client actually shipped.
             onSent = { store.drafts.clear(draftKey) },
-            // In front of what has been typed since, which it must not write over.
-            onRestore = { setDraft(BoxText.cameBack(it, store.drafts[draftKey])) },
+            onBack = store::cameBack,
+            meant = { SentTo.of(name, store.sessions.value) },
             wish = store.keyboard,
             wishKey = draftKey,
             history = history,
@@ -768,7 +777,6 @@ fun SessionView(
                     store.asking.confirming = ConfirmTarget.InterruptAsking(name, since?.let { mapOf(name to it) }.orEmpty())
                 }
             },
-            scope = viewScope,
             pads = if (padsAvailable == true) pads else emptyList(),
             padRefId = padRefs[padRefKey],
             onPadRef = { store.setPadRef(padRefKey, it); store.keyboard.asks(draftKey) },
@@ -1943,17 +1951,19 @@ private fun KeyBar(controller: SessionController, live: Boolean, onToggleLive: (
 @Composable
 private fun Composer(
     controller: SessionController,
-    client: HuginnClient,
+    /** Its files, and what goes from it: also when this box has gone. */
+    desk: Desk,
     draft: String,
     onDraft: (String) -> Unit,
     onSent: () -> Unit,
-    /** Puts the text back when a send could not be delivered. See [submit]. */
-    onRestore: (String) -> Unit,
+    /** Puts the text back when a send could not be delivered, and answers whether its box has it: that of a session that has ended has not. See [submit]. */
+    onBack: suspend (Desk, String, SentTo, Throwable) -> Boolean,
     history: List<String>,
     onRecord: (String) -> Unit,
     working: Boolean,
     onInterrupt: () -> Unit,
-    scope: CoroutineScope,
+    /** The session that this is the box of, as the list has it now. */
+    meant: () -> SentTo,
     pads: List<com.silencelen.huginn.data.Scratchpad> = emptyList(),
     padRefId: String? = null,
     onPadRef: (String?) -> Unit = {},
@@ -1972,7 +1982,7 @@ private fun Composer(
     wrapUpNotice: String? = null,
     onDismissWrapUpNotice: () -> Unit = {},
 ) {
-    val attachments = rememberAttachmentController(client, scope, controller.name)
+    val attachments = desk.files
     val pending by attachments.items.collectAsState()
     val failure by attachments.failure.collectAsState()
     var picking by remember { mutableStateOf(false) }
@@ -1984,7 +1994,8 @@ private fun Composer(
     // Per item: four uploads and one refusal still have three things to say.
     // A page goes alone as well.
     val chosenPad = pads.firstOrNull { it.id == padRefId }
-    val canSend = draft.isNotBlank() || pending.any { it.status != AttachStatus.FAILED } || chosenPad != null
+    val withFiles = pending.any { !it.sent && it.status != AttachStatus.FAILED }
+    val canSend = draft.isNotBlank() || withFiles || chosenPad != null
     // A `!command` runs in the pane's shell, not in Claude (`:core` ShellMode):
     // the field takes the attention tint, a line says so, and the send carries
     // `shell: true` so the daemon types the `!` itself. Decided once, here.
@@ -2005,70 +2016,66 @@ private fun Composer(
     val copy = remember { FieldsCopy(field) }
     SideEffect { copy.drawn(field) }
 
+    DisposableEffect(desk) {
+        desk.opens()
+        desk.session = controller
+        desk.box = { puts -> field = BoxText.follows(field, puts(field.text)) }
+        onDispose { desk.box = null; desk.leaves() }
+    }
+
     val submit: () -> Unit = {
         val body = field.text
-        if (body.isNotBlank() || pending.any { it.status != AttachStatus.FAILED } || chosenPad != null) {
+        if (body.isNotBlank() || withFiles || chosenPad != null) {
             field = TextFieldValue("")
             if (body.isNotBlank()) onRecord(body)
             recall.value = null
             // Of what is sent, and not of what the line above the field says by now.
             val shell = ShellMode.isShellCommand(body)
             // Captured before the composer is emptied: the reference belongs to
-            // the message being sent, not to whatever is typed next.
-            val padId = padRefId
+            // the message being sent, not to whatever is typed next. What is chosen
+            // beside a shell command is for the next one: that carries nothing but itself.
+            val padId = padRefId.takeIf { !shell }
             // And so does what the pane shows: whoever sends from there means what is in it now.
             val seen = if (tab == SessionTab.SCREEN) controller.screen.value else null
+            val to = meant()
             onSent()
-            onSent2()
-            var posted = false
-            scope.launch {
-                try {
-                    val taken = attachments.take()
-                    // PANE_SEPARATOR between the markers TOO, not only between the
-                    // text and the first one: this line is typed into a pane where
-                    // a newline is the submit key.
-                    // A shell command carries nothing but itself: no attachment
-                    // markers, no page — the daemon refuses a scratchpad with
-                    // `shell`, and a file path appended to `!ls` is not a command.
-                    val full = if (shell) body else composeMessage(body, taken.markers, PANE_SEPARATOR)
-                    // Cancellation is cooperative, so a scope killed while take()
-                    // was returning would otherwise reach a sendLine that never
-                    // runs and still count as sent.
-                    ensureActive()
-                    // Awaited, not fired-and-forgotten: the box was emptied on
-                    // press, so a refusal with no answer left the text (and the
-                    // attached page) existing nowhere.
-                    // With files it is a message for Claude, wherever it is sent.
-                    // ⚠ From here on the server may have it, so it is waited for even when this view goes meanwhile: given up in the middle, a message
-                    // that had been sent stood in the box again, and the next Enter sent it twice.
-                    if (full.isNotEmpty() || chosenPad != null) withContext(NonCancellable) {
-                        posted = controller.sendLineNow(
-                            full, scratchpadId = if (shell) null else padId, shell = shell, seen = seen.takeIf { taken.markers.isEmpty() },
-                        )
-                    } else posted = true
-                } finally {
-                    // take() parks for the whole upload on a scope that dies with
-                    // this view, so leaving the session mid-upload cancels the
-                    // send — and the box was emptied the moment it was pressed.
-                    // Without this the message is simply gone, with no error and
-                    // nothing left to retry from.
-                    //
-                    // And a server that said no: the text is in this session's draft
-                    // then, whatever is open by now.
-                    if (!posted) {
-                        onRestore(body)
-                        // Here as well, or the next letter comes before the box is drawn and writes over it.
-                        field = BoxText.follows(field, BoxText.cameBack(body, field.text))
-                        if (padId != null) onPadRefRestore(padId)
-                    }
+            if (!shell) onSent2()
+            desk.sends(body, withFiles = !shell, to = to) {
+                // PANE_SEPARATOR between the markers TOO, not only between the
+                // text and the first one: this line is typed into a pane where
+                // a newline is the submit key.
+                // A shell command carries nothing but itself: no attachment
+                // markers, no page — the daemon refuses a scratchpad with
+                // `shell`, and a file path appended to `!ls` is not a command.
+                val markers = it.taken.markers
+                val full = if (shell) body else composeMessage(body, markers, PANE_SEPARATOR)
+                it.words = full
+                // Awaited, not fired-and-forgotten: the box was emptied on
+                // press, so a refusal with no answer left the text (and the
+                // attached page) existing nowhere.
+                // With files it is a message for Claude, wherever it is sent.
+                to.name = desk.name
+                if (full.isNotEmpty() || chosenPad != null) (desk.session ?: controller).sendLineNow(
+                    full, scratchpadId = padId, shell = shell, seen = seen.takeIf { markers.isEmpty() }, to = to, waited = it.waited, pressed = it.lines,
+                ) { why ->
+                    // The box was emptied the moment it was pressed. What did not go is in
+                    // this session's draft then, whatever is open by now, its files with it.
+                    val there = onBack(desk, full, to, why)
+                    if (there && padId != null) onPadRefRestore(padId)
+                    !there
                 }
             }
         }
     }
 
     AttachFilePicker(picking) { files ->
-        picking = false
-        if (files.isNotEmpty()) attachments.attachFiles(files)
+        // Not where this box has gone: the window for choosing closes with it, and says so afterwards. What is typed then is for what is open instead.
+        if (desk.box != null) {
+            picking = false
+            if (files.isNotEmpty()) attachments.attachFiles(files)
+            // The clip had the keyboard, where Enter opens this once more.
+            wish?.asks(wishKey)
+        }
     }
 
     HorizontalDivider(color = LocalHuginnColors.current.outlineHairline)
@@ -2176,7 +2183,8 @@ private fun Composer(
             puts = { text -> field = TextFieldValue(text, TextRange(text.length)); onDraft(text) },
             onPaste = { AwtTransfer.consumeClipboard(attachments) },
             value = field,
-            onValueChange = { said -> copy.after(said, field).let { field = it; onDraft(it.text); exitRecallIfDiverged(recall, it.text) } },
+            // ⚠ Only what has changed. As its view goes the field says once more what it holds, and the draft may be another name's by then, or nobody's.
+            onValueChange = { said -> val had = field.text; copy.after(said, field).let { field = it; if (it.text != had) onDraft(it.text); exitRecallIfDiverged(recall, it.text) } },
             placeholder = { layout ->
                 Composer.placeholder(
                     "Write to this session…",
