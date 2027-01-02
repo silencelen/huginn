@@ -240,6 +240,9 @@ before(async () => {
       HUGINN_APPD_CLAUDE_DIR: path.join(tmp, 'claude'),
       HUGINN_APPD_WORKDIR: work,
       HUGINN_APPD_TMUX_SOCKET: `huginn-test-dashconc-${process.pid}`,
+      // Every tmux command begins with a mkdir of its sockets' folder, and that waits for whoever holds the folder
+      // around it: in /tmp, on a disk that is kept busy, for seconds. A poll asks tmux and would be timed with it.
+      TMUX_TMPDIR: tmp,
       HUGINN_APPD_TELEGRAM_SCRIPT: '',
       // Short, so a 60 MB walk is demonstrably longer than it on any host.
       HUGINN_APPD_DASHBOARD_CAP_MS: '300',
