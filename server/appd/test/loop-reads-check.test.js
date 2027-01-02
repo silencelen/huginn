@@ -62,16 +62,17 @@ const HELD_MS = 300;   // a ticker gap this long: the loop was held
 async function slowly(fn, ms = SLOW_MS) {
   const logged = () => { try { return fs.readFileSync(LOG, 'utf8'); } catch { return ''; } };
   const from = logged().length;
+  // Armed before the clock begins, and disarmed after it has ended: both wait for the real disk.
+  fs.writeFileSync(GATE, String(ms));
   let last = Date.now();
   let gap = 0;
   const tick = setInterval(() => { const t = Date.now(); gap = Math.max(gap, t - last); last = t; }, 10);
-  fs.writeFileSync(GATE, String(ms));
   const t0 = Date.now();
   let value;
   try { value = await fn(); } finally {
-    fs.rmSync(GATE, { force: true });
     gap = Math.max(gap, Date.now() - last);
     clearInterval(tick);
+    fs.rmSync(GATE, { force: true });
   }
   return { value, gap, took: Date.now() - t0, sync: logged().slice(from).split('\n').filter((l) => l.startsWith('sync ')) };
 }

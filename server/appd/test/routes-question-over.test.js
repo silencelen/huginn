@@ -99,7 +99,8 @@ function session(screen, state = 'attention') {
   const s = {
     name, sid, file,
     dir: path.join(stateDir, '.perm', name),
-    show: (f) => fs.copyFileSync(f, shown),
+    // As a whole: written in place, it is drawn empty once.
+    show: (f) => { fs.copyFileSync(f, `${shown}.next`); fs.renameSync(`${shown}.next`, shown); },
     says: (word, at = Date.now()) => fs.writeFileSync(path.join(stateDir, name), JSON.stringify({ state: word, sessionId: sid, transcript: file, cwd: tmp, ts: at })),
     write: (r, to = file) => { fs.mkdirSync(path.dirname(to), { recursive: true }); fs.appendFileSync(to, `${JSON.stringify({ timestamp: new Date().toISOString(), ...r })}\n`); },
     helper: (id) => path.join(projects, sid, 'subagents', `agent-${id}.jsonl`),
@@ -377,7 +378,7 @@ test('until when it waits stands in the question and on the screen, and does not
   assert.equal(seen.removes, true);
   assert.match(first.prompt.body, /^Wants to run a command that deletes files\n[^]*\nIt waits until \d\d:\d\d\.\n\nDo you want to proceed\?$/);
   tick(s, DIALOG, '1:55');
-  const next = await until('the clock to go on', async () => { const b = await screen(s); return b.hash !== first.hash ? b : null; });
+  const next = await until('the clock to go on', async () => { const b = await screen(s); return b.prompt && b.hash !== first.hash ? b : null; });
   assert.equal(next.prompt.fingerprint, first.prompt.fingerprint);
   assert.equal(next.prompt.waitsUntil, first.prompt.waitsUntil);
   const taken = until('the answer', () => { try { fs.renameSync(path.join(s.dir, `${q.id}.ans`), path.join(s.dir, `${q.id}.taken`)); return JSON.parse(fs.readFileSync(path.join(s.dir, `${q.id}.taken`), 'utf8')); } catch { return null; } });
@@ -406,7 +407,7 @@ test('#83, a guard for what held before: 2 was "No" when it was shown and is a l
   const q = ask(s, 'npm test');
   const [asked] = await questions(s);
   s.show(draw(' ❯ 1. Yes', "   2. Yes, and don't ask again", '   3. No'));
-  await until('the other options', async () => (await screen(s)).prompt.options.length === 3);
+  await until('the other options', async () => (await screen(s)).prompt?.options.length === 3);
   const answer = (fingerprint) => api(`/v1/sessions/${s.name}/answer`, { method: 'POST', body: JSON.stringify({ option: 2, fingerprint }) });
   const off = await answer(shown.fingerprint);
   assert.deepEqual([off.status, off.body.reason], [409, 'changed']);

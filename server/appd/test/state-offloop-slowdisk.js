@@ -48,7 +48,12 @@ if (root && isMainThread) {
     if (s == null || !(s === root || s.startsWith(root + path.sep))) return false;
     return !only || only.test(s.slice(root.length + 1));
   };
-  const readSmall = (f) => { try { return real.readFileSync(f, 'utf8').trim(); } catch { return null; } };
+  // Without a trace: the time of the first reading of a new file is written down, and the loop waited for the real disk then, if that was busy.
+  const QUIETLY = fs.constants.O_RDONLY | (fs.constants.O_NOATIME || 0);
+  const readSmall = (f) => {
+    for (const flag of [QUIETLY, 'r']) try { return real.readFileSync(f, { encoding: 'utf8', flag }).trim(); } catch (e) { if (e.code !== 'EPERM') return null; }
+    return null;
+  };
   const armedMs = () => {
     if (!gate) return 0;
     const v = readSmall(gate);

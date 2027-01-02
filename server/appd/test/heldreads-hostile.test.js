@@ -120,15 +120,16 @@ function hookHandles(file, hooks) {
 async function slowly(fn) {
   const logged = () => { try { return fs.readFileSync(LOG, 'utf8'); } catch { return ''; } };
   const from = logged().length;
+  // Armed before the clock begins, and disarmed after it has ended: both wait for the real disk.
+  fs.writeFileSync(GATE, String(SLOW_MS));
   let last = Date.now();
   let gap = 0;
   const tick = setInterval(() => { const t = Date.now(); gap = Math.max(gap, t - last); last = t; }, 10);
-  fs.writeFileSync(GATE, String(SLOW_MS));
   let value;
   try { value = await fn(); } finally {
-    fs.rmSync(GATE, { force: true });
     gap = Math.max(gap, Date.now() - last);
     clearInterval(tick);
+    fs.rmSync(GATE, { force: true });
   }
   return { value, gap, sync: logged().slice(from).split('\n').filter((l) => l.startsWith('sync ')).map((l) => l.split(' :: ')[0]) };
 }

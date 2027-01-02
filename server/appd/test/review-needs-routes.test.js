@@ -100,7 +100,8 @@ function session(screen, state = 'attention') {
   const s = {
     name, sid, file,
     dir: path.join(stateDir, '.perm', name),
-    show: (f) => fs.copyFileSync(f, shown),
+    // As a whole: written in place, it is drawn empty once.
+    show: (f) => { fs.copyFileSync(f, `${shown}.next`); fs.renameSync(`${shown}.next`, shown); },
     says: (word, at = Date.now()) => fs.writeFileSync(path.join(stateDir, name), JSON.stringify({ state: word, sessionId: sid, transcript: file, cwd: tmp, ts: at })),
     write: (r, to = file) => { fs.mkdirSync(path.dirname(to), { recursive: true }); fs.appendFileSync(to, `${JSON.stringify({ timestamp: new Date().toISOString(), ...r })}\n`); },
     helper: (id) => path.join(projects, sid, 'subagents', `agent-${id}.jsonl`),

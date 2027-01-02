@@ -371,5 +371,5 @@ test('with the daemon stopped and every session gone, the command alone keeps th
     assert.deepEqual(left(id), WHOLE, what);
   }
   assert.deepEqual(left(gone.talk), []);
-  assert.match(cli('transcripts', '--older-than', '30', '--delete'), /still in your lists: 1 of chats \(\d+ KB\), 1 of rounds \(\d+ KB\), 1 of archived sessions \(\d+ KB\)\.\n$/);
+  assert.match(cli('transcripts', '--older-than', '30', '--delete'), /still in your lists: 1 of chats \([\d.]+ KB\), 1 of rounds \([\d.]+ KB\), 1 of archived sessions \([\d.]+ KB\)\.\n$/);
 });
