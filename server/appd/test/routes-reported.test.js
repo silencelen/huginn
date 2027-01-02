@@ -154,9 +154,11 @@ test('a part is on the page as soon as it is reported, and once, before and afte
   assert.deepEqual(await c.rows(), ['When are the plums ripe?', 'I look at the trees.', '[Bash: ls plums]']);
 });
 
-test('a message whose turn has come stands there before Claude Code has written it down, and once', async () => {
+test('a message whose turn has come stands there before Claude Code has written it down, and once', async (t) => {
+  t.after(() => fs.rmSync(at('begins-late'), { force: true })); // or whoever comes after it waits for that as well
   const c = await working('When are the plums ripe?');
-  await c.reports(says('msg_7', 'In August.')); await c.writes(says('msg_7', 'In August.'));
+  // One line, as Claude Code has it: with a time of its own each, a second could begin between the two.
+  const august = says('msg_7', 'In August.'); await c.reports(august); await c.writes(august);
   for (const text of ['And the pears?', 'And the figs?']) assert.equal((await api('POST', `/v1/chats/${c.id}/messages`, { text })).body.queued, true);
   const first = (await c.rows()).slice(0, -2);
   assert.deepEqual((await c.rows()).slice(-2), ['waits: And the pears?', 'waits: And the figs?']);
