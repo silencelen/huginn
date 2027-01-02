@@ -1,5 +1,11 @@
 # Huginn changelog
 
+## 3.33.1 — 2027-01-02
+
+### Fixed
+- The app could crash in its first second, rarely, since 3.22.0 (ktor 3.6.3).
+- A request that was called off just as its answer came could leave its connection open (ktor 3.6.3).
+
 ## 3.33.0 — 2027-01-01
 
 ### Fixed
