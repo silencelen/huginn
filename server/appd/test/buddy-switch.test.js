@@ -56,7 +56,7 @@ const lookAt = async (who) => {
 };
 const goTo = async (slug) => assert.strictEqual((await json(`/v1/accounts/${slug}/activate`, 'POST')).status, 200);
 const mood = async () => { const { buddy, ready } = (await json('/v1/buddy')).body; return [buddy.mood.pose, buddy.mood.energy, ready]; };
-/** What a restart would go by until there is a reading of its own. */
+/** What a restart would go by until there is a reading of its own. It is written down beside the loop: soon after an answer, and before a stop. */
 const kept = () => { try { return JSON.parse(fs.readFileSync(path.join(tmp, 'data', 'headroom.json'), 'utf8')).lastReading; } catch { return undefined; } };
 /** A login's credentials; `turn` makes those of a later sign-in to the same account. */
 const login = (who, turn = '') => ({ claudeAiOauth: { accessToken: `at-${who}${turn}`, refreshToken: `rt-${who}${turn}`, expiresAt: Date.now() + 8 * HOUR, refreshTokenExpiresAt: Date.now() + 480 * HOUR, scopes: ['user:profile', 'user:inference'], subscriptionType: 'max' } });
@@ -176,7 +176,7 @@ test('just after a switch nobody knows what the new account has left, whatever t
 
   holding = true;
   await goTo(B);
-  assert.strictEqual(kept(), null, 'nor would a restart now take the one for the other');
+  await until('a restart that would not take the one for the other', () => kept() === null);
   await wait(2500);   // some ticks
   assert.strictEqual(calls(), 0, 'it says nothing by itself');
   assert.deepStrictEqual((await mood()).slice(1), [null, true], 'its person can still give it a treat');
@@ -292,7 +292,7 @@ test('signed in to another account, in the app or at a terminal, or signed out: 
   signIn('A', '-app');
   const { body } = await answer;
   assert.deepStrictEqual([body.done, body.email], [true, 'a@example.test']);
-  assert.strictEqual(kept(), null);
+  await until('nothing of it kept', () => kept() === null);
   await until('the buddy knows nothing of it', async () => (await mood())[1] === null);
   assert.deepStrictEqual(used(await json('/v1/plan')), [[], 'not up to date: it is renewed the next time Claude runs']);
 
@@ -309,7 +309,8 @@ test('signed in to another account, in the app or at a terminal, or signed out: 
   await until('the second one is known', async () => { await json('/v1/plan'); return (await mood())[1] === 0; });
   fs.rmSync(credentials());
   assert.strictEqual((await json('/v1/account/logout', 'POST', { confirm: 'logout' })).status, 200);
-  assert.deepStrictEqual([kept(), used(await json('/v1/plan'))], [null, [[], 'nobody is signed in to Claude on the server']]);
+  await until('nothing of it kept', () => kept() === null);
+  assert.deepStrictEqual(used(await json('/v1/plan')), [[], 'nobody is signed in to Claude on the server']);
 });
 
 test('the buddy knows of a switch at once, however seldom it looks round', async () => {
